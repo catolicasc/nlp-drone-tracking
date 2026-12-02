@@ -16,8 +16,8 @@ que continua válido para Linux nativo.
    scripts/win/v2_start_sim.ps1   estáticos  └──────────────────────────────┘
 ```
 
-- O **repo fica no Windows** (`C:\projs\msc\nlp-drone-tracking`) e o WSL o
-  acessa em `/mnt/c/projs/msc/nlp-drone-tracking`. Um único checkout, um único
+- O **repo fica no Windows** (`C:\projs\msc\npl-drone-mestrado\npl-drone-tracking`) e o WSL o
+  acessa em `/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking`. Um único checkout, um único
   `.env`.
 - Artefatos que não podem ficar em NTFS (build do colcon, venv do YOLO) vão
   para `~/.local/share/nlp-drone-tracking/` dentro do WSL — automático nos
@@ -72,7 +72,7 @@ YOLO_DEVICE=cpu
 ## 3. Build único (WSL)
 
 ```bash
-cd /mnt/c/projs/msc/nlp-drone-tracking
+cd /mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking
 ./scripts/build_ros.sh          # colcon → ~/.local/share/nlp-drone-tracking/ros2_ws
 ./scripts/install_yolo_deps.sh  # venv → ~/.local/share/nlp-drone-tracking/.python_deps/yolo-venv (~2 GB)
 ```
