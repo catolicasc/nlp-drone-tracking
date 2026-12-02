@@ -4,19 +4,10 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GUI_DIR="$PROJECT_ROOT/gui"
 
-ROS_DISTRO="${ROS_DISTRO:-jazzy}"
-if [ ! -f "/opt/ros/${ROS_DISTRO}/setup.bash" ]; then
-  ROS_DISTRO=humble
-fi
-
-set +u
-# shellcheck source=/dev/null
-source "/opt/ros/${ROS_DISTRO}/setup.bash"
-if [ -f "$PROJECT_ROOT/ros2_ws/install/setup.bash" ]; then
-  # shellcheck source=/dev/null
-  source "$PROJECT_ROOT/ros2_ws/install/setup.bash"
-fi
-set -u
+# shellcheck source=../scripts/lib/env.sh
+source "$PROJECT_ROOT/scripts/lib/env.sh"
+v2_load_dotenv
+v2_source_ros
 
 # Prefere venv dedicado; se python3-venv não estiver disponível (Ubuntu),
 # instala as dependências com pip --user (PEP 668 exige --break-system-packages).
@@ -28,4 +19,5 @@ else
 fi
 
 echo "==> Oracle Vision V2: GUI de controle"
+v2_print_ros_network
 exec python3 "$GUI_DIR/main.py" "$@"

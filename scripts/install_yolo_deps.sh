@@ -2,7 +2,13 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV="${PROJECT_ROOT}/.python_deps/yolo-venv"
+# shellcheck source=lib/env.sh
+source "$PROJECT_ROOT/scripts/lib/env.sh"
+v2_load_dotenv
+
+# No WSL com repo em /mnt/c a venv vai para o filesystem do WSL (venv em NTFS
+# é lenta e quebra symlinks). Sobrescreva com YOLO_VENV_DIR no .env.
+VENV="$(v2_yolo_venv_dir)"
 
 if ! python3 -m venv --help >/dev/null 2>&1; then
   echo "Erro: python3-venv não está disponível."
@@ -13,6 +19,7 @@ fi
 echo "==> Instalando YOLO em venv isolado"
 echo "    Destino: ${VENV}"
 echo "    (não usa pip do sistema — evita PEP 668 e conflito com colcon)"
+mkdir -p "$(dirname "$VENV")"
 
 # Ubuntu sem python3-venv completo: 'python3 -m venv' falha no ensurepip
 # ("apt install python3.12-venv"). Fallback sem root: venv --without-pip +

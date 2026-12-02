@@ -2,32 +2,16 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-if [ -f "$PROJECT_ROOT/.env" ]; then
-  set -a
-  # shellcheck source=/dev/null
-  source "$PROJECT_ROOT/.env"
-  set +a
-fi
+# shellcheck source=lib/env.sh
+source "$PROJECT_ROOT/scripts/lib/env.sh"
+v2_load_dotenv
 
 if [ "$#" -eq 0 ]; then
   echo "Uso: $0 \"decole 1 metro, avance 1 metro e pouse\""
   exit 2
 fi
 
-ROS_DISTRO="${ROS_DISTRO:-jazzy}"
-if [ ! -f "/opt/ros/${ROS_DISTRO}/setup.bash" ]; then
-  ROS_DISTRO=humble
-fi
-
-set +u
-# shellcheck source=/dev/null
-source "/opt/ros/${ROS_DISTRO}/setup.bash"
-if [ -f "$PROJECT_ROOT/ros2_ws/install/setup.bash" ]; then
-  # shellcheck source=/dev/null
-  source "$PROJECT_ROOT/ros2_ws/install/setup.bash"
-fi
-set -u
+v2_source_ros
 
 TASK="$*"
 python3 - "$TASK" <<'PY'

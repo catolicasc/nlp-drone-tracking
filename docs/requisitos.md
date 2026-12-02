@@ -192,3 +192,14 @@ Evidência: `scripts/v2_*.sh`, `docs/v2_quickstart.md`.
 Ao alterar comportamento coberto por um requisito aqui, atualize o requisito
 e seu status na mesma mudança. Novos requisitos entram com evidência e
 status.
+
+**RF-19 — Sensores de percepção de obstáculos.** O drone publica profundidade
+alinhada ao RGB (`/drone/camera/depth`), nuvem de pontos e varredura de um
+LiDAR 3D (`/drone/lidar/points`, `/drone/lidar/scan`) e altura sobre o solo
+(`/drone/range_down`). Evidência: `sensors_obstacle.py`, `sensors.py`,
+`docs/sensores_obstaculos.md`. Status: [OK — validado em 2026-12-02]
+
+**RF-20 — Desvio de obstáculos e altura mínima sobre o solo.** Uma camada
+determinística (nó `v2_obstacle_guard`) rejeita ou contorna setpoints que
+atravessem obstáculos e mantém `min_agl_m` usando os sensores do RF-19, fora
+do alcance do VLM (coerente com RNF-01). Evidência: — . Status: [FUTURO]

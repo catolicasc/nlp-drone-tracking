@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import omni.usd
 
 
@@ -36,13 +38,40 @@ def _create_camera_prim(camera_prim_path: str, frequency: int, width: int, heigh
     return prim
 
 
-def _ensure_camera_visual_marker(camera_prim_path: str) -> None:
+def _ensure_camera_visual_marker(camera_prim_path: str, cam_cfg: dict | None = None, project_root: str | None = None) -> None:
+    """Modelo 3D da camera (so aparencia) ou, sem ele, o cubo vermelho de 6 cm.
+
+    sensors.camera.visual_usd: arquivo local (ex. gimbal Meshy, autorado no
+    frame da camera USD: -Z = lente, +Y = cima) ou asset do Isaac
+    (`/Isaac/Sensors/RealSense/D455/rsd455.usd`, sub-prim Visual: -X = lente,
+    +Z = cima -> visual_rotate_xyz_deg [0, -90, -90]). visual_prim escolhe um
+    sub-prim (so as malhas, sem as Camera do asset); visual_offset (m) move o
+    modelo para a lente coincidir com o prim da camera."""
     try:
         from pxr import Gf, UsdGeom
     except Exception:
         return
 
     stage = _get_current_stage()
+    cam_cfg = cam_cfg or {}
+    visual_usd = str(cam_cfg.get("visual_usd", "") or "").strip()
+    if visual_usd:
+        try:
+            from spawn.visuals import attach_visual
+
+            if attach_visual(
+                camera_prim_path,
+                visual_usd,
+                name="visual",
+                prim_in_usd=cam_cfg.get("visual_prim") or None,
+                translation=cam_cfg.get("visual_offset"),
+                rotate_xyz_deg=cam_cfg.get("visual_rotate_xyz_deg"),
+                scale=cam_cfg.get("visual_scale"),
+                project_root=project_root,
+            ):
+                return
+        except Exception as e:  # noqa: BLE001
+            print(f"[setup_sensors] visual da camera falhou ({e}); usando marcador cubo")
     marker_path = f"{camera_prim_path}/visual_marker"
 
     cube = UsdGeom.Cube.Define(stage, marker_path)
@@ -358,7 +387,9 @@ def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
     _print_world_translation(camera_prim_path, "Camera")
 
     if bool(cam_cfg.get("visualize", True)):
-        _ensure_camera_visual_marker(camera_prim_path)
+        _ensure_camera_visual_marker(
+            camera_prim_path, cam_cfg, str((config or {}).get("_project_root", "") or os.getcwd())
+        )
 
     try:
         import omni.graph.core as og

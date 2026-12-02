@@ -1,0 +1,19 @@
+# Normaliza fim de linha: o repo é usado no Windows (Isaac Sim) e no WSL (ROS 2/PX4).
+# Scripts bash, Python e configs sempre LF; só .bat/.cmd/.ps1 em CRLF.
+* text=auto eol=lf
+*.sh   text eol=lf
+*.py   text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+*.md   text eol=lf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# Binários
+*.pt  binary
+*.pdf binary
+*.png binary
+*.jpg binary
+*.usd binary
+*.usda text eol=lf

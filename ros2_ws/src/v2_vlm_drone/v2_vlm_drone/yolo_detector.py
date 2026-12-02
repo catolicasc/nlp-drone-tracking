@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +40,9 @@ class YoloPersonDetector:
         self._model = YOLO(model_name)
         self._conf = float(conf)
         self._model_name = model_name
+        # YOLO_DEVICE: "cpu", "0" (GPU 0) etc. Vazio = automático do ultralytics.
+        # Com VLM local + Isaac dividindo a GPU, "cpu" evita OOM (yolov8n ~30 ms/frame).
+        self._device = os.environ.get("YOLO_DEVICE", "").strip() or None
 
     def detect(self, msg: Image) -> dict[str, Any]:
         try:
@@ -46,7 +50,8 @@ class YoloPersonDetector:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"falha ao converter imagem: {exc}"}
 
-        results = self._model.predict(bgr, conf=self._conf, verbose=False)
+        kwargs = {"device": self._device} if self._device else {}
+        results = self._model.predict(bgr, conf=self._conf, verbose=False, **kwargs)
         detections: list[PersonDetection] = []
         for result in results:
             names = result.names or {}

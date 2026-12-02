@@ -77,6 +77,7 @@ from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics
 
 from config_loader import load_config, resolve_usd_path
 from sensors import setup_sensors
+from sensors_obstacle import setup_lidar, setup_range_down
 from spawn import PegasusQuadrotorSpec, PersonSpawnSpec, spawn_pegasus_quadrotor, spawn_people
 
 
@@ -96,6 +97,59 @@ def _is_prim_path_valid(prim_path: str) -> bool:
 def _add_reference_to_stage(usd_path: str, prim_path: str) -> None:
     """Referencia um USD no stage (substitui omni.isaac.core.utils.stage.add_reference_to_stage)."""
     _stage_utils.add_reference_to_stage(usd_path=usd_path, path=prim_path)
+
+
+_TERRAINS_DIR = Path(__file__).resolve().parent / "assets" / "terrains"
+
+
+def _terrain_paths(config: dict) -> tuple[Path, Path] | None:
+    """(terreno.usd, ira_env.usda) para `world.terrain` do sim.yaml, ou None.
+
+    Os terrenos vivem em assets/terrains/<nome>/ (gerados no Blender, ver
+    docs/terrenos.md). O ira_env.usda e o stage raiz usado pelo pipeline IRA.
+    """
+    name = str((config.get("world", {}) or {}).get("terrain", "") or "").strip()
+    if not name:
+        return None
+    d = _TERRAINS_DIR / name
+    usd, env = d / f"{name}.usd", d / "ira_env.usda"
+    if not usd.exists():
+        print(f"[terreno] '{name}' nao encontrado em {d}; usando chao plano.")
+        return None
+    if not env.exists():
+        print(f"[terreno] {env.name} ausente; rode assets/terrains/make_ira_env.py.")
+    return usd, env
+
+
+def _terrain_heightmap(config: dict) -> dict | None:
+    """heightmap.json do terreno (gerado por scripts/blender/gen_cenario.py)."""
+    paths = _terrain_paths(config)
+    if paths is None:
+        return None
+    fp = paths[0].parent / "heightmap.json"
+    if not fp.exists():
+        return None
+    import json
+
+    with open(fp, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _terrain_z(hm: dict | None, x: float, y: float, default: float = 0.0) -> float:
+    """Altura do solo em (x, y) por interpolacao bilinear do heightmap."""
+    if not hm:
+        return default
+    fx = (x - hm["x0"]) / hm["step"]
+    fy = (y - hm["y0"]) / hm["step"]
+    i, j = int(math.floor(fx)), int(math.floor(fy))
+    if i < 0 or j < 0 or i + 1 >= hm["nx"] or j + 1 >= hm["ny"]:
+        return default
+    z = hm["z"]
+    q = [z[j * hm["nx"] + i], z[j * hm["nx"] + i + 1], z[(j + 1) * hm["nx"] + i], z[(j + 1) * hm["nx"] + i + 1]]
+    if any(v is None for v in q):
+        return default
+    tx, ty = fx - i, fy - j
+    return (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty
 
 
 def _add_default_ground_plane(size: float = 250.0) -> None:
@@ -170,6 +224,8 @@ class OracleVisionApp:
         self.stop_sim = False
 
         self._light = None
+        self._range_down = None
+        self._viewport_frames_left = 150  # re-enquadra o viewport apos o IRA/stage assentar
         self._person_found_listener: PersonFoundListener | None = None
         self._last_blink_t = time.monotonic()
         self._blink_on = False
@@ -192,12 +248,17 @@ class OracleVisionApp:
         print(f"ISAAC_SIM_PATH={os.getenv('ISAAC_SIM_PATH')}")
         print(f"PEGASUS_PATH={os.getenv('PEGASUS_PATH')}")
         print(f"PX4_PATH={os.getenv('PX4_PATH')}")
+        print(
+            f"ROS_DISTRO={os.getenv('ROS_DISTRO')} RMW_IMPLEMENTATION={os.getenv('RMW_IMPLEMENTATION')} "
+            f"ROS_DOMAIN_ID={os.getenv('ROS_DOMAIN_ID')} ROS_STATIC_PEERS={os.getenv('ROS_STATIC_PEERS')}"
+        )
 
     def _setup_world(self) -> None:
         # No modo animado o IRA abre o assets/ira_ground.usda como stage raiz
         # (chão 40 m + luz): não recriar/sobrescrever o que já existe.
         if not _is_prim_path_valid("/World/DefaultGroundPlane"):
             _add_default_ground_plane()
+        self._load_terrain()
         self._load_usd_scene()
         self._load_isaac_environment()
         if not _is_prim_path_valid("/World/Light/DomeLight"):
@@ -210,6 +271,27 @@ class OracleVisionApp:
         light = UsdLux.DomeLight.Define(stage, "/World/Light/DomeLight")
         light.CreateIntensityAttr(5e3)
         light.CreateColorAttr(Gf.Vec3f(1.0, 1.0, 1.0))
+
+    def _load_terrain(self) -> None:
+        """Terreno (world.terrain) quando o IRA nao o carregou como stage raiz.
+
+        Referencia assets/terrains/<nome>/<nome>.usd em /World/Terrain com
+        colisao de malha estatica. O DefaultGroundPlane continua em z=0 abaixo
+        do terreno (base do terreno em z=0.05) cobrindo a area alem dos 80 m.
+        """
+        paths = _terrain_paths(self.config)
+        if paths is None or _is_prim_path_valid("/World/Terrain"):
+            return
+        usd, _ = paths
+        _add_reference_to_stage(usd_path=str(usd), prim_path="/World/Terrain")
+        stage = _get_stage()
+        n = 0
+        for prim in Usd.PrimRange(stage.GetPrimAtPath("/World/Terrain")):
+            if prim.IsA(UsdGeom.Mesh):
+                UsdPhysics.CollisionAPI.Apply(prim)
+                UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr().Set("none")
+                n += 1
+        print(f"[terreno] {usd.name} carregado em /World/Terrain ({n} malha(s) com colisao)")
 
     def _load_usd_scene(self) -> None:
         usd_cfg = self.config.get("world", {}).get("usd")
@@ -273,6 +355,7 @@ class OracleVisionApp:
             return None
 
     def _setup_people(self) -> None:
+        self._setup_victims()
         if _IRA_PEOPLE_LOADED:
             print("Pessoas animadas (IRA) já carregadas no setup do stage; spawn estático ignorado.")
             return
@@ -308,6 +391,54 @@ class OracleVisionApp:
             area_center_xy=area_center_xy,
             z=people_z,
         )
+
+    def _setup_victims(self) -> None:
+        """Vitimas estaticas (people.victims) apoiadas no relevo.
+
+        Independe do modo IRA: o grupo wander anda so na clareira (NavMesh),
+        enquanto as vitimas ficam paradas nas zonas da catastrofe (leque de
+        lama, estrada, casa...). z vem do heightmap.json do terreno (raycast
+        feito no Blender sobre terreno + bloco + props); sem heightmap usa
+        people.z.
+        """
+        people_cfg = self.config.get("people", {}) or {}
+        vic = people_cfg.get("victims") or {}
+        count = int(vic.get("count", 0) or 0)
+        zones = [z for z in (vic.get("zones") or []) if z.get("x") and z.get("y")]
+        if count <= 0 or not zones:
+            return
+        assets_root = get_assets_root_path()
+        if not assets_root:
+            print("[victims] assets do Isaac Sim indisponíveis; vítimas ignoradas.")
+            return
+        hm = _terrain_heightmap(self.config)
+        if hm is None:
+            print("[victims] sem heightmap.json no terreno; z fixo em people.z")
+        rng = random.Random(int(vic.get("seed", 7)))
+        min_d = float(vic.get("min_distance_m", 3.0))
+        z_off = float(vic.get("z_offset_m", 0.0))
+        default_z = float(people_cfg.get("z", 0.0))
+        asset = str(vic.get("asset_rel_path") or "People/Characters/male_adult_police_04/male_adult_police_04.usd")
+        positions: list[tuple[float, float, float]] = []
+        attempts = 0
+        while len(positions) < count and attempts < count * 500:
+            attempts += 1
+            zone = zones[len(positions) % len(zones)] if attempts <= count * 50 else rng.choice(zones)
+            x = rng.uniform(float(zone["x"][0]), float(zone["x"][1]))
+            y = rng.uniform(float(zone["y"][0]), float(zone["y"][1]))
+            if any(math.hypot(x - px, y - py) < min_d for px, py, _ in positions):
+                continue
+            z = _terrain_z(hm, x, y, default_z)
+            if hm is not None and not (float(vic.get("min_z_m", -1.0)) <= z <= float(vic.get("max_z_m", 6.0))):
+                continue  # topo do bloco ou buraco sob ele: descarta
+            positions.append((x, y, z + z_off))
+        specs = [
+            PersonSpawnSpec(prim_path=f"/World/Victims/victim_{i}", asset_rel_path=asset, position=p)
+            for i, p in enumerate(positions, start=1)
+        ]
+        n = spawn_people(assets_root, specs)
+        zs = ", ".join(f"({x:.0f},{y:.0f},{z:.1f})" for x, y, z in positions)
+        print(f"[victims] {n} vítimas estáticas em {len(zones)} zona(s): {zs}")
 
     def _spawn_random_people(
         self,
@@ -372,9 +503,9 @@ class OracleVisionApp:
             print(f"{n} pessoas adicionadas.")
 
     def _setup_drone_and_sensors(self) -> None:
-        px4_path = os.getenv("PX4_PATH")
-        if not px4_path:
-            print("PX4_PATH não definido; drone não foi criado.")
+        px4_cfg = self.config.get("px4", {}) or {}
+        if not bool(px4_cfg.get("enabled", True)):
+            print("px4.enabled=false; drone não foi criado.")
             return
 
         drones_cfg = self.config.get("drones", []) or []
@@ -386,15 +517,58 @@ class OracleVisionApp:
             except Exception:
                 pass
 
-        spawn_pegasus_quadrotor(
-            px4_path,
-            PegasusQuadrotorSpec(init_pos=drone_pos),
-        )
-        print("Drone adicionado com sucesso.")
+        spec = PegasusQuadrotorSpec.from_config(self.config, drone_pos)
+        px4_path = os.getenv("PX4_PATH")
+        if spec.px4_autolaunch and not px4_path:
+            # Autolaunch exige o PX4 local. Sem PX4_PATH, cai para o modo externo
+            # (PX4 iniciado à parte, ex.: ./scripts/v2_start_px4.sh).
+            print("PX4_PATH não definido; px4.autolaunch ignorado — aguardando PX4 externo.")
+            spec.px4_autolaunch = False
+
+        spawn_pegasus_quadrotor(px4_path, spec)
+        print(f"Drone adicionado com sucesso (modelo={spec.usd_file_key}).")
+        self._apply_drone_visual(drones_cfg[0] if drones_cfg else {}, spec.stage_prefix)
+        self.config["_project_root"] = str(self.project_root)  # p/ visual_usd relativo
         setup_sensors(self.config, "/World/quadrotor")
+        setup_lidar(self.config, "/World/quadrotor")
+        self._range_down = setup_range_down(self.config, "/World/quadrotor")
         self._light = self._ensure_drone_light("/World/quadrotor")
+        self._frame_viewport()
         self._person_found_listener = PersonFoundListener("/person_found")
         self._person_found_listener.start()
+
+    def _frame_viewport(self) -> None:
+        """world.viewport {eye, target} (m): enquadra o viewport da GUI ao abrir
+        (ex. close no drone para ver camera/LiDAR). Sem efeito headless."""
+        vp = (self.config.get("world", {}) or {}).get("viewport") or {}
+        if _HEADLESS or not vp or not vp.get("eye"):
+            return
+        try:
+            from isaacsim.core.utils.viewports import set_camera_view
+
+            eye = [float(v) for v in vp["eye"]]
+            target = [float(v) for v in vp.get("target", [0.0, 0.0, 0.0])]
+            set_camera_view(eye=eye, target=target)
+            print(f"[viewport] eye={eye} target={target}")
+        except Exception as e:  # noqa: BLE001
+            print(f"[viewport] nao consegui enquadrar ({e})")
+
+    def _apply_drone_visual(self, drone_cfg: dict, drone_prim_path: str) -> None:
+        """drones[0].visual_usd: USD so-visual referenciado no corpo do Iris
+        (assets/drones/<nome>/<nome>.usd); hide_stock_visual esconde as malhas
+        do Iris (corpo e helices). A fisica/PX4 nao mudam."""
+        rel = str(drone_cfg.get("visual_usd", "") or "").strip()
+        if not rel:
+            return
+        from spawn import attach_visual, hide_meshes_under
+
+        usd = Path(self.project_root) / rel
+        body = f"{drone_prim_path}/body"
+        if not _is_prim_path_valid(body):
+            body = drone_prim_path
+        if attach_visual(body, usd) and bool(drone_cfg.get("hide_stock_visual", True)):
+            n = hide_meshes_under(drone_prim_path, skip_prefix=f"{body}/visual")
+            print(f"[visual] {n} malha(s) do modelo {drone_cfg.get('model', 'iris')} ocultadas")
 
     def _ensure_drone_light(self, drone_prim_path: str):
         stage = _get_stage()
@@ -414,6 +588,12 @@ class OracleVisionApp:
         )
 
     def _render_callback(self, event) -> None:
+        if self._range_down is not None:
+            self._range_down.tick()
+        if self._viewport_frames_left > 0:
+            self._viewport_frames_left -= 1
+            if self._viewport_frames_left == 0:
+                self._frame_viewport()
         if self._light is None or self._person_found_listener is None:
             return
 
@@ -441,8 +621,20 @@ class OracleVisionApp:
         self.stop_sim = False
         self.timeline.play()
 
+        # SIM_TIMEOUT_S: encerra sozinho após N segundos (testes headless/CI).
+        timeout_s = 0.0
+        try:
+            timeout_s = float(os.getenv("SIM_TIMEOUT_S", "0") or 0)
+        except ValueError:
+            timeout_s = 0.0
+        t0 = time.monotonic()
+
+        print("Simulação em PLAY.", flush=True)
         while simulation_app.is_running() and not self.stop_sim:
             simulation_app.update()
+            if timeout_s > 0 and time.monotonic() - t0 > timeout_s:
+                print(f"SIM_TIMEOUT_S={timeout_s:g} atingido; encerrando.", flush=True)
+                break
 
         carb.log_warn("Oracle Vision simulation app is closing.")
         SimulationManager.deregister_callback(self._cb_stop)
@@ -524,16 +716,19 @@ def _setup_ira_people(config: dict, project_root) -> bool:
     people_cfg = config.get("people", {}) or {}
     template_path = Path(project_root) / str(people_cfg.get("ira_config", "config/ira_people.yaml"))
     try:
-        with open(template_path) as f:
+        with open(template_path, encoding="utf-8") as f:
             data = _yaml.safe_load(f)
     except Exception as e:  # noqa: BLE001
         print(f"[ira] template {template_path} ilegível ({e}); uso pessoas estáticas")
         return False
 
     ira = data["isaacsim.replicator.agent"]
-    ira["environment"]["base_stage_asset_path"] = str(
-        Path(__file__).resolve().parent / "assets" / "ira_ground.usda"
-    )
+    base_stage = Path(__file__).resolve().parent / "assets" / "ira_ground.usda"
+    _terrain = _terrain_paths(config)
+    if _terrain is not None and _terrain[1].exists():
+        base_stage = _terrain[1]
+        print(f"[terreno] IRA usa {base_stage.parent.name}/{base_stage.name} como stage raiz")
+    ira["environment"]["base_stage_asset_path"] = str(base_stage)
     group = next(iter(ira["character"]["groups"].values()))
     group["num"] = int(people_cfg.get("count", 10))
 

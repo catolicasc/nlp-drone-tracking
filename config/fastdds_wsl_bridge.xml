@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Perfil Fast DDS para a ponte ROS 2 entre o Isaac Sim (Windows) e o WSL2.
+
+  Problema: mensagens grandes (Image 960x540 RGB ≈ 1,5 MB) são enviadas pelo
+  Fast DDS em datagramas UDP de até 64 KB, que o IP fragmenta em pacotes de
+  1500 bytes; a vNIC Hyper-V do WSL2 descarta/reordena fragmentos e o frame
+  nunca chega inteiro (o tópico aparece no `ros2 topic list`, mas 0 Hz).
+
+  Solução: limitar o datagrama ao MTU (sem fragmentação IP), publicar de forma
+  assíncrona e aumentar os buffers de socket. Mesmo arquivo nos dois lados:
+    Windows: scripts/win/v2_start_sim.ps1 exporta FASTRTPS_DEFAULT_PROFILES_FILE
+    WSL:     scripts/lib/env.sh (v2_setup_ros_network) idem
+  Ref.: https://docs.ros.org/en/jazzy/How-To-Guides/DDS-tuning.html
+-->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <transport_descriptors>
+      <transport_descriptor>
+        <transport_id>udp_mtu_safe</transport_id>
+        <type>UDPv4</type>
+        <!-- 1400 B: cabe num MTU de 1500 sem fragmentação IP -->
+        <maxMessageSize>1400</maxMessageSize>
+        <sendBufferSize>16777216</sendBufferSize>
+        <receiveBufferSize>16777216</receiveBufferSize>
+      </transport_descriptor>
+    </transport_descriptors>
+
+    <participant profile_name="wsl_bridge_participant" is_default_profile="true">
+      <rtps>
+        <userTransports>
+          <transport_id>udp_mtu_safe</transport_id>
+        </userTransports>
+        <useBuiltinTransports>false</useBuiltinTransports>
+      </rtps>
+    </participant>
+
+    <data_writer profile_name="default_datawriter" is_default_profile="true">
+      <qos>
+        <publishMode>
+          <kind>ASYNCHRONOUS</kind>
+        </publishMode>
+      </qos>
+    </data_writer>
+  </profiles>
+</dds>

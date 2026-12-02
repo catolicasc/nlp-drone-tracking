@@ -32,3 +32,18 @@ temp/
 
 .venv-scene/
 .python_deps
+# Fontes pesadas do Blender ficam fora do repo (terrenos: scripts/blender/)
+*.blend
+*.blend1
+
+# Saidas do Meshy / exports locais do terreno do deslizamento (grandes, fora do repo)
+meshy_output/
+landslide_export/
+
+# graphify (grafo de conhecimento do repo, ferramenta de dev)
+graphify-out/
+
+# Understand-Anything (plugin do Claude Code): grafo em .ua/ e versionado,
+# so o rascunho local fica de fora
+.ua/intermediate/
+.ua/diff-overlay.json

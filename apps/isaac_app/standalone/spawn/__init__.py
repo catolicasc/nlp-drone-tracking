@@ -8,3 +8,4 @@ __all__ = [
     "PegasusQuadrotorSpec",
     "spawn_pegasus_quadrotor",
 ]
+from .visuals import attach_visual, hide_meshes_under  # noqa: E402,F401

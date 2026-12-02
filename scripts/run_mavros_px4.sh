@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-set +u
-source /opt/ros/jazzy/setup.bash
-set -u
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/env.sh
+source "$PROJECT_ROOT/scripts/lib/env.sh"
+v2_source_ros
 
 # MAVROS exige o geoid do GeographicLib (egm96-5). Sem ele o nó morre com
 # "UAS: GeographicLib exception: File not readable egm96-5.pgm".
@@ -23,8 +24,10 @@ if [ -z "${GEOGRAPHICLIB_DATA:-}" ]; then
   fi
 fi
 
-FCU_URL=${1:-"udp://@127.0.0.1:18570"}
+FCU_URL=${1:-"udp://:14540@127.0.0.1:14580"}
 GCS_URL=${2:-""}
+
+v2_print_ros_network
 
 if [[ -n "${GCS_URL}" ]]; then
   exec ros2 launch mavros px4.launch fcu_url:=${FCU_URL} gcs_url:=${GCS_URL} use_sim_time:=false

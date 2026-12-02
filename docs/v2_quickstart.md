@@ -26,9 +26,8 @@ Alguns modelos do Ollama, como `qwen2.5vl:7b`, não suportam OpenAI `tools` nati
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-cd ~/Apps/meu-projeto/ros2_ws
-colcon build --packages-select v2_vlm_drone
-source install/setup.bash
+cd ~/Apps/meu-projeto
+./scripts/build_ros.sh    # no WSL o install vai para ~/.local/share/nlp-drone-tracking
 ```
 
 ## 3. Terminais
@@ -40,7 +39,13 @@ cd ~/Apps/meu-projeto
 ./scripts/v2_start_sim.sh
 ```
 
-Espere o Isaac abrir, pressione Play e aguarde PX4 estabilizar.
+Espere o Isaac abrir (o app já dá Play sozinho). Com `px4.autolaunch: true`
+(Linux nativo) o PX4 sobe junto; com `px4.autolaunch: false` (Windows + WSL2,
+default atual) abra outro terminal e rode:
+
+```bash
+./scripts/v2_start_px4.sh      # aguardar "Ready for takeoff!"
+```
 
 Terminal 2, MAVROS:
 

@@ -1,21 +1,41 @@
-"""Gerencia os processos do pipeline (sim, MAVROS, agente) via QProcess."""
+"""Gerencia os processos do pipeline (sim, PX4, MAVROS, agente) via QProcess."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
+import yaml
 from PySide6.QtCore import QObject, QProcess, Signal
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
 
-# nome de exibição -> script
-PIPELINE_SCRIPTS: dict[str, Path] = {
-    "Sim (Isaac + PX4)": SCRIPTS_DIR / "v2_start_sim.sh",
-    "MAVROS": SCRIPTS_DIR / "v2_start_mavros.sh",
-    "Agente VLM": SCRIPTS_DIR / "v2_agent.sh",
-}
+
+def _px4_is_external() -> bool:
+    """True se config/sim.yaml tem px4.autolaunch: false (PX4 fora do Isaac, ex. WSL)."""
+    try:
+        with open(PROJECT_ROOT / "config" / "sim.yaml", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        return not bool((cfg.get("px4") or {}).get("autolaunch", True))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _build_pipeline() -> dict[str, Path]:
+    steps: dict[str, Path] = {}
+    if _px4_is_external():
+        steps["Sim (Isaac)"] = SCRIPTS_DIR / "v2_start_sim.sh"
+        steps["PX4 SITL"] = SCRIPTS_DIR / "v2_start_px4.sh"
+    else:
+        steps["Sim (Isaac + PX4)"] = SCRIPTS_DIR / "v2_start_sim.sh"
+    steps["MAVROS"] = SCRIPTS_DIR / "v2_start_mavros.sh"
+    steps["Agente VLM"] = SCRIPTS_DIR / "v2_agent.sh"
+    return steps
+
+
+# nome de exibição -> script (ordem = ordem de start; stop é na ordem reversa)
+PIPELINE_SCRIPTS: dict[str, Path] = _build_pipeline()
 
 
 class PipelineManager(QObject):
@@ -73,7 +93,7 @@ class PipelineManager(QObject):
         self.state_changed.emit(name, False)
 
     def stop_all(self) -> None:
-        # para em ordem reversa: agente -> MAVROS -> sim
+        # para em ordem reversa: agente -> MAVROS -> PX4 -> sim
         for name in reversed(list(PIPELINE_SCRIPTS)):
             self.stop(name)
 

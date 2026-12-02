@@ -1,0 +1,54 @@
+{
+  "step": 2,
+  "yaw_deg": 692.1,
+  "found": true,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 1,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.8796,
+      "bbox_xyxy": [
+        101.9,
+        256.4,
+        175.7,
+        460.9
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8796,
+        "bbox_xyxy": [
+          101.9,
+          256.4,
+          175.7,
+          460.9
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "pose": {
+    "x": 0.55,
+    "y": -0.3,
+    "z": 3.939,
+    "yaw_deg": -29.4
+  },
+  "setpoint_yaw_deg": 692.1,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "confidence": "medium",
+    "description": "Pessoa pequena no canto superior direito, vestindo roupa/camisa branca, sobre o terreno rochoso.",
+    "raw_answer": "{\"found\": true, \"confidence\": \"medium\", \"description\": \"Pessoa pequena no canto superior direito, vestindo roupa/camisa branca, sobre o terreno rochoso.\"}"
+  },
+  "confidence": "medium",
+  "description": "Pessoa pequena no canto superior direito, vestindo roupa/camisa branca, sobre o terreno rochoso.",
+  "event": "target_found",
+  "target": "pessoa de camisa branca"
+}

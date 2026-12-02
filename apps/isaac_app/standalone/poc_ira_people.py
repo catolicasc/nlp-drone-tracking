@@ -59,7 +59,7 @@ async def _setup() -> bool:
     _log(f"navmesh useGpu={_nav_gpu}")
 
     template = _PROJECT_ROOT / "config" / "ira_people.yaml"
-    with open(template) as f:
+    with open(template, encoding="utf-8") as f:
         data = yaml.safe_load(f)
     ira = data["isaacsim.replicator.agent"]
     ira["environment"]["base_stage_asset_path"] = str(_STANDALONE_DIR / "assets" / "ira_ground.usda")

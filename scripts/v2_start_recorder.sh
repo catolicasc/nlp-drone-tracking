@@ -8,17 +8,15 @@
 #   scripts/v2_start_recorder.sh cenario_A_run1
 
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
-# carrega .env se existir (V2_DB_URL vem de lá)
-set -a
-[ -f .env ] && source .env
-set +a
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/env.sh
+source "$PROJECT_ROOT/scripts/lib/env.sh"
+v2_load_dotenv   # V2_DB_URL vem do .env
+v2_source_ros
 
 EXP_ID="${1:-}"
 DB_URL="${V2_DB_URL:-postgresql://admin:senha123@localhost:5433/meu_banco}"
-
-source install/setup.bash
 
 ROS_ARGS=(--ros-args -p "db_url:=${DB_URL}")
 if [ -n "$EXP_ID" ]; then

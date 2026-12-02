@@ -20,6 +20,8 @@ class VlmConfig:
     api_key: str
     model: str
     timeout_sec: float = 120.0
+    max_tokens: int | None = None
+    extra_body: dict[str, Any] | None = None
 
 
 class VlmClient:
@@ -46,8 +48,23 @@ class VlmClient:
             os.environ.get("LVLM_MODEL")
             or "gpt-4o-mini"
         ).strip()
-        timeout = 120.0
-        return cls(VlmConfig(api_base=api_base.rstrip("/"), api_key=api_key, model=model, timeout_sec=timeout))
+        timeout = float(os.environ.get("LVLM_TIMEOUT_S") or 120.0)
+        # LVLM_MAX_TOKENS: limite de saída (modelos com raciocínio gastam tokens
+        # antes da resposta). LVLM_EXTRA_BODY: JSON mesclado no corpo da requisição,
+        # ex. vLLM+Inkling: {"chat_template_kwargs": {"reasoning_effort": "low"}}
+        max_tokens_env = (os.environ.get("LVLM_MAX_TOKENS") or "").strip()
+        max_tokens = int(max_tokens_env) if max_tokens_env else None
+        extra_env = (os.environ.get("LVLM_EXTRA_BODY") or "").strip()
+        try:
+            extra_body = json.loads(extra_env) if extra_env else None
+        except json.JSONDecodeError as exc:
+            raise VlmClientError(f"LVLM_EXTRA_BODY não é JSON válido: {exc}") from exc
+        return cls(
+            VlmConfig(
+                api_base=api_base.rstrip("/"), api_key=api_key, model=model,
+                timeout_sec=timeout, max_tokens=max_tokens, extra_body=extra_body,
+            )
+        )
 
     @property
     def model(self) -> str:
@@ -78,6 +95,10 @@ class VlmClient:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
+        if self.config.max_tokens:
+            body["max_tokens"] = self.config.max_tokens
+        if self.config.extra_body:
+            body.update(self.config.extra_body)
 
         req = urllib.request.Request(
             self.chat_completions_url,

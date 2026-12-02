@@ -1,0 +1,57 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+    doc = "Gerado por make_ira_env.py — nao editar a mao; edite o template."
+)
+
+def Xform "World"
+{
+    # Ver notas em ../../ira_ground.usda (gravidade, NavMesh, colisao).
+    def PhysicsScene "PhysicsScene"
+    {
+        vector3f physics:gravityDirection = (0, 0, -1)
+        float physics:gravityMagnitude = 9.81
+    }
+
+    # Terreno gerado no Blender (terreno_colinas_rochosas.usd, 80 m x 80 m, Z-up, metros).
+    # A malha recebe colisao estatica (triangle mesh) para o drone e e a
+    # superficie que o baker do NavMesh coleta para as pessoas.
+    def Xform "Terrain" (
+        prepend references = @./terreno_colinas_rochosas.usd@
+    )
+    {
+        over "terreno_colinas_rochosas"
+        {
+            over "terreno_colinas_rochosas" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            )
+            {
+                uniform token physics:approximation = "none"
+            }
+        }
+    }
+
+    def Xform "Light"
+    {
+        def DomeLight "DomeLight"
+        {
+            float inputs:intensity = 5000
+            color3f inputs:color = (1, 1, 1)
+        }
+    }
+
+    # Volume do NavMesh: cobre o spawn_area (+-20 m) e a faixa de altura do
+    # terreno (z de -2 a +8.0 m).
+    def NavMeshVolume "NavMeshVolume" (
+        prepend apiSchemas = ["NavMeshAreaAPI"]
+    )
+    {
+        uniform token nav:volume:type = "Include"
+        float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+        double3 xformOp:translate = (0, 0, 3.0)
+        float3 xformOp:scale = (40, 40, 10.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}
