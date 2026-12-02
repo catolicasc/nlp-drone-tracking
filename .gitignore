@@ -47,3 +47,6 @@ graphify-out/
 # so o rascunho local fica de fora
 .ua/intermediate/
 .ua/diff-overlay.json
+
+# venv commitado por engano (diretorio "..." e invalido no Windows)
+ros2_ws/.../
