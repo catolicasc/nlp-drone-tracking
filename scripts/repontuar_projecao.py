@@ -384,7 +384,11 @@ def projetar_confirmacao(base: dict[str, Any], ev: Mapping[str, Any] | None, ctx
         return _sem_projecao(linha, MOTIVO_EVIDENCIA_AUSENTE)
     descricao = str(ev.get("description") or "")
     caixas = _caixas(ev, base["backend"])
-    caixa, ambiguo, alvo = pa.selecionar_caixa(caixas, base["backend"], (ev.get("yolo") or {}).get("best"))
+    caixa = pa.caixa_escolhida(ev.get("confirmacao"))        # c02: a caixa que o agente confirmou (todos os bracos)
+    if caixa is not None:
+        caixas, ambiguo, alvo = [caixa], "", pa.ALVO_CAIXA_ESCOLHIDA
+    else:
+        caixa, ambiguo, alvo = pa.selecionar_caixa(caixas, base["backend"], (ev.get("yolo") or {}).get("best"))
     linha |= {"descricao_vlm": descricao[:200], "n_caixas": len(caixas), "caixas_multiplas": len(caixas) > 1, "alvo": alvo,
               "menciona_deitada": pa.menciona_deitada(descricao), "n_pessoas_descritas": pa.n_pessoas_descritas(descricao)}
     if caixa is None:
@@ -398,7 +402,7 @@ def projetar_confirmacao(base: dict[str, Any], ev: Mapping[str, Any] | None, ctx
         return _sem_projecao(linha, MOTIVO_POSE_NAO_MEDIDA, ambiguo)
     linha |= {"drone_x": pose["x"], "drone_y": pose["y"], "drone_z": pose["z"], "drone_yaw_deg": pose["yaw_deg"]}
     classe_caixa = _projetar_caixa_da_linha(linha, caixa, pose, ctx, ambiguo)
-    if not ambiguo and base["backend"] == pa.BACKEND_HIBRIDO:
+    if not ambiguo and base["backend"] == pa.BACKEND_HIBRIDO and alvo != pa.ALVO_CAIXA_ESCOLHIDA:
         altura = linha["altura_est_m"] if linha["altura_est_m"] != "" else None
         conflito = pa.conflito_veredito_caixa(descricao, len(caixas), altura)
         if conflito:
