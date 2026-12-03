@@ -13,6 +13,37 @@ from __future__ import annotations
 ERRO_TIPO_INFRA_VLM = "infra_vlm"
 ERROS_TIPO = frozenset({ERRO_TIPO_INFRA_VLM})
 
+# GT POR FRAME (contrato da #92; quem GRAVA e a issue #93, o Isaac/anotador): o resultado da tool de percepcao (cada
+# observacao positiva de `scan_for_people`/`search_for_target`, ou o resultado de `detect_person_in_frame`) pode trazer
+# `instancias` = lista de {prim, classe, bbox}: as instancias de PESSOA visiveis NO MESMO QUADRO da confirmacao.
+# `prim` = caminho USD da pessoa (`/World/Victims/...`, `/World/People/...`), `classe` ao vocabulario abaixo e `bbox` =
+# caixa 2D justa do anotador em PIXELS [x1, y1, x2, y2] do quadro. O `run_manifest` classifica a confirmacao pela
+# instancia de maior IoU com a caixa escolhida (IoU >= `IOU_INSTANCIA_MIN`, pre-registrado). Sem o campo, a
+# classificacao cai no criterio de distancia da c01 (`criterio_classe = distancia_pose`).
+INSTANCIAS_CAMPO = "instancias"
+INSTANCIA_PRIM = "prim"
+INSTANCIA_CLASSE = "classe"
+INSTANCIA_BBOX = "bbox"
+INSTANCIA_CLASSE_VITIMA = "vitima"
+INSTANCIA_CLASSE_PEDESTRE = "pedestre"
+INSTANCIAS_CLASSES = frozenset({INSTANCIA_CLASSE_VITIMA, INSTANCIA_CLASSE_PEDESTRE})
+IOU_INSTANCIA_MIN = 0.5
+
+# `deteccao.confirmacoes[].classe_instancia` do manifest: o que a caixa escolhida cobre no GT por frame
+CLASSE_INSTANCIA_VITIMA = INSTANCIA_CLASSE_VITIMA        # IoU >= minimo com uma vitima
+CLASSE_INSTANCIA_PEDESTRE = INSTANCIA_CLASSE_PEDESTRE    # IoU >= minimo com um pedestre
+CLASSE_INSTANCIA_NENHUMA = "nenhuma"                     # nenhuma instancia do quadro atinge o minimo (fundo)
+CLASSE_INSTANCIA_SEM_GT = "sem_gt_por_frame"             # a tool nao trouxe `instancias` (c01, ou Isaac sem #93)
+CLASSE_INSTANCIA_SEM_CAIXA = "sem_caixa"                 # confirmacao sem caixa (nao deveria ocorrer na c02)
+CLASSE_INSTANCIA_GT_INVALIDO = "gt_invalido"             # `instancias` malformado (entrada invalida nunca vira vitima)
+CLASSES_INSTANCIA = frozenset({
+    CLASSE_INSTANCIA_VITIMA, CLASSE_INSTANCIA_PEDESTRE, CLASSE_INSTANCIA_NENHUMA, CLASSE_INSTANCIA_SEM_GT,
+    CLASSE_INSTANCIA_SEM_CAIXA, CLASSE_INSTANCIA_GT_INVALIDO,
+})
+# `deteccao.confirmacoes[].criterio_classe`: de onde veio `classe` (so em confirmacoes com `confirmacao` estruturada)
+CRITERIO_CLASSE_INSTANCIA = "instancia"
+CRITERIO_CLASSE_DISTANCIA = "distancia_pose"
+
 # Campos de /v2/status que identificam o protocolo (nomes de evento/tool/missao e vocabularios fechados): seus
 # VALORES nunca passam pelo redator de segredos (#77); uma chave configurada igual a `finished` nao pode reescrever
 # `event`. Texto livre (error, summary, motivo...) e o conteudo de `tool_result.result` continuam redigidos.

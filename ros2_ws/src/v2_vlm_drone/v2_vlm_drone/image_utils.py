@@ -75,10 +75,7 @@ def _png_chunk(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
 
 
-def png_bytes_from_image(msg: Image) -> bytes:
-    width = int(msg.width)
-    height = int(msg.height)
-    rgb = rgb_bytes_from_image(msg)
+def _png_de_rgb(width: int, height: int, rgb: bytes) -> bytes:
     scanlines = b"".join(
         b"\x00" + rgb[row * width * 3 : (row + 1) * width * 3]
         for row in range(height)
@@ -91,5 +88,21 @@ def png_bytes_from_image(msg: Image) -> bytes:
     )
 
 
+def png_bytes_from_image(msg: Image) -> bytes:
+    return _png_de_rgb(int(msg.width), int(msg.height), rgb_bytes_from_image(msg))
+
+
 def png_data_url_from_image(msg: Image) -> str:
     return "data:image/png;base64," + base64.b64encode(png_bytes_from_image(msg)).decode("ascii")
+
+
+def png_data_url_com_caixas(msg: Image, caixas_xyxy) -> str:
+    """PNG (data URL) do quadro com as caixas desenhadas e numeradas 1..N (hibrido, #92); o desenho e puro numpy."""
+    import numpy as np
+
+    from .anotacao_caixas import desenhar_caixas_numeradas
+
+    width, height = int(msg.width), int(msg.height)
+    rgb = np.frombuffer(rgb_bytes_from_image(msg), dtype=np.uint8).reshape(height, width, 3)
+    anotado = desenhar_caixas_numeradas(rgb, caixas_xyxy)
+    return "data:image/png;base64," + base64.b64encode(_png_de_rgb(width, height, anotado.tobytes())).decode("ascii")

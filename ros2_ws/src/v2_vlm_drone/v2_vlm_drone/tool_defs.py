@@ -26,6 +26,7 @@ Regras de segurança:
 - Para tarefas visuais simples, use inspect_camera.
 - Para detectar pessoa no frame atual, use detect_person_in_frame (YOLO local + confirmação VLM opcional).
 - O modo de percepção (hybrid | yolo_only | vlm_only) é fixado pelo operador; confirm_vlm só tem efeito em hybrid.
+- A percepção só confirma pessoa DEITADA (campo confirmacao.posture=lying), amarrada a UMA caixa (confirmacao.box); pessoa em pé não confirma e, na dúvida, a percepção se abstém (confirmacao.abstain=true), o que conta como não confirmado.
 - Para procurar pessoas girando o drone, use scan_for_people depois de decolar.
 - Termine toda tarefa com complete_task.
 
@@ -67,6 +68,46 @@ ABORT_CAMPO_ACEITO_SERVICO = "aceito_pelo_servico"
 ABORT_CAMPO_RTL_ACEITO = "rtl_aceito"
 ABORT_CAMPO_LAND_ACEITO = "land_aceito"
 ABORT_CAMPOS_ACEITO = (ABORT_CAMPO_ACEITO_SERVICO, ABORT_CAMPO_RTL_ACEITO, ABORT_CAMPO_LAND_ACEITO)
+
+
+# Confirmacao ESTRUTURADA POR INSTANCIA (issue #92, c02): `confirmacao = {found, posture, box, box_origem, abstain,
+# motivo}` em toda tool de percepcao, IGUAL nas 4 condicoes. So `posture == lying` confirma; `perception_mode` decide
+# apenas a FONTE da caixa (`box_origem`): YOLO (yolo_only, varredura_fixa, hybrid) ou VLM (vlm_only). A logica de
+# selecao/abstencao fica em `confirmacao_instancia.py`; aqui so o vocabulario (fonte unica, lido por `ros_tools`,
+# `run_manifest` e testes).
+POSTURA_LYING = "lying"
+POSTURA_STANDING = "standing"
+POSTURA_UNKNOWN = "unknown"
+POSTURAS = frozenset({POSTURA_LYING, POSTURA_STANDING, POSTURA_UNKNOWN})
+POSTURA_CONFIRMADORA = POSTURA_LYING     # unica postura que confirma o alvo ("pessoa deitada")
+
+BOX_ORIGEM_YOLO = "yolo"
+BOX_ORIGEM_VLM = "vlm"
+BOX_ORIGENS = frozenset({BOX_ORIGEM_YOLO, BOX_ORIGEM_VLM})
+
+CONFIRMACAO_CAMPO = "confirmacao"                       # chave no resultado da tool e em cada observacao
+CONFIRMACAO_CAMPOS = ("found", "posture", "box", "box_origem", "abstain", "motivo")
+# aditivos (presentes quando a fonte os tem): `box_id` (1..N, hibrido), `box_norm` (0-1, vlm_only),
+# `box_conf` (confianca do YOLO da caixa escolhida), `n_candidatos` (caixas YOLO oferecidas)
+CONFIRMACAO_CAMPOS_OPCIONAIS = ("box_id", "box_norm", "box_conf", "n_candidatos")
+
+# `confirmacao.motivo`: por que nao confirmou (vazio quando found=true)
+MOTIVO_CONFIRMADO = ""
+MOTIVO_SEM_DETECCAO = "sem_deteccao"            # fonte nao produziu nenhuma caixa/instancia
+MOTIVO_SEM_PERCEPCAO = "sem_percepcao"          # a percepcao nao chegou a executar (default do contrato)
+MOTIVO_NAO_DEITADA = "nao_deitada"              # instancia(s) vista(s), nenhuma deitada (todas em pe)
+MOTIVO_POSTURA_INCERTA = "postura_incerta"      # ha instancia sem postura decidivel (razao ambigua, caixa cortada)
+MOTIVO_VLM_ABSTEVE = "vlm_absteve"              # o VLM declarou abstencao
+MOTIVO_RESPOSTA_INVALIDA = "resposta_invalida"  # JSON do VLM ilegivel ou campo obrigatorio ausente/de tipo errado
+MOTIVO_POSTURA_INVALIDA = "postura_invalida"    # posture fora de {lying, standing, unknown}
+MOTIVO_BOX_ID_INVALIDO = "box_id_invalido"      # hibrido: indice fora de 1..N (ou nao inteiro)
+MOTIVO_CAIXA_INVALIDA = "caixa_invalida"        # vlm_only: caixa fora de 0-1, degenerada ou grande demais
+MOTIVO_SEM_CAIXA = "sem_caixa"                  # deitada declarada sem apontar instancia
+MOTIVOS_CONFIRMACAO = frozenset({
+    MOTIVO_CONFIRMADO, MOTIVO_SEM_DETECCAO, MOTIVO_SEM_PERCEPCAO, MOTIVO_NAO_DEITADA, MOTIVO_POSTURA_INCERTA,
+    MOTIVO_VLM_ABSTEVE, MOTIVO_RESPOSTA_INVALIDA, MOTIVO_POSTURA_INVALIDA, MOTIVO_BOX_ID_INVALIDO,
+    MOTIVO_CAIXA_INVALIDA, MOTIVO_SEM_CAIXA,
+})
 
 
 def system_prompt(perception_mode: str = "hybrid") -> str:

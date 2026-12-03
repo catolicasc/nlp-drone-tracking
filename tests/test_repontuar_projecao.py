@@ -776,3 +776,36 @@ def test_cli_rejeita_orientacao_de_camera_nao_suportada(cenario, tmp_path, capsy
     sim = _sim_yaml(tmp_path, extra="    orientation_mode: look_at_target\n")
     assert rp.main([str(campanha), "--sim-yaml", str(sim), "--raiz", str(raiz)]) == 2
     assert "orientation_mode" in capsys.readouterr().err
+
+
+# ----------------------------------------------------- c02 (#92): a caixa escolhida pelo agente e a que se projeta
+def _evidencia_c02(box, backend_box="yolo", **kw):
+    ev = _evidencia([(0.9, PE_CENTRO)], **kw)       # a `best` do YOLO e OUTRA caixa (a de pe no centro)
+    ev["confirmacao"] = {"found": True, "posture": "lying", "box": box, "box_origem": backend_box, "abstain": False,
+                         "motivo": "", "box_conf": 0.7}
+    return ev
+
+
+def test_confirmacao_estruturada_projeta_a_caixa_escolhida_e_nao_a_best(cenario):
+    # vitima ao lado da DEITADA; a caixa em pe (best) apontaria para outro lugar
+    _run(cenario[1], "run_001_1", "hibrido", "yolo+vlm", _evidencia_c02(DEITADA), vitimas=((X_CENTRO + 0.3, 0.2),))
+    linha = _uma(cenario)
+    assert linha["alvo"] == pa.ALVO_CAIXA_ESCOLHIDA and linha["ambiguo"] == "" and linha["n_caixas"] == 1
+    assert (linha["x1"], linha["y1"], linha["x2"], linha["y2"]) == tuple(DEITADA)
+    assert linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA
+
+
+def test_confirmacao_estruturada_do_vlm_only_e_pontuavel_por_projecao(cenario):
+    # na c01 o vlm_only nao tinha caixa (sem_caixa); na c02 a caixa normalizada do VLM (ja em pixels) e projetada
+    _run(cenario[1], "run_001_1", "vlm_only", "vlm", _evidencia_c02(DEITADA, "vlm"), vitimas=((X_CENTRO + 0.3, 0.2),))
+    linha = _uma(cenario)
+    assert linha["alvo"] == pa.ALVO_CAIXA_ESCOLHIDA and linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA
+
+
+def test_confirmacao_estruturada_nao_confirmada_ou_invalida_cai_na_regra_antiga():
+    assert pa.caixa_escolhida({"found": False, "box": [1, 2, 3, 4]}) is None
+    assert pa.caixa_escolhida({"found": True, "box": None}) is None
+    assert pa.caixa_escolhida({"found": True, "box": [5, 5, 1, 1]}) is None
+    assert pa.caixa_escolhida({"found": True, "box": [1, 2, float("nan"), 4]}) is None
+    assert pa.caixa_escolhida(None) is None
+    assert pa.caixa_escolhida({"found": True, "box": [1, 2, 3, 4], "box_conf": 0.6}) == {"bbox_xyxy": [1.0, 2.0, 3.0, 4.0], "confidence": 0.6}

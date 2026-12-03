@@ -60,6 +60,7 @@ BACKEND_VLM = "vlm"              # vlm_only
 ALVO_YOLO_BEST = "yolo.best"
 ALVO_CAIXA_UNICA = "caixa_unica"
 ALVO_HIPOTESE = "melhor_de_varias"
+ALVO_CAIXA_ESCOLHIDA = "caixa_escolhida"   # c02 (#92): a confirmacao estruturada ja amarra o veredito a UMA caixa
 REGRAS_ASSOCIACAO: Mapping[str, str] = {
     BACKEND_YOLO: "alvo operacional = yolo.best (e a deteccao que o scorer original pontua); pontua-se a melhor caixa "
                   "e `caixas_multiplas` fica so como indicador, nunca como ambiguidade",
@@ -381,6 +382,20 @@ def conflito_veredito_caixa(descricao: str, n_caixas: int, altura_m: float | Non
     if n_pessoas_descritas(descricao) > max(n_caixas, 1):
         return "mais_pessoas_descritas_que_caixas"
     return ""
+
+
+def caixa_escolhida(confirmacao: Any) -> Mapping[str, Any] | None:
+    """Caixa da confirmacao ESTRUTURADA da c02 (`confirmacao.box`, em pixels) no formato de uma deteccao, ou None
+    (c01, sem confirmacao, nao confirmada, ou caixa invalida). Em qualquer braco o veredito ja esta amarrado a essa
+    instancia: nao ha ambiguidade de associacao (`REGRAS_ASSOCIACAO` vale so sem confirmacao estruturada)."""
+    if not isinstance(confirmacao, Mapping) or confirmacao.get("found") is not True:
+        return None
+    box = confirmacao.get("box")
+    ok = isinstance(box, (list, tuple)) and len(box) == 4 and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in box)
+    if not ok or box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    return {"bbox_xyxy": [float(v) for v in box], "confidence": confirmacao.get("box_conf", 0.0)}
 
 
 def selecionar_caixa(deteccoes: Sequence[Mapping[str, Any]], backend: str,

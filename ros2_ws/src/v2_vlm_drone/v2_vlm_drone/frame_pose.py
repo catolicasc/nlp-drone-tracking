@@ -31,6 +31,8 @@ class PoseAmostra:
     y: float
     z: float
     yaw: float          # rad
+    # orientacao completa (quaternion x, y, z, w) de /mavros/local_position/pose (ENU); None em amostras legadas (#92)
+    quat: tuple[float, float, float, float] | None = None
 
 
 class PoseBuffer:
@@ -39,8 +41,10 @@ class PoseBuffer:
     def __init__(self, maxlen: int = 256) -> None:
         self._buf: Deque[PoseAmostra] = deque(maxlen=int(maxlen))
 
-    def add(self, t: float, x: float, y: float, z: float, yaw: float) -> None:
-        self._buf.append(PoseAmostra(float(t), float(x), float(y), float(z), float(yaw)))
+    def add(self, t: float, x: float, y: float, z: float, yaw: float,
+            quat: tuple[float, float, float, float] | None = None) -> None:
+        q = None if quat is None else tuple(float(v) for v in quat)
+        self._buf.append(PoseAmostra(float(t), float(x), float(y), float(z), float(yaw), q))
 
     def __len__(self) -> int:
         return len(self._buf)

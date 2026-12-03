@@ -18,9 +18,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .confirmacao_instancia import instancia_da_caixa
 from .ground_truth import PREFIXO_PROBLEMA_SPAWN, pessoas_alvo, problema_de_spawn
-from .status_events import ERRO_TIPO_INFRA_VLM
-from .tool_defs import ABORT_CAMPOS_ACEITO
+from .status_events import (
+    CLASSE_INSTANCIA_GT_INVALIDO,
+    CLASSE_INSTANCIA_SEM_CAIXA,
+    CLASSE_INSTANCIA_SEM_GT,
+    CLASSE_INSTANCIA_VITIMA,
+    CRITERIO_CLASSE_DISTANCIA,
+    CRITERIO_CLASSE_INSTANCIA,
+    ERRO_TIPO_INFRA_VLM,
+    INSTANCIAS_CAMPO,
+)
+from .tool_defs import ABORT_CAMPOS_ACEITO, CONFIRMACAO_CAMPO, POSTURA_CONFIRMADORA
 from .vlm_client import eh_desfecho_infra
 
 SCHEMA = 1
@@ -197,6 +207,11 @@ def erro_posicao(pose: dict[str, Any] | None, pessoas: list[tuple[float, float, 
 
 # ---------------------------------------------------------------- deteccoes
 def _confianca_yolo(item: dict[str, Any]) -> float | None:
+    """Confianca do YOLO da confirmacao: a da CAIXA ESCOLHIDA (`confirmacao.box_conf`, c02: pode nao ser a `best`);
+    sem confirmacao estruturada (c01), a de `yolo.best`."""
+    conf = item.get(CONFIRMACAO_CAMPO)
+    if isinstance(conf, dict) and conf.get("box_origem") == "yolo" and "box_conf" in conf:
+        return _numero_ou_none(conf.get("box_conf"))
     best = (item.get("yolo") or {}).get("best") if isinstance(item.get("yolo"), dict) else None
     try:
         c = float(best["confidence"]) if isinstance(best, dict) else None
@@ -212,6 +227,10 @@ def elegibilidade(item: dict[str, Any], perception_mode: str, conf_min: float) -
     yolo_only: caixa do YOLO com confianca numerica >= conf_min (0,5 no c01).
     """
     modo = (perception_mode or "").strip()
+    conf = item.get(CONFIRMACAO_CAMPO)
+    if isinstance(conf, dict) and (conf.get("found") is not True or conf.get("posture") != POSTURA_CONFIRMADORA
+                                   or conf.get("abstain") is True):
+        return False, "confirmacao sem posture=lying (ou com abstencao)"  # semantica unica da c02
     if modo in ("vlm_only", "hybrid"):
         if item.get("vlm_confirmed") is True:
             return True, ""
@@ -292,6 +311,8 @@ def extrair_confirmacoes(
                 "pose": pose,
                 "confidence": item.get("confidence"),
                 "conf_yolo": _confianca_yolo(item),
+                CONFIRMACAO_CAMPO: item.get(CONFIRMACAO_CAMPO) if isinstance(item.get(CONFIRMACAO_CAMPO), dict) else None,
+                INSTANCIAS_CAMPO: item.get(INSTANCIAS_CAMPO),   # GT por frame (#93); None = ausente
                 "backend": item.get("backend"),
                 "vlm_confirmed": item.get("vlm_confirmed"),
                 "evidencia": evid.get("meta_path") if isinstance(evid, dict) else None,
@@ -520,6 +541,7 @@ class _Confirmacoes(NamedTuple):
     nao_verif: int
     sem_pose: int
     erros: list[float]
+    abstencoes: int | None = None   # observacoes em que a percepcao se absteve; None = sem confirmacao estruturada (c01)
 
 
 def _classificar_confirmacoes(
@@ -542,11 +564,19 @@ def _classificar_confirmacoes(
     for c in confirmacoes:
         d = distancia_pessoa_mais_proxima(c["pose"], pessoas)
         c["dist_m"] = None if d is None else round(d, 2)
+        if d is not None:
+            erros.append(round(d, 2))
+        por_instancia = _classe_por_instancia(c)
+        if por_instancia is not None:
+            c["classe"] = por_instancia
+            verdadeiras += por_instancia == "verdadeira"
+            fp += por_instancia == "falso_positivo"
+            sem_pose += por_instancia == "sem_ground_truth"
+            continue
         if d is None:
             c["classe"] = "sem_pose_medida" if c["pose"] is None else "sem_ground_truth"
             sem_pose += 1
             continue
-        erros.append(round(d, 2))
         if d <= fp_raio_m:  # comparacao sem arredondar
             c["classe"] = "verdadeira"
             verdadeiras += 1
@@ -558,7 +588,49 @@ def _classificar_confirmacoes(
         else:
             c["classe"] = "falso_positivo"
             fp += 1
-    return _Confirmacoes(pessoas, animadas, confirmacoes, candidatos, verdadeiras, fp, nao_verif, sem_pose, erros)
+    return _Confirmacoes(pessoas, animadas, confirmacoes, candidatos, verdadeiras, fp, nao_verif, sem_pose, erros,
+                         _contar_abstencoes(eventos))
+
+
+def _classe_por_instancia(c: dict[str, Any]) -> str | None:
+    """Classifica uma confirmacao ESTRUTURADA (c02) pelo GT por frame, anota `classe_instancia`/`criterio_classe` e
+    devolve a `classe`; None = confirmacao legada (c01), que segue o criterio de distancia. Sem `instancias` no
+    evento a classe continua a de distancia (`criterio_classe=distancia_pose`) e a re-pontuacao por projecao usa a
+    caixa escolhida (`scripts/repontuar_projecao.py`). Entrada de GT invalida nunca vira `verdadeira`."""
+    conf = c.get(CONFIRMACAO_CAMPO)
+    if not isinstance(conf, dict):
+        return None
+    classe_inst, prim, iou = instancia_da_caixa(conf.get("box"), c.get(INSTANCIAS_CAMPO))
+    c["classe_instancia"] = classe_inst
+    if classe_inst == CLASSE_INSTANCIA_SEM_GT:
+        c["criterio_classe"] = CRITERIO_CLASSE_DISTANCIA
+        return None
+    c["criterio_classe"] = CRITERIO_CLASSE_INSTANCIA
+    c["instancia_prim"], c["iou_instancia"] = prim, (None if iou is None else round(iou, 4))
+    if classe_inst == CLASSE_INSTANCIA_VITIMA:
+        return "verdadeira"
+    if classe_inst in (CLASSE_INSTANCIA_GT_INVALIDO, CLASSE_INSTANCIA_SEM_CAIXA):
+        return "sem_ground_truth"
+    return "falso_positivo"  # pedestre confirmado ou caixa sobre fundo/pessoa nao listada
+
+
+def _contar_abstencoes(eventos: list[dict[str, Any]]) -> int | None:
+    """Quantas observacoes das tools de deteccao terminaram em abstencao (`confirmacao.abstain`); None se nenhuma
+    trouxe `confirmacao` (run da c01). Cada observacao conta uma vez; sem observacoes vale o resultado da tool."""
+    total, viu = 0, False
+    for ev in eventos:
+        if ev.get("event") != "tool_result" or ev.get("tool") not in TOOLS_DETECCAO:
+            continue
+        r = _decodificar(ev)
+        if r is None or r.get("ok") is not True:
+            continue
+        obs = [o for o in r.get("observations") or [] if isinstance(o, dict)] or [r]
+        for o in obs:
+            conf = o.get(CONFIRMACAO_CAMPO)
+            if isinstance(conf, dict) and "abstain" in conf and o.get("ok", True) is not False:
+                viu = True
+                total += conf.get("abstain") is True
+    return total if viu else None
 
 
 def _motivos_gt(gt_problema: str, ground_truth: dict[str, Any] | None, pessoas: list) -> list[str]:
@@ -703,6 +775,25 @@ def _bloco_vlm(stats: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _confirmacao_do_manifest(c: dict[str, Any]) -> dict[str, Any]:
+    """Entrada de `deteccao.confirmacoes[]`. Campos da c01 sempre; os da confirmacao estruturada (#92) so quando a tool
+    os trouxe, para que o manifest de uma run antiga reconstruida continue identico (campos aditivos)."""
+    out = {"t_s": c["t_s"], "tool": c["tool"], "classe": c["classe"], "dist_m": c.get("dist_m"),
+           "backend": c.get("backend"), "conf_yolo": c.get("conf_yolo"),
+           # chaves de pareamento confirmacao <-> evidencia (#86): cada confirmacao carrega a SUA evidencia e o
+           # carimbo do frame; o leitor nao depende de ordem de lista nem do status.log
+           "mission_id": c.get("mission_id"), "frame_t_wall": c.get("frame_t_wall"),
+           "frame_t_sim": c.get("frame_t_sim"), "evidencia": c.get("evidencia")}
+    conf = c.get(CONFIRMACAO_CAMPO)
+    if isinstance(conf, dict):
+        out.update({"posture": conf.get("posture"), "box": conf.get("box"), "box_origem": conf.get("box_origem"),
+                    "abstain": conf.get("abstain"), "classe_instancia": c.get("classe_instancia"),
+                    "criterio_classe": c.get("criterio_classe")})
+        if "instancia_prim" in c:
+            out.update({"instancia_prim": c["instancia_prim"], "iou_instancia": c["iou_instancia"]})
+    return out
+
+
 def _bloco_deteccao(cls: _Confirmacoes, fp_raio_m: float) -> dict[str, Any]:
     """Bloco `deteccao` do manifest: contagens por classe, erro de posicao, evidencias e listas."""
     confirmacoes, candidatos = cls.confirmacoes, cls.candidatos
@@ -719,15 +810,8 @@ def _bloco_deteccao(cls: _Confirmacoes, fp_raio_m: float) -> dict[str, Any]:
         "erro_pos_m": cls.erros,
         "pessoas_reais": len(cls.pessoas),
         "pessoas_animadas": cls.animadas,
-        "confirmacoes": [
-            {"t_s": c["t_s"], "tool": c["tool"], "classe": c["classe"], "dist_m": c.get("dist_m"),
-             "backend": c.get("backend"), "conf_yolo": c.get("conf_yolo"),
-             # chaves de pareamento confirmacao <-> evidencia (#86): cada confirmacao carrega a SUA evidencia e o
-             # carimbo do frame; o leitor nao depende de ordem de lista nem do status.log
-             "mission_id": c.get("mission_id"), "frame_t_wall": c.get("frame_t_wall"),
-             "frame_t_sim": c.get("frame_t_sim"), "evidencia": c.get("evidencia")}
-            for c in confirmacoes
-        ],
+        **({"abstencoes": cls.abstencoes} if cls.abstencoes is not None else {}),
+        "confirmacoes": [_confirmacao_do_manifest(c) for c in confirmacoes],
         "candidatos": [
             {"t_s": c["t_s"], "tool": c["tool"], "motivo": c["motivo_inelegivel"], "backend": c.get("backend")}
             for c in candidatos
