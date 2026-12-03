@@ -27,6 +27,9 @@ from .image_utils import png_data_url_from_image
 from .memory import V2Memory
 from .relogio_missao import RelogioMissao
 from .tool_defs import (
+    ABORT_CAMPO_ACEITO_SERVICO,
+    ABORT_CAMPO_LAND_ACEITO,
+    ABORT_CAMPO_RTL_ACEITO,
     ERRO_DETECTOR_INDISPONIVEL,
     ERRO_IMAGEM_DESATUALIZADA,
     ERRO_IMAGEM_INVALIDA,
@@ -1271,7 +1274,7 @@ class V2RosTools:
         `ok` so e verdadeiro se RTL ou LAND foi CONFIRMADO em `/mavros/state` (desde #63): aceito pelo servico nao
         basta. Sem nenhum modo confirmado (recusado, excecao do servico ou aceito sem confirmacao) `ok=false` e
         `abort_recusado=true` (nome historico: cobre os tres casos; a missao encerra, mas nao como pouso de seguranca).
-        Quem distingue recusado de aceito-sem-confirmacao e o manifest, pelos campos `rtl_aceito`/`land_aceito`
+        Quem distingue recusado de aceito-sem-confirmacao e o manifest, pelos campos `ABORT_CAMPOS_ACEITO`
         deste resultado (`resultado.termino`: `abort_recusado` x `abort_nao_confirmado`).
         """
         reason = str(args.get("reason", "condição de segurança acionada"))
@@ -1302,12 +1305,12 @@ class V2RosTools:
                 "ok": ok,
                 "action": acao,
                 "reason": reason,
-                "aceito_pelo_servico": bool(usado["aceito"]),
+                ABORT_CAMPO_ACEITO_SERVICO: bool(usado["aceito"]),
                 "confirmado_px4": bool(usado["confirmado_px4"]),
-                "rtl_aceito": rtl["aceito"],
+                ABORT_CAMPO_RTL_ACEITO: rtl["aceito"],
                 "rtl_confirmado_px4": rtl["confirmado_px4"],
                 "rtl_erro_servico": rtl["erro_servico"],
-                "land_aceito": None if land is None else land["aceito"],
+                ABORT_CAMPO_LAND_ACEITO: None if land is None else land["aceito"],
                 "land_confirmado_px4": None if land is None else land["confirmado_px4"],
                 "land_erro_servico": None if land is None else land["erro_servico"],
                 "response": usado["resposta"][-300:],

@@ -55,6 +55,15 @@ ERROS_PERCEPCAO = frozenset({
 })
 
 
+# Campos de `safe_abort` que dizem "o servico MAVROS ACEITOU o comando" (fonte unica, #74). `ros_tools.safe_abort`
+# escreve, `run_manifest._abort_aceito` le (distingue `abort_nao_confirmado` de `abort_recusado`); nenhum lado usa
+# literal. `tests/test_perception_mode.py` passa o resultado real da tool por `build_manifest`.
+ABORT_CAMPO_ACEITO_SERVICO = "aceito_pelo_servico"
+ABORT_CAMPO_RTL_ACEITO = "rtl_aceito"
+ABORT_CAMPO_LAND_ACEITO = "land_aceito"
+ABORT_CAMPOS_ACEITO = (ABORT_CAMPO_ACEITO_SERVICO, ABORT_CAMPO_RTL_ACEITO, ABORT_CAMPO_LAND_ACEITO)
+
+
 def system_prompt(perception_mode: str = "hybrid") -> str:
     """Prompt do agente ajustado ao modo de percepcao (yolo_only nao menciona inspect_camera)."""
     if perception_mode != "yolo_only":
