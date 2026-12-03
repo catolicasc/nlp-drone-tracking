@@ -16,7 +16,7 @@ from typing import Any
 
 from sensor_msgs.msg import CameraInfo, Image
 
-from .frame_pose import ASSOCIACAO_ORIGEM
+from .frame_pose import ASSOCIACAO_ORIGEM, motivo_intrinsecos_invalidos   # validade da calibracao: funcao unica (#109)
 from .image_utils import png_bytes_from_image
 from .status_events import ASSOCIACAO_QUADRO_CAMPO
 
@@ -28,7 +28,8 @@ QUAT_NORMA_TOL = 1e-3
 
 def intrinsecos_de_camera_info(msg: CameraInfo) -> dict[str, Any]:
     """Intrinsecos efetivos publicados pela camera: pinhole `fx, fy, cx, cy`, matriz `k`, distorcao `d`, o modelo e o
-    carimbo de ORIGEM (`header.stamp`, s; None se zerado) da mensagem (a recepcao e acrescentada por quem a guarda)."""
+    carimbo de ORIGEM (`header.stamp`; `t_origem_ns` inteiro, que e o que se compara, e `t_origem_s` em segundos so para
+    leitura; None se zerado) da mensagem (a recepcao e acrescentada por quem a guarda)."""
     k = [float(v) for v in msg.k]
     sec, nano = int(msg.header.stamp.sec), int(msg.header.stamp.nanosec)
     return {
@@ -37,27 +38,8 @@ def intrinsecos_de_camera_info(msg: CameraInfo) -> dict[str, Any]:
         "fx": k[0], "fy": k[4], "cx": k[2], "cy": k[5], "k": k,
         "distortion_model": str(msg.distortion_model), "d": [float(v) for v in msg.d],
         "t_origem_s": (sec + nano * 1e-9) if (sec or nano) else None,
+        "t_origem_ns": (sec * 1_000_000_000 + nano) if (sec or nano) else None,
     }
-
-
-def motivo_intrinsecos_invalidos(intr: dict[str, Any] | None, largura: int | None, altura: int | None) -> str:
-    """"" se os intrinsecos servem ao frame; senao o motivo. Confere: existencia, dimensoes IGUAIS as da imagem
-    congelada, focais e centro finitos com fx, fy > 0, frame_id nao vazio (o nome e gravado para auditoria)."""
-    if intr is None:
-        return "sem /drone/camera/camera_info recebido"
-    if largura is None or altura is None:
-        return "dimensoes da imagem do frame desconhecidas"
-    if (intr.get("width"), intr.get("height")) != (int(largura), int(altura)):
-        return (f"camera_info {intr.get('width')}x{intr.get('height')} difere da imagem do frame "
-                f"{int(largura)}x{int(altura)}")
-    vals = [intr.get(k) for k in ("fx", "fy", "cx", "cy")]
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in vals):
-        return "camera_info com fx/fy/cx/cy nao finitos"
-    if intr["fx"] <= 0 or intr["fy"] <= 0:
-        return "camera_info com focal nao positiva"
-    if not str(intr.get("frame_id") or "").strip():
-        return "camera_info sem frame_id"
-    return ""
 
 
 def pose_6dof_do_frame(pose: dict[str, Any] | None) -> dict[str, Any] | None:

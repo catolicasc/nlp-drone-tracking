@@ -814,3 +814,62 @@ def test_confirmacao_estruturada_nao_confirmada_ou_invalida_cai_na_regra_antiga(
     assert pa.caixa_escolhida({**conta, "posture": "standing"}) is None
     assert pa.caixa_escolhida({**conta, "abstain": True}) is None
     assert pa.caixa_escolhida({**conta, "abstain": None}) is None
+
+
+# ----------------------------------------------------- #109 (achado 11): a repontuacao respeita `associacao_quadro`
+def _assoc_pose(associacao: str, motivo: str = "") -> dict:
+    bloco = {"associacao": associacao, "base": "simulacao", "dt_s": 0.02 if associacao == "origem" else None,
+             "tol_s": 0.1, "motivo": motivo}
+    return {"pose": bloco, "camera_info": {**bloco, "associacao": "origem", "motivo": ""}}
+
+
+def test_evidencia_legada_da_c01_sem_o_bloco_mantem_o_comportamento_e_declara_legado(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))     # sem `associacao_quadro`
+    linha = _uma(cenario)
+    assert linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA and linha["associacao"] == rp.ASSOCIACAO_LEGADO == "legado"
+    assert linha["associacao_motivo"] == "" and linha["motivo_sem_projecao"] == ""
+
+
+def test_evidencia_com_pose_associada_pela_origem_reponta_como_antes(cenario):
+    ev = {**_evidencia([(0.9, PE_CENTRO)]), "associacao_quadro": _assoc_pose("origem")}
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", ev)
+    linha = _uma(cenario)
+    assert linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA and linha["associacao"] == "origem"
+    assert linha["x_proj"] != "" and linha["dist_vitima_m"] != ""
+
+
+def test_pose_de_parede_x_imagem_sim_nao_reponta_e_o_motivo_vem_do_bloco(cenario):
+    """Sondagem do Codex (achado 11): pose recebida (`pose_medida=true`) mas nao associada pela origem: o manifest oficial
+    da `nao_verificavel`; a repontuacao dava `verdadeira_projetada`. Agora: `sem_projecao` com `pose_nao_associada`."""
+    motivo = "base temporal distinta: quadro em simulacao, poses na base parede"
+    ev = {**_evidencia([(0.9, PE_CENTRO)]), "associacao_quadro": _assoc_pose("indisponivel", motivo)}
+    assert ev["pose_medida"] is True and ev["pose"]["z"] == 3.0
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", ev)
+    linha = _uma(cenario)
+    assert linha["classe_projetada"] == pa.SEM_PROJECAO and linha["motivo_sem_projecao"] == "pose_nao_associada"
+    assert (linha["associacao"], linha["associacao_motivo"]) == ("indisponivel", motivo)
+    assert linha["x_proj"] == "" and linha["dist_vitima_m"] == "" and linha["drone_x"] == ""      # nada projetado
+    resumo = rp.resumir([linha], 3.0, 2.0)
+    assert resumo[-1]["sem_projecao"] == 1 and resumo[-1]["verdadeira_projetada"] == 0 and resumo[-1]["pontuaveis"] == 0
+
+
+@pytest.mark.parametrize("bloco", [{}, {"pose": None}, {"pose": {"associacao": "recepcao"}}, {"pose": {}}, "origem", None],
+                         ids=["vazio", "pose_nula", "recepcao", "pose_vazia", "tipo_errado", "nulo"])
+def test_bloco_presente_mas_malformado_nunca_conta_como_associado(cenario, bloco):
+    ev = {**_evidencia([(0.9, PE_CENTRO)]), "associacao_quadro": bloco}
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", ev)
+    linha = _uma(cenario)
+    assert linha["classe_projetada"] == pa.SEM_PROJECAO and linha["associacao"] == "indisponivel"
+    assert linha["motivo_sem_projecao"] == "pose_nao_associada" and linha["associacao_motivo"]
+
+
+def test_a_coluna_associacao_sai_no_csv_e_so_usa_o_vocabulario_declarado(cenario, tmp_path):
+    _run_multi(cenario[1], "run_001_1", "yolo_only",
+               [("yolo", _evidencia([(0.9, PE_CENTRO)])),
+                ("yolo", {**_evidencia([(0.9, PE_CENTRO)]), "associacao_quadro": _assoc_pose("origem")}),
+                ("yolo", {**_evidencia([(0.9, PE_CENTRO)]), "associacao_quadro": _assoc_pose("indisponivel", "x")}),
+                ("yolo", None)])
+    linhas, _ = _rodar(cenario)
+    assert [x["associacao"] for x in linhas] == ["legado", "origem", "indisponivel", ""]       # evidencia ausente: sem coluna
+    assert {x["associacao"] for x in linhas} - {""} <= set(rp.ASSOCIACOES_REPONTUACAO)
+    assert "associacao" in rp.COLUNAS and "associacao_motivo" in rp.COLUNAS

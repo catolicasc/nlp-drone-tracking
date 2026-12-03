@@ -470,11 +470,19 @@ python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0 [--s
 
 Saídas, ao lado da campanha (ou em `--saida`): `repontuacao_projecao.csv` (uma linha por confirmação: caixa, bordas
 tocadas, `pe_truncado`, altura estimada, ponto projetado, distância à câmera, à vítima e ao spawn, deslocamento do pé
-por 0,40 m de altura residual, `classe_projetada`, `ambiguo`, `motivo_associacao`, `classe_melhor_caixa`, `pareamento`,
+por 0,40 m de altura residual, `classe_projetada`, `ambiguo`, `motivo_associacao`, `classe_melhor_caixa`, `pareamento`, `associacao`
+(`legado` | `origem` | `indisponivel`) e `associacao_motivo`,
 e a proveniência da run: hashes do YAML aplicado e do manifest, intrínsecos, montagem, `terreno`, `cena_hash`,
 `heightmap_sha256`) e `resumo_projecao.csv` (por condição e `todas`: n, cobertura, fração `frac_proxima` com IC de Wilson,
 `frac_pior_caso`, `frac_melhor_caixa`, `frac_sem_truncados`, erro médio/mediano/máximo de posição, ambíguos por tipo
 `sem_caixa`/`caixas_multiplas`/`associacao_desconhecida`, truncados).
+
+Associação da pose ao quadro (#109, achado 11 da rodada 2 da #93): a evidência da c02 traz `associacao_quadro` (o mesmo bloco do
+`build_manifest`). **Com** o bloco, a repontuação só projeta se `associacao_quadro.pose.associacao = origem`; pose de parede com imagem
+simulada (só "recepção", `pose_medida=true`) é `sem_projecao` com `motivo_sem_projecao=pose_nao_associada` (o `nao_verificavel` do manifest
+oficial; bloco malformado conta como não associado) e a causa em `associacao_motivo`. Evidência **sem** o bloco (c01, anterior à #102) mantém o
+comportamento anterior, declarado em `associacao=legado`. A calibração aqui é a do `sim.yaml` conferida contra o boot do Isaac
+(`calibracao_divergente`), não a `CameraInfo` da evidência; por isso só a associação da pose entra. Teste: `tests/test_repontuar_projecao.py`.
 
 Pareamento confirmação ↔ evidência (#85 item 2, #86 item 2): **por confirmação**, não por índice de lista. Dois
 caminhos, escolhidos por run:
@@ -606,8 +614,9 @@ resposta da c01 (`{"found": true}` sem postura) **não confirma mais**. A regra 
 pose **medida** do quadro (`/mavros/local_position/pose`, ENU, `quat_xyzw` = base_link FLU → mundo; antes só o yaw era
 guardado); `intrinsecos` = `{fonte: "camera_info", frame_id, width, height, fx, fy, cx, cy, k, d, distortion_model}` do
 último `/drone/camera/camera_info` (intrínsecos **efetivos**, não os do `sim.yaml`), **só se casam com o quadro**
-(dimensões iguais às da imagem congelada, `fx`, `fy` > 0, centro finito, `frame_id` não vazio; `t_origem_s` = carimbo de
-origem e `t_recepcao_wall_s` preservados). O quaternion da pose precisa ter norma 1 (±1e-3). Faltando ou inválido, o campo é
+(dimensões iguais às da imagem congelada, `fx`, `fy` > 0, centro finito, `frame_id` não vazio — a MESMA função pura que decide a
+calibração disponível para a projeção, `frame_pose.motivo_intrinsecos_invalidos`, #109; `t_origem_s` = carimbo de origem
+(segundos, só leitura), `t_origem_ns` = o mesmo em ns inteiros (o valor que se compara) e `t_recepcao_wall_s` preservados). O quaternion da pose precisa ter norma 1 (±1e-3). Faltando ou inválido, o campo é
 `null` com `pose_6dof_motivo` / `intrinsecos_motivo`.
 
 **Carimbos do quadro (#96).** `frame_t_wall` = recepção (parede); `frame_t_origem_s` = `header.stamp` da imagem e
@@ -620,11 +629,22 @@ recepção (`pose.associacao=recepcao`, a mais próxima não posterior à recep�
 drone), **nunca** `pose_6dof` nem base de projeção. `pose_6dof` guarda `associacao`, `t_origem_s`, `base_origem` e
 `t_recepcao_mono_s` para medir latência. Sem pose confiável: `pose=null` + motivo.
 
+**Carimbos em ns inteiros (#109).** O `header.stamp` da imagem, da pose e do `CameraInfo` é guardado e comparado como **inteiro em
+nanossegundos** (`ros_tools._carimbo_ns`, `FrameRegistro.t_origem_ns`, `PoseAmostra.t_origem_ns`); a tolerância (s) é convertida
+para ns **uma vez** (`frame_pose.tolerancia_ns`) e o limite é **inclusivo** (`|Δt| == tolerância` associa). Em segundos de ponto
+flutuante `42,0 − 41,9 = 0,10000000000000142` rejeitava o atraso nominal de 0,1 s e, em tempo de parede (epoch ≈ 1,7·10⁹ s, resolução
+do float ≈ 2,4·10⁻⁷ s), `1700000000 s + 0 ns` e `+ 1 ns` colapsavam em `dt_s = 0,0` (pose 1 ns **posterior** aceita). Agora a pose 1 ns
+posterior ao quadro é rejeitada em simulação e em parede. Os campos em segundos do resultado (`frame_t_origem_s`, `pose.t_origem_s`,
+`dt_s`, `pose_dt_s`, `camera_info_dt_s`) continuam em segundos, **derivados** dos ns, só para relatório.
+
 **Associação do quadro (#102).** A projeção do pé da caixa exige pose e calibração do **instante do quadro**. O resultado de
 percepção traz `associacao_quadro = {pose, camera_info}`, cada um `{associacao, base, dt_s, tol_s, motivo}` com `associacao` ∈
 {`origem`, `indisponivel`}: a pose só é `origem` se o carimbo de origem estiver na **mesma base temporal** do quadro
 (`simulacao`↔`simulacao`, `parede`↔`parede`) e anterior a ele em `dt_s ≤ pose_dt_max_s` (padrão 0,1 s); o `CameraInfo` só se o
-`frame_id` for **igual** ao da imagem e o carimbo estiver na mesma base com `|dt_s| ≤ camera_info_dt_max_s` (padrão 0,5 s). Base
+`frame_id` for **igual** ao da imagem, o carimbo estiver na mesma base com `|dt_s| ≤ camera_info_dt_max_s` (padrão 0,5 s) **e a calibração
+for válida para o quadro** (#109: dimensões iguais às da imagem, `fx`, `fy` > 0, centro finito, `frame_id` não vazio; `CameraInfo` 480×540 para um
+quadro 960×540, ou com focais zero, é `indisponivel` e o `motivo` traz a causa; antes só a evidência a rejeitava e o manifest pontuava
+`calibracao=origem` + `verdadeira` com a câmera do `sim.yaml`). Base
 distinta (ex.: pose de parede, imagem simulada), carimbo ausente ou atraso maior = `indisponivel` com o `motivo`: `pose_6dof` e
 `intrinsecos` ficam `null` na evidência (com `*_motivo`) e a confirmação por projeção é `nao_verificavel` com
 `motivo_projecao=pose_nao_associada` (pose, conferida primeiro) ou `calibracao_indisponivel`, nunca `verdadeira`. O manifest
@@ -763,7 +783,13 @@ continua sendo o de `status_events.py`).
     (o quadro expira quando chega uma mensagem de GT com carimbo ≥ quadro + `espera_gt_s`), sem relógio de parede nem
     `/clock` (a `publish_clock` pode estar desligada); ao fechar o run, o que ainda esperava expira. Parâmetro do recorder
     `-p espera_gt_s:=2.0` (**padrão 2 s**; `pareamento_gt.ESPERA_S_PADRAO`); o resultado não depende de quando o `tool_result`
-    chega (testado com todas as ordens, `tests/test_pareamento_gt.py`);
+    chega (testado com todas as ordens, `tests/test_pareamento_gt.py`). **Elegibilidade única (#109, `pareamento_gt.gt_elegivel`)**: uma
+    mensagem de GT de carimbo `g` casa o quadro `K` se `g` está entre as chaves candidatas de `K` **e** a janela de `K` ainda estava aberta quando
+    a mensagem chegou, isto é, o fluxo de GT, **medido no carimbo do GT**, ainda não tinha alcançado `K + espera_gt_s` antes dela. A mesma função
+    vale na entrada do GT (quadro pendente) e na consulta ao buffer (quadro registrado depois), então o desfecho depende só da sequência de GT, nunca da
+    posição do `tool_result`: `tool_result → avanço para K+2 s → par K+2 ns` e `avanço → par → tool_result` são ambos `expirado` (antes o segundo dava
+    `casado/verdadeira`); `tests/test_pareamento_elegibilidade_109.py` permuta o evento de status sobre uma sequência fixa de GT, no pareador e no
+    `RunRecorderCore` real até o `build_manifest`;
   - **`perdido`**: não há par possível: o carimbo é mais antigo que a **retenção** do gravador (4096 mensagens ≈ 4,5 min a
     15 Hz; GT nunca publicado e GT descartado não se distinguem) ou o quadro foi analisado sem carimbo (uma vez por análise).
   O desfecho de cada quadro (uma linha por carimbo distinto) vai para **`gt_frames.jsonl`** da run (`run_recorder_core.

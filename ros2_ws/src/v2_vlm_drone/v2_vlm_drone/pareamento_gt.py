@@ -11,6 +11,13 @@ parede nem /clock): o quadro registrado sem par fica pendente ate (a) chegar a m
 fechar (`expirado`). Quadro registrado quando o fluxo ja passou da espera nao fica pendente: a resposta e imediata e e a
 mesma que teria depois (o resultado nao depende de quando o `tool_result` chega).
 
+ELEGIBILIDADE (uma so, `gt_elegivel`; #109, achado 6 da rodada 2 da #93): uma mensagem de GT de carimbo `g` casa o quadro
+`K` se (1) `g` esta entre as chaves candidatas de `K` (exata, +-1, +-2 ns) e (2) a janela do quadro ainda estava ABERTA
+quando a mensagem chegou: o fluxo de GT, medido no carimbo, ainda nao tinha alcancado `K + espera_s` antes dela
+(`visto_ate_ns` = maior carimbo recebido ANTES da mensagem). A MESMA funcao decide na entrada do GT (quadro pendente) e na
+consulta ao buffer (quadro registrado depois): o desfecho de um quadro depende so da sequencia de GT, nunca da posicao do
+`tool_result` entre as mensagens (`avanco -> par -> tool_result` = `tool_result -> avanco -> par` = `expirado`).
+
 `perdido` = nao ha par possivel: o carimbo e mais antigo que a retencao do gravador (o GT pode ter existido e saido do
 buffer antes de o `tool_result` chegar; GT nunca publicado e GT descartado nao se distinguem), ou o quadro foi analisado
 sem carimbo. Contagem por QUADRO (carimbo distinto) + um `perdido` por analise sem carimbo: `analisados = casados +
@@ -62,6 +69,16 @@ def chaves_dos_resultados(resultado: dict[str, Any]) -> list[int | None]:
     return chaves
 
 
+def gt_elegivel(chave_quadro: int, chave_gt: int, visto_ate_ns: int | None, espera_ns: int) -> bool:
+    """Regra UNICA de elegibilidade do GT de carimbo `chave_gt` para o quadro `chave_quadro` (#109): carimbo entre as
+    candidatas do quadro (`cena_dinamica.chaves_candidatas`) E janela ainda aberta quando a mensagem chegou
+    (`visto_ate_ns` = maior carimbo do fluxo de GT recebido antes dela, None = primeira mensagem do fluxo; a janela
+    fecha quando o fluxo alcanca `chave_quadro + espera_ns`, o mesmo limite que expira o quadro pendente)."""
+    if chave_gt not in chaves_candidatas(chave_quadro):
+        return False
+    return visto_ate_ns is None or visto_ate_ns < chave_quadro + espera_ns
+
+
 class PareadorGt:
     """Buffer de GT por carimbo + pendencias de quadros analisados. Sem relogio proprio (nada de parede): toda decisao
     de tempo sai dos carimbos das mensagens de GT. Estado do run (`pendentes`, `resultados`) e zerado em `iniciar_run`;
@@ -74,6 +91,7 @@ class PareadorGt:
         self.espera_ns = round(float(espera_s) * _NS)
         self.retencao = int(retencao_quadros)
         self._buffer: dict[int, list[dict[str, Any]]] = {}
+        self._visto_ate: dict[int, int | None] = {}  # por chave do buffer: maior carimbo recebido ANTES dela (elegibilidade)
         self._mais_novo: int | None = None          # maior carimbo recebido
         self._descartado_ate: int | None = None     # maior carimbo que saiu do buffer por retencao
         self.mensagens = 0                          # GT recebido (todo o tempo de vida, diagnostico)
@@ -95,15 +113,19 @@ class PareadorGt:
         self.mensagens += 1
         if self._mais_novo is not None and chave < self._mais_novo - round(REGRESSAO_RELOGIO_S * _NS):
             self._buffer.clear()          # o tempo de simulacao recomecou: chaves antigas nao valem mais
+            self._visto_ate.clear()
             self._mais_novo = self._descartado_ate = None
+        visto_ate = self._mais_novo               # o fluxo ANTES desta mensagem: e ele que fecha a janela dos quadros
         self._buffer[chave] = list(instancias)
+        self._visto_ate[chave] = visto_ate
         self._mais_novo = chave if self._mais_novo is None else max(self._mais_novo, chave)
         while len(self._buffer) > self.retencao:
             velho = next(iter(self._buffer))      # o mais antigo recebido (o fluxo e crescente no carimbo)
             del self._buffer[velho]
+            self._visto_ate.pop(velho, None)
             self._descartado_ate = velho if self._descartado_ate is None else max(self._descartado_ate, velho)
         for cand in chaves_candidatas(chave):
-            if cand in self._pendentes:
+            if cand in self._pendentes and self._elegivel(cand, chave):
                 self._resolver(cand, QuadroGt(cand, GT_ESTADO_CASADO, list(instancias)))
         self._expirar()
 
@@ -119,7 +141,7 @@ class PareadorGt:
             return self._resultados[chave]
         if chave in self._pendentes:
             return None
-        achada = next((c for c in chaves_candidatas(chave) if c in self._buffer), None)
+        achada = next((c for c in chaves_candidatas(chave) if c in self._buffer and self._elegivel(chave, c)), None)
         if achada is not None:
             return self._resolver(chave, QuadroGt(chave, GT_ESTADO_CASADO, list(self._buffer[achada])))
         if self._mais_novo is not None and self._mais_novo >= chave + self.espera_ns:
@@ -141,6 +163,10 @@ class PareadorGt:
         self._pendentes.discard(chave)
         self._resultados[chave] = quadro
         return quadro
+
+    def _elegivel(self, chave_quadro: int, chave_gt: int) -> bool:
+        """`gt_elegivel` aplicada a uma mensagem de GT que esta no buffer (ou que acabou de entrar nele)."""
+        return gt_elegivel(chave_quadro, chave_gt, self._visto_ate.get(chave_gt), self.espera_ns)
 
     def _expirar(self) -> None:
         if self._mais_novo is None:
