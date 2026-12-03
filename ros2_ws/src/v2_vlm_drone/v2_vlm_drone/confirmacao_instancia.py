@@ -21,6 +21,17 @@ import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from .status_events import (
+    CLASSE_INSTANCIA_GT_INVALIDO,
+    CLASSE_INSTANCIA_NENHUMA,
+    CLASSE_INSTANCIA_SEM_CAIXA,
+    CLASSE_INSTANCIA_SEM_GT,
+    INSTANCIA_BBOX,
+    INSTANCIA_CLASSE,
+    INSTANCIA_PRIM,
+    INSTANCIAS_CLASSES,
+    IOU_INSTANCIA_MIN,
+)
 from .tool_defs import (
     BOX_ORIGEM_VLM,
     BOX_ORIGEM_YOLO,
@@ -50,6 +61,13 @@ LADO_MIN_NORM = 0.01
 AREA_MAX_NORM = 0.9
 
 FrameWH = tuple[float, float]
+
+
+def regra_confirmacao() -> dict[str, float]:
+    """Parametros declarados da confirmacao por instancia, para registrar em `started.amostragem` (-> manifest
+    `config.amostragem`): quem le o manifest sabe qual regra de postura e de IoU valeu na run."""
+    return {"razao_deitada_min": RAZAO_DEITADA_MIN, "razao_em_pe_max": RAZAO_EM_PE_MAX, "fracao_borda": FRACAO_BORDA,
+            "lado_min_norm": LADO_MIN_NORM, "area_max_norm": AREA_MAX_NORM, "iou_instancia_min": IOU_INSTANCIA_MIN}
 
 
 @dataclass(frozen=True)
@@ -164,6 +182,52 @@ def por_yolo(deteccoes: Sequence[Mapping[str, Any]], frame_wh: FrameWH | None) -
     if POSTURA_UNKNOWN in posturas:
         return confirmacao_vazia(BOX_ORIGEM_YOLO, MOTIVO_POSTURA_INCERTA, abstain=True, n_candidatos=n)
     return Confirmacao(False, POSTURA_STANDING, None, BOX_ORIGEM_YOLO, False, MOTIVO_NAO_DEITADA, n_candidatos=n)
+
+
+# ------------------------------------------------------------------ caixa x instancia do GT por frame
+def iou_xyxy(a: Sequence[float], b: Sequence[float]) -> float:
+    """Intersecao sobre uniao de duas caixas [x1, y1, x2, y2] (0 se degeneradas)."""
+    ax1, ay1, ax2, ay2 = (float(v) for v in a)
+    bx1, by1, bx2, by2 = (float(v) for v in b)
+    iw, ih = min(ax2, bx2) - max(ax1, bx1), min(ay2, by2) - max(ay1, by1)
+    if iw <= 0.0 or ih <= 0.0:
+        return 0.0
+    inter = iw * ih
+    uniao = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
+    return inter / uniao if uniao > 0.0 else 0.0
+
+
+def _instancia_valida(i: Any) -> bool:
+    if not isinstance(i, Mapping) or not isinstance(i.get(INSTANCIA_PRIM), str) or not i.get(INSTANCIA_PRIM):
+        return False
+    if i.get(INSTANCIA_CLASSE) not in INSTANCIAS_CLASSES:
+        return False
+    b = _caixa4(i.get(INSTANCIA_BBOX))
+    return b is not None and b[2] > b[0] and b[3] > b[1]
+
+
+def instancia_da_caixa(box: Any, instancias: Any, iou_min: float = IOU_INSTANCIA_MIN) -> tuple[str, str | None, float | None]:
+    """(classe_instancia, prim, iou) da caixa escolhida contra as instancias do GT do MESMO quadro.
+
+    A instancia de maior IoU decide: IoU >= `iou_min` = a classe dela (`vitima` | `pedestre`); abaixo disso nenhuma
+    (`nenhuma`: a caixa esta sobre fundo ou sobre pessoa que o GT nao lista). `instancias` ausente = `sem_gt_por_frame`;
+    lista malformada (qualquer entrada invalida) = `gt_invalido`; sem caixa = `sem_caixa`. Lista vazia e valida
+    (nenhuma pessoa no quadro). Comparacao sem arredondar."""
+    if instancias is None:
+        return CLASSE_INSTANCIA_SEM_GT, None, None
+    if not isinstance(instancias, (list, tuple)) or not all(_instancia_valida(i) for i in instancias):
+        return CLASSE_INSTANCIA_GT_INVALIDO, None, None
+    caixa = _caixa4(box)
+    if caixa is None:
+        return CLASSE_INSTANCIA_SEM_CAIXA, None, None
+    melhor, iou = None, 0.0
+    for i in instancias:
+        v = iou_xyxy(caixa, i[INSTANCIA_BBOX])
+        if melhor is None or v > iou:
+            melhor, iou = i, v
+    if melhor is None or iou < iou_min:
+        return CLASSE_INSTANCIA_NENHUMA, None, iou
+    return str(melhor[INSTANCIA_CLASSE]), str(melhor[INSTANCIA_PRIM]), iou
 
 
 # ------------------------------------------------------------------ resposta do VLM
