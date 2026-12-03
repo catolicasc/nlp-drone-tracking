@@ -104,11 +104,38 @@ MOTIVO_BOX_ID_INVALIDO = "box_id_invalido"      # hibrido: indice fora de 1..N (
 MOTIVO_CAIXA_INVALIDA = "caixa_invalida"        # vlm_only: caixa fora de 0-1, degenerada ou grande demais
 MOTIVO_SEM_CAIXA = "sem_caixa"                  # deitada declarada sem apontar instancia
 MOTIVO_SEM_VEREDITO_VLM = "sem_veredito_vlm"    # hybrid sem confirmacao do VLM: o YOLO so deixa um CANDIDATO (#96)
+MOTIVO_POSTURA_NAO_AVALIADA = "postura_nao_avaliada"   # politica (a) dos bracos sem VLM: qualquer pessoa confirma (#111)
 MOTIVOS_CONFIRMACAO = frozenset({
     MOTIVO_CONFIRMADO, MOTIVO_SEM_DETECCAO, MOTIVO_SEM_PERCEPCAO, MOTIVO_NAO_DEITADA, MOTIVO_POSTURA_INCERTA,
     MOTIVO_VLM_ABSTEVE, MOTIVO_RESPOSTA_INVALIDA, MOTIVO_POSTURA_INVALIDA, MOTIVO_BOX_ID_INVALIDO,
-    MOTIVO_CAIXA_INVALIDA, MOTIVO_SEM_CAIXA, MOTIVO_SEM_VEREDITO_VLM,
+    MOTIVO_CAIXA_INVALIDA, MOTIVO_SEM_CAIXA, MOTIVO_SEM_VEREDITO_VLM, MOTIVO_POSTURA_NAO_AVALIADA,
 })
+
+# Classificador de postura da caixa (`postura_caixa.classificar_postura`, #111): o MOTIVO que ele devolve junto da postura
+# (diagnostico do classificador; nao e o `confirmacao.motivo`). `razao_caixa` = so a razao largura/altura; `geometria_pose`
+# = altura/extensao no solo com pose 6-DoF e intrinsecos do quadro. Quando a geometria foi pedida e nao deu, o motivo da
+# razao leva o detalhe: `razao_caixa|<POSTURA_GEO_*>`.
+POSTURA_MOTIVO_RAZAO = "razao_caixa"
+POSTURA_MOTIVO_GEOMETRIA = "geometria_pose"
+POSTURA_MOTIVO_CAIXA_INVALIDA = "caixa_invalida"
+POSTURA_MOTIVO_RAZAO_AMBIGUA = "razao_ambigua"
+POSTURA_MOTIVO_CAIXA_CORTADA = "caixa_cortada"
+POSTURA_MOTIVO_GEOMETRIA_AMBIGUA = "geometria_ambigua"
+POSTURA_GEO_SEM_POSE = "sem_pose"
+POSTURA_GEO_SEM_INTRINSECOS = "sem_intrinsecos"
+POSTURA_GEO_SEM_MONTAGEM = "sem_montagem_camera"
+POSTURA_GEO_POSE_INVALIDA = "pose_invalida"
+POSTURA_GEO_POSE_NAO_ASSOCIADA = "pose_nao_associada"
+POSTURA_GEO_INTRINSECOS_INVALIDOS = "intrinsecos_invalidos"
+POSTURA_GEO_SEM_INTERSECAO = "sem_intersecao_solo"
+
+# Politica de postura dos bracos SEM VLM (yolo_only, varredura_fixa; decisao (b)/(a) do §0 do protocolo c02, #94/#111):
+# `classificador` = so `posture=lying` do classificador de caixa confirma (b); `qualquer_pessoa` = a caixa YOLO de maior
+# confianca confirma sem avaliar a postura (a, diferenca semantica declarada). A constante efetiva fica em
+# `confirmacao_instancia.POLITICA_POSTURA_SEM_VLM`.
+POLITICA_POSTURA_CLASSIFICADOR = "classificador"
+POLITICA_POSTURA_QUALQUER_PESSOA = "qualquer_pessoa"
+POLITICAS_POSTURA_SEM_VLM = frozenset({POLITICA_POSTURA_CLASSIFICADOR, POLITICA_POSTURA_QUALQUER_PESSOA})
 
 
 def system_prompt(perception_mode: str = "hybrid") -> str:

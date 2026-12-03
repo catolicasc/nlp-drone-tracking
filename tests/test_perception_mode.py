@@ -17,6 +17,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
+# mecanica do classificador de caixa (b) nos bracos sem VLM; o default (a): test_postura_politica.py
+pytestmark = pytest.mark.usefixtures("politica_classificador")
+
 pytest.importorskip("rclpy")
 pytest.importorskip("mavros_msgs")
 

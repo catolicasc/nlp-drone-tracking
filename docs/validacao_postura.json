@@ -1,0 +1,39 @@
+{
+  "issue": 111,
+  "variante_decisoria": "geometria_plano",
+  "limiar_acuracia": 0.9,
+  "n_min_por_classe": 30,
+  "status": "inconclusiva",
+  "politica": "qualquer_pessoa",
+  "motivo": "amostras insuficientes por classe (lying: 0/30): a opcao (b) nao se afirma sem medida",
+  "n": 49,
+  "n_por_classe": {
+    "lying": 0,
+    "standing": 49
+  },
+  "acuracia": 0.9183673469387755,
+  "recall": {
+    "lying": null,
+    "standing": 0.9183673469387755
+  },
+  "taxa_abstencao": 0.08163265306122448,
+  "confusao": {
+    "lying": {
+      "lying": 0,
+      "standing": 0,
+      "unknown": 0
+    },
+    "standing": {
+      "lying": 0,
+      "standing": 45,
+      "unknown": 4
+    }
+  },
+  "cobertura_detector": {
+    "quadros_analisados": 36,
+    "quadros_com_vitima_no_campo": 19,
+    "vitimas_no_campo": 25,
+    "vitimas_dentro_de_caixa_yolo": 1
+  },
+  "comando": "python3 scripts/validar_postura.py runs/c01_deslizamento"
+}

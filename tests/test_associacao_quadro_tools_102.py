@@ -120,7 +120,7 @@ def test_pose_na_mesma_base_mas_velha_demais_fica_sem_pose_e_a_tolerancia_e_conf
     t._pose_dt_max_s = 0.5                                                     # parametro do no (`pose_dt_max_s`)
     r = t._perceive_person("x")
     assert r["pose"]["associacao"] == "origem" and r["associacao_quadro"]["pose"]["dt_s"] == pytest.approx(0.3)
-    assert t.amostragem_associacao() == {"pose_dt_max_s": 0.5, "camera_info_dt_max_s": 0.5}
+    assert t.amostragem_associacao() == {"pose_dt_max_s": 0.5, "camera_info_dt_max_s": 0.5, "camera_pitch_down_deg": None}
 
 
 def test_camera_info_so_conta_com_o_frame_id_gravado_no_quadro():

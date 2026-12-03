@@ -4,8 +4,9 @@ Um unico criterio nas 4 condicoes (yolo_only, varredura_fixa, hybrid, vlm_only):
 "pessoa DEITADA" quando consegue amarrar o veredito a UMA caixa (uma instancia) com `posture == lying`; na duvida
 ABSTEM-SE (abstencao = nao confirmacao). `perception_mode` decide so a FONTE da caixa:
 
-* yolo_only / varredura_fixa: caixa do YOLO; postura pela razao largura/altura da caixa (`postura_por_caixa`),
-  regra declarada e fixa (sem classificador treinado nesta versao);
+* yolo_only / varredura_fixa: caixa do YOLO; postura por `postura_caixa.classificar_postura` (razao largura/altura, ou
+  geometria com a pose 6-DoF e os intrinsecos do quadro), sem VLM. A politica (b) `classificador` x (a) `qualquer_pessoa`
+  fica em UMA constante (`POLITICA_POSTURA_SEM_VLM`, #111);
 * hybrid: caixa do YOLO; o VLM recebe o quadro com as caixas NUMERADAS e escolhe UMA (`box_id`) ou se abstem;
 * vlm_only: o VLM aponta a caixa NORMALIZADA (0-1) da instancia deitada ou se abstem.
 
@@ -21,6 +22,21 @@ import math
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
+from .postura_caixa import (
+    FRACAO_BORDA,
+    RAZAO_DEITADA_MIN,
+    RAZAO_EM_PE_MAX,
+    ALTURA_PE_MIN_M,
+    EXTENSAO_DEITADA_MAX_M,
+    EXTENSAO_DEITADA_MIN_M,
+    FrameWH,
+    IntersectaSolo,
+    MontagemCamera,
+    _caixa4,
+    _finito,
+    caixa_px_valida,
+    classificar_postura,
+)
 from .status_events import (
     CLASSE_INSTANCIA_EMPATE,
     CLASSE_INSTANCIA_GT_INVALIDO,
@@ -42,11 +58,14 @@ from .tool_defs import (
     MOTIVO_NAO_DEITADA,
     MOTIVO_POSTURA_INCERTA,
     MOTIVO_POSTURA_INVALIDA,
+    MOTIVO_POSTURA_NAO_AVALIADA,
     MOTIVO_RESPOSTA_INVALIDA,
     MOTIVO_SEM_CAIXA,
     MOTIVO_SEM_VEREDITO_VLM,
     MOTIVO_SEM_DETECCAO,
     MOTIVO_VLM_ABSTEVE,
+    POLITICA_POSTURA_QUALQUER_PESSOA,
+    POLITICAS_POSTURA_SEM_VLM,
     POSTURA_CONFIRMADORA,
     POSTURA_LYING,
     POSTURA_STANDING,
@@ -54,23 +73,35 @@ from .tool_defs import (
     POSTURAS,
 )
 
-# Regra de postura por caixa (declarada; a mesma em yolo_only, varredura_fixa e hybrid-sem-VLM). Razao r = largura/altura.
-RAZAO_DEITADA_MIN = 1.2     # r >= 1,2: pessoa deitada (corpo mais largo que alto no quadro)
-RAZAO_EM_PE_MAX = 0.8       # r <= 0,8: pessoa em pe; entre os dois = unknown (abstencao)
-FRACAO_BORDA = 0.01         # caixa a <= 1 % da dimensao do quadro de uma borda a toca (mesmo criterio de projecao_alvo)
 # Caixa do VLM em vlm_only (coordenadas normalizadas)
 LADO_MIN_NORM = 0.01
 AREA_MAX_NORM = 0.9
-TOL_LIMITE_PX = 1.0         # caixa do YOLO pode exceder o quadro por arredondamento; mais que isto = invalida
 TOL_EMPATE_IOU = 1e-9       # IoUs a esta distancia sao um empate (independe da ordem da lista de instancias)
 
-FrameWH = tuple[float, float]
+# Politica de postura dos bracos SEM VLM (yolo_only, varredura_fixa), decisao do §0 do protocolo c02 (#94): (b)
+# `classificador` (so `lying` confirma) valida com acuracia >= 90 % no conjunto de validacao (#111); senao (a)
+# `qualquer_pessoa`. A constante vale para o agente E para o baseline (mesma `por_yolo`) e e a UNICA que muda ao trocar
+# de politica; `docs/validacao_postura.json` registra a medicao que a justifica (`tests/test_validar_postura.py` confere
+# que os dois concordam).
+POLITICA_POSTURA_SEM_VLM = POLITICA_POSTURA_QUALQUER_PESSOA
 
 
-def regra_confirmacao() -> dict[str, float]:
+def politica_postura_sem_vlm() -> str:
+    """Politica efetiva dos bracos sem VLM (`tool_defs.POLITICA_POSTURA_*`). Funcao, nao so constante: o valor e lido a
+    cada chamada, entao um teste (ou um operador, via esta constante) a troca num ponto so."""
+    if POLITICA_POSTURA_SEM_VLM not in POLITICAS_POSTURA_SEM_VLM:
+        raise ValueError(f"POLITICA_POSTURA_SEM_VLM invalida: {POLITICA_POSTURA_SEM_VLM!r} "
+                         f"(use {' | '.join(sorted(POLITICAS_POSTURA_SEM_VLM))})")
+    return POLITICA_POSTURA_SEM_VLM
+
+
+def regra_confirmacao() -> dict[str, Any]:
     """Parametros declarados da confirmacao por instancia, para registrar em `started.amostragem` (-> manifest
     `config.amostragem`): quem le o manifest sabe qual regra de postura e de IoU valeu na run."""
     return {"razao_deitada_min": RAZAO_DEITADA_MIN, "razao_em_pe_max": RAZAO_EM_PE_MAX, "fracao_borda": FRACAO_BORDA,
+            "altura_pe_min_m": ALTURA_PE_MIN_M, "extensao_deitada_min_m": EXTENSAO_DEITADA_MIN_M,
+            "extensao_deitada_max_m": EXTENSAO_DEITADA_MAX_M,
+            "politica_postura_sem_vlm": politica_postura_sem_vlm(),
             "lado_min_norm": LADO_MIN_NORM, "area_max_norm": AREA_MAX_NORM, "iou_instancia_min": IOU_INSTANCIA_MIN}
 
 
@@ -112,42 +143,6 @@ class Confirmacao:
 def confirmacao_vazia(box_origem: str, motivo: str, *, abstain: bool = False, n_candidatos: int | None = None) -> Confirmacao:
     """Nao confirmou e nao ha instancia (sem deteccao, percepcao nao executada)."""
     return Confirmacao(False, POSTURA_UNKNOWN, None, box_origem, abstain, motivo, n_candidatos=n_candidatos)
-
-
-def _finito(v: Any) -> bool:
-    """Numero finito (nao bool). Inteiro gigante (overflow na conversao para float) = nao finito, nunca excecao."""
-    if not isinstance(v, (int, float)) or isinstance(v, bool):
-        return False
-    try:
-        return math.isfinite(v)
-    except OverflowError:
-        return False
-
-
-def _caixa4(box: Any) -> tuple[float, float, float, float] | None:
-    """`box` como 4 numeros finitos (x1, y1, x2, y2) ou None."""
-    if not isinstance(box, (list, tuple)) or len(box) != 4 or not all(_finito(v) for v in box):
-        return None
-    try:
-        out = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-    except OverflowError:
-        return None
-    return out if all(math.isfinite(v) for v in out) else None
-
-
-def caixa_px_valida(box: Any, largura: float | None = None,
-                    altura: float | None = None) -> tuple[float, float, float, float] | None:
-    """UNICA validacao de caixa em PIXELS [x1, y1, x2, y2] (manifest, re-pontuacao, agente; o agregador a espelha):
-    4 numeros finitos, x2 > x1, y2 > y1 (area > 0) e, com `largura`/`altura` do quadro, inteira dentro dele
-    (tolerancia `TOL_LIMITE_PX`); senao None."""
-    b = _caixa4(box)
-    if b is None or not (b[2] > b[0] and b[3] > b[1]):
-        return None
-    if largura is not None and (b[0] < -TOL_LIMITE_PX or b[2] > largura + TOL_LIMITE_PX):
-        return None
-    if altura is not None and (b[1] < -TOL_LIMITE_PX or b[3] > altura + TOL_LIMITE_PX):
-        return None
-    return b
 
 
 NAO_CONTA_NAO_ENCONTRADA = "found_nao_verdadeiro"
@@ -216,60 +211,50 @@ def candidato_sem_veredito_vlm(conf: Confirmacao) -> Confirmacao:
     return replace(conf, found=False, abstain=False, motivo=MOTIVO_SEM_VEREDITO_VLM)
 
 
-def bordas_tocadas(bbox_xyxy: Sequence[float], frame_wh: FrameWH) -> tuple[str, ...]:
-    """Bordas do quadro que a caixa toca (`esquerda`, `direita`, `superior`, `inferior`)."""
-    x1, y1, x2, y2 = (float(v) for v in bbox_xyxy)
-    w, h = frame_wh
-    out = []
-    if x1 <= FRACAO_BORDA * w:
-        out.append("esquerda")
-    if x2 >= (1.0 - FRACAO_BORDA) * w:
-        out.append("direita")
-    if y1 <= FRACAO_BORDA * h:
-        out.append("superior")
-    if y2 >= (1.0 - FRACAO_BORDA) * h:
-        out.append("inferior")
-    return tuple(out)
-
-
-def postura_por_caixa(bbox_xyxy: Sequence[float], frame_wh: FrameWH | None = None) -> str:
-    """Postura (`lying` | `standing` | `unknown`) pela razao largura/altura da caixa. FUNCAO UNICA da regra de
-    postura: o agente (yolo_only, hybrid sem VLM) e o baseline `varredura_fixa` a usam.
-
-    r >= `RAZAO_DEITADA_MIN` = lying; r <= `RAZAO_EM_PE_MAX` = standing; no meio ou caixa invalida = unknown.
-    Com `frame_wh`, caixa CORTADA pela borda nao decide: cortada em cima/embaixo, o corpo em pe parece mais largo
-    (lying vira unknown); cortada nas laterais, o corpo deitado parece mais estreito (standing vira unknown)."""
-    box = caixa_px_valida(bbox_xyxy, *(frame_wh or (None, None)))   # degenerada (ordem/area) ou fora do quadro: nao decide
-    if box is None:
-        return POSTURA_UNKNOWN
-    w, h = box[2] - box[0], box[3] - box[1]
-    r = w / h
-    bordas = bordas_tocadas(box, frame_wh) if frame_wh is not None else ()
-    if r >= RAZAO_DEITADA_MIN:
-        return POSTURA_UNKNOWN if ("superior" in bordas or "inferior" in bordas) else POSTURA_LYING
-    if r <= RAZAO_EM_PE_MAX:
-        return POSTURA_UNKNOWN if ("esquerda" in bordas or "direita" in bordas) else POSTURA_STANDING
-    return POSTURA_UNKNOWN
-
-
 def _conf(d: Mapping[str, Any]) -> float:
     c = d.get("confidence", 0.0)
     return float(c) if _finito(c) else 0.0
 
 
-def por_yolo(deteccoes: Sequence[Mapping[str, Any]], frame_wh: FrameWH | None) -> Confirmacao:
-    """Selecao pela postura das caixas do YOLO (yolo_only, varredura_fixa, hybrid sem confirmacao do VLM).
+def por_yolo(
+    deteccoes: Sequence[Mapping[str, Any]],
+    frame_wh: FrameWH | None,
+    pose_6dof: Mapping[str, Any] | None = None,
+    intrinsecos: Mapping[str, Any] | None = None,
+    *,
+    montagem: MontagemCamera | None = None,
+    intersecta_solo: IntersectaSolo | None = None,
+    z_solo_m: float = 0.0,
+    politica: str | None = None,
+) -> Confirmacao:
+    """Selecao pelas caixas do YOLO (yolo_only, varredura_fixa, hybrid sem confirmacao do VLM), pela politica de postura
+    dos bracos sem VLM (`politica_postura_sem_vlm()`, ou `politica` explicita).
 
-    Confirma a caixa DEITADA de maior confianca. Sem nenhuma deitada: abstem-se se alguma caixa tem postura
-    indecidivel (`unknown`); senao (todas em pe) e uma negativa clara. Sem caixas: `sem_deteccao`."""
+    `classificador` (b): a postura de cada caixa vem de `postura_caixa.classificar_postura` (a MESMA funcao do agente e
+    do baseline; pose 6-DoF e intrinsecos do quadro quando associados). Confirma a caixa DEITADA de maior confianca. Sem
+    nenhuma deitada: abstem-se se alguma caixa tem postura indecidivel (`unknown`); senao (todas em pe) e uma negativa
+    clara. `qualquer_pessoa` (a): confirma a caixa valida de maior confianca SEM avaliar a postura (`posture` leva o valor
+    confirmador atribuido pela politica; `motivo=postura_nao_avaliada` o declara). Sem caixas: `sem_deteccao`."""
+    modo = politica if politica is not None else politica_postura_sem_vlm()
+    if modo not in POLITICAS_POSTURA_SEM_VLM:
+        raise ValueError(f"politica de postura invalida: {modo!r} (use {' | '.join(sorted(POLITICAS_POSTURA_SEM_VLM))})")
     n = len(deteccoes)
     if n == 0:
         return confirmacao_vazia(BOX_ORIGEM_YOLO, MOTIVO_SEM_DETECCAO, n_candidatos=0)
-    posturas = [postura_por_caixa(d.get("bbox_xyxy") or (), frame_wh) for d in deteccoes]
+    limites = frame_wh or (None, None)
+    if modo == POLITICA_POSTURA_QUALQUER_PESSOA:
+        validas = [i for i, d in enumerate(deteccoes) if caixa_px_valida(d.get("bbox_xyxy") or (), *limites) is not None]
+        if not validas:
+            return confirmacao_vazia(BOX_ORIGEM_YOLO, MOTIVO_CAIXA_INVALIDA, abstain=True, n_candidatos=n)
+        i = max(validas, key=lambda k: _conf(deteccoes[k]))
+        return Confirmacao(True, POSTURA_CONFIRMADORA, caixa_px_valida(deteccoes[i]["bbox_xyxy"], *limites), BOX_ORIGEM_YOLO,
+                           False, MOTIVO_POSTURA_NAO_AVALIADA, box_id=i + 1, box_conf=_conf(deteccoes[i]), n_candidatos=n)
+    posturas = [classificar_postura(d.get("bbox_xyxy") or (), frame_wh, pose_6dof, intrinsecos, montagem=montagem,
+                                    intersecta_solo=intersecta_solo, z_solo_m=z_solo_m)[0] for d in deteccoes]
     deitadas = [i for i, p in enumerate(posturas) if p == POSTURA_LYING]
     if deitadas:
         i = max(deitadas, key=lambda k: _conf(deteccoes[k]))
-        box = caixa_px_valida(deteccoes[i]["bbox_xyxy"], *(frame_wh or (None, None)))
+        box = caixa_px_valida(deteccoes[i]["bbox_xyxy"], *limites)
         return Confirmacao(True, POSTURA_LYING, box, BOX_ORIGEM_YOLO, False, MOTIVO_CONFIRMADO,
                            box_id=i + 1, box_conf=_conf(deteccoes[i]), n_candidatos=n)
     if POSTURA_UNKNOWN in posturas:

@@ -35,6 +35,7 @@ from std_msgs.msg import String
 
 from v2_vlm_drone.baseline import grade_varredura
 from v2_vlm_drone.confirmacao_instancia import regra_confirmacao
+from v2_vlm_drone.postura_caixa import CAMERA_PITCH_DOWN_DEG_PADRAO
 from v2_vlm_drone.memory import V2Memory
 from v2_vlm_drone.ros_tools import V2RosTools
 from v2_vlm_drone.vlm_client import VlmClientError
@@ -94,6 +95,7 @@ class BaselineVarredura(Node):
             search_timeout_sec=a.timeout or a.wall_cap_s,
             min_battery_pct=15.0,
             perception_mode="yolo_only",
+            camera_pitch_down_deg=a.camera_pitch_down_deg,   # geometria da postura (#111); a MESMA `por_yolo` do agente
         )
         self._grade = grade_varredura(a.alturas, a.yaw_step, min_alt_m=a.min_alt, max_alt_m=a.max_alt)
         self._sem_assinante = False
@@ -184,7 +186,8 @@ class BaselineVarredura(Node):
             "yolo_conf": self._tools.yolo_conf, "yolo_confirm_vlm": False,
             "mission_deadline_s": a.deadline_s,
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
-            # a MESMA regra de postura por caixa do agente (`confirmacao_instancia.por_yolo`, via detect_person_in_frame)
+            # a MESMA funcao de postura do agente (`confirmacao_instancia.por_yolo` -> `postura_caixa.classificar_postura`,
+            # via detect_person_in_frame) e a mesma politica `politica_postura_sem_vlm` (#111)
             "amostragem": {**regra_confirmacao(), **self._tools.amostragem_associacao()},
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
             **({"sem_assinante_status": True} if self._sem_assinante else {}),
@@ -276,6 +279,8 @@ def main() -> int:
     ap.add_argument("--min-alt", type=float, default=0.5)
     ap.add_argument("--max-alt", type=float, default=10.0)
     ap.add_argument("--max-radius", type=float, default=15.0)
+    ap.add_argument("--camera-pitch-down-deg", type=float, default=CAMERA_PITCH_DOWN_DEG_PADRAO,
+                    help="inclinacao da camera (sim.yaml sensors.camera.pitch_down_deg; v2_baseline.sh passa o efetivo)")
     ap.add_argument("--timeout", type=float, default=None, help="corte de parede da varredura (s); padrao: --wall-cap-s")
     ap.add_argument("--max-falhas-percepcao", type=int, default=3, help="falhas seguidas do detector (ex.: imagem velha) antes de abortar")
     ap.add_argument("--wait-ready", type=float, default=30.0, help="espera MAVROS conectar (s)")

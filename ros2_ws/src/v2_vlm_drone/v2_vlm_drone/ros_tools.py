@@ -34,7 +34,7 @@ from .confirmacao_instancia import (
     prompt_hibrido,
     prompt_vlm_only,
 )
-from .evidence import intrinsecos_de_camera_info, save_search_evidence
+from .evidence import intrinsecos_de_camera_info, pose_6dof_do_frame, save_search_evidence
 from .frame_pose import (
     ASSOCIACAO_INDISPONIVEL,
     ASSOCIACAO_ORIGEM,
@@ -53,6 +53,7 @@ from .frame_pose import (
 )
 from .image_utils import png_data_url_com_caixas, png_data_url_from_image
 from .memory import V2Memory
+from .postura_caixa import MontagemCamera
 from .relogio_missao import RelogioMissao
 from .status_events import ASSOCIACAO_QUADRO_CAMPO, INSTANCIAS_CHAVE_NS_CAMPO, json_sem_campos_so_gravador
 from .tool_defs import (
@@ -146,6 +147,8 @@ class V2RosTools:
     # tolerancia (s) de atraso quadro x pose / quadro x CameraInfo na MESMA base temporal (#102)
     _pose_dt_max_s: float = POSE_DT_MAX_S_PADRAO
     _camera_info_dt_max_s: float = CAMERA_INFO_DT_MAX_S_PADRAO
+    # montagem da camera (inclinacao do sim.yaml) que a geometria da postura exige (#111); None = so a razao da caixa
+    _montagem_camera: MontagemCamera | None = None
     _analyzed_camera_info: dict[str, Any] | None = None   # intrinsecos do quadro ANALISADO (so se associados a ele)
     mission_id: str | None = None             # id da missao em curso (o agente/baseline o define; vai na evidencia, #92)
     _camera_info: dict[str, Any] | None = None  # intrinsecos EFETIVOS (ultimo /drone/camera/camera_info), #92
@@ -176,6 +179,7 @@ class V2RosTools:
         image_max_age_s: float = 3.0,
         pose_dt_max_s: float = POSE_DT_MAX_S_PADRAO,
         camera_info_dt_max_s: float = CAMERA_INFO_DT_MAX_S_PADRAO,
+        camera_pitch_down_deg: float | None = None,
     ) -> None:
         self._node = node
         self._perception_mode = self.normalize_perception_mode(perception_mode)
@@ -193,6 +197,7 @@ class V2RosTools:
         self._image_max_age_s = float(image_max_age_s)
         self._pose_dt_max_s = float(pose_dt_max_s)
         self._camera_info_dt_max_s = float(camera_info_dt_max_s)
+        self._montagem_camera = None if camera_pitch_down_deg is None else MontagemCamera(float(camera_pitch_down_deg))
 
         self._state = State()
         self._have_state = False
@@ -747,10 +752,25 @@ class V2RosTools:
     def yolo_confirm_vlm(self) -> bool:
         return self._yolo_confirm_vlm
 
-    def amostragem_associacao(self) -> dict[str, float]:
-        """Tolerancias (s) de associacao quadro x pose e quadro x CameraInfo, para `started.amostragem` (#102): o agente e o
-        baseline registram as MESMAS chaves, no manifest (`config.amostragem`)."""
-        return {"pose_dt_max_s": self._pose_dt_max_s, "camera_info_dt_max_s": self._camera_info_dt_max_s}
+    def amostragem_associacao(self) -> dict[str, float | None]:
+        """Tolerancias (s) de associacao quadro x pose e quadro x CameraInfo e a inclinacao da camera que a geometria da
+        postura usa (#111; None = so a razao da caixa), para `started.amostragem` (#102): o agente e o baseline registram
+        as MESMAS chaves, no manifest (`config.amostragem`)."""
+        m = self._montagem_camera
+        return {"pose_dt_max_s": self._pose_dt_max_s, "camera_info_dt_max_s": self._camera_info_dt_max_s,
+                "camera_pitch_down_deg": None if m is None else m.pitch_down_deg}
+
+    def _geometria_do_quadro(self, frame: dict[str, Any]) -> dict[str, Any]:
+        """Argumentos geometricos de `por_yolo` para o quadro analisado (#111): `pose_6dof` e `intrinsecos` SO se associados
+        a ele (`associacao_quadro`, #102; a evidencia usa a mesma regra) e a montagem da camera conhecida; senao `{}` (razao
+        da caixa). Nunca a ultima pose nem o ultimo CameraInfo."""
+        bloco = frame.get(ASSOCIACAO_QUADRO_CAMPO) or {}
+        info_pose, info_ci = bloco.get("pose") or {}, bloco.get("camera_info") or {}
+        pose6 = pose_6dof_do_frame(frame.get("pose")) if info_pose.get("associacao") == ASSOCIACAO_ORIGEM else None
+        intr = info_ci.get("intrinsecos") if info_ci.get("associacao") == ASSOCIACAO_ORIGEM else None
+        if pose6 is None or intr is None or self._montagem_camera is None:
+            return {}
+        return {"pose_6dof": pose6, "intrinsecos": intr, "montagem": self._montagem_camera}
 
     @property
     def image_max_age_s(self) -> float:
@@ -763,8 +783,9 @@ class V2RosTools:
         Semantica UNICA (#92): so `confirmacao.posture == lying` amarrada a UMA caixa confirma; `perception_mode`
         decide so a FONTE da caixa.
         hybrid    : caixas do YOLO; se houver candidato e confirm_vlm, o VLM recebe o quadro com as caixas
-                    numeradas e escolhe UMA (ou se abstem); sem confirm_vlm, postura pela razao da caixa.
-        yolo_only : so YOLO; caixa do YOLO e postura pela razao largura/altura; o VLM nunca e chamado
+                    numeradas e escolhe UMA (ou se abstem); sem confirm_vlm, o YOLO so deixa candidato.
+        yolo_only : so YOLO; caixa do YOLO e postura por `por_yolo` (politica `politica_postura_sem_vlm`; classificador de
+                    caixa com a pose 6-DoF e os intrinsecos do quadro quando associados); o VLM nunca e chamado
                     (confirm_vlm ignorado).
         vlm_only  : YOLO desligado; o VLM devolve a caixa normalizada da instancia deitada (ou se abstem).
 
@@ -831,9 +852,9 @@ class V2RosTools:
                 return self._aplicar_confirmacao(out, conf, vlm=r)
             return self._aplicar_confirmacao(out, r["confirmacao"], vlm=self._vlm_bruto(r))
 
-        # sem VLM: yolo_only/varredura_fixa decidem pela razao da caixa (`por_yolo`). No hybrid sem VLM (confirm_vlm=false)
+        # sem VLM: yolo_only/varredura_fixa decidem por `por_yolo` (#111). No hybrid sem VLM (confirm_vlm=false)
         # o resultado da regra do YOLO e so CANDIDATO: `found=false`, a busca nao encerra (c02 exige o veredito do VLM, #96)
-        conf = por_yolo(deteccoes, self._frame_wh(image))
+        conf = por_yolo(deteccoes, self._frame_wh(image), **self._geometria_do_quadro(frame))
         if mode == "hybrid":
             conf = candidato_sem_veredito_vlm(conf) if conf.found else conf
         out["candidato_sem_confirmacao"] = mode == "hybrid"
