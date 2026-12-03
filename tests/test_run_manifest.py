@@ -28,7 +28,7 @@ def _tool(t: float, tool: str, result, **extra) -> dict:
     return {"event": "tool_result", "tool": tool, "result": res, "_t": T0 + t, **extra}
 
 
-def obs(step: int, found: bool, x: float, y: float, *, t: float = 47.9, backend: str = "hybrid",
+def obs(step: int, found: bool, x: float, y: float, *, t: float = 47.9, backend: str = "yolo+vlm",
         vlm_confirmed=None, pose_medida: bool = True, conf_yolo: float | None = 0.8, evidence: str | None = None,
         t_sim: float | None = None) -> dict:
     """Uma observacao de scan/search como as tools a emitem (pose medida no frame)."""
