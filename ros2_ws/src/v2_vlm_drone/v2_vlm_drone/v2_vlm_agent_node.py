@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import uuid
 from typing import Any
 
 import rclpy
@@ -14,7 +15,7 @@ from std_msgs.msg import String
 
 from .memory import V2Memory
 from .ros_tools import V2RosTools
-from .tool_defs import SYSTEM_PROMPT, json_tool_protocol_prompt, tool_schemas
+from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
 from .vlm_client import VlmClient, VlmClientError
 
 
@@ -32,6 +33,10 @@ class V2VlmAgentNode(Node):
         self.declare_parameter("pre_setpoints_sec", 5.0)
         self.declare_parameter("search_timeout_sec", 180.0)
         self.declare_parameter("min_battery_pct", 15.0)
+        # Orcamento de tempo da missao (protocolo c01: 600 s de SIMULACAO, base /clock; sem /clock vale
+        # a parede) e teto de parede de seguranca para o caso de /clock congelado.
+        self.declare_parameter("mission_deadline_s", 600.0)
+        self.declare_parameter("mission_wall_cap_s", 3600.0)
         # Modo de percepcao das tools (protocolo c01): hybrid | yolo_only | vlm_only.
         self.declare_parameter("perception_mode", os.environ.get("PERCEPTION_MODE", "hybrid"))
 
@@ -42,6 +47,8 @@ class V2VlmAgentNode(Node):
             raise
 
         self._memory = V2Memory()
+        # trocas de chave e de backend/modelo do pool viram eventos em /v2/status (nunca silenciosas)
+        self._vlm.on_event = lambda ev: self._publish_status({"event": "vlm_failover", **ev})
         self._status_pub = self.create_publisher(
             String,
             self.get_parameter("status_topic").get_parameter_value().string_value,
@@ -62,6 +69,7 @@ class V2VlmAgentNode(Node):
         )
 
         self._lock = threading.Lock()
+        self._mission_id: str | None = None  # correlaciona os eventos de uma missao no recorder
         self._busy = False
         self._thread: threading.Thread | None = None
         self._native_tools_supported = True
@@ -75,6 +83,8 @@ class V2VlmAgentNode(Node):
         self.get_logger().info("V2 VLM agent aguardando tarefas em /v2/task")
 
     def _publish_status(self, payload: dict[str, Any]) -> None:
+        if self._mission_id and "mission_id" not in payload and payload.get("event") != "ready":
+            payload = {**payload, "mission_id": self._mission_id}
         msg = String()
         msg.data = json.dumps(payload, ensure_ascii=False)
         self._status_pub.publish(msg)
@@ -105,6 +115,7 @@ class V2VlmAgentNode(Node):
         self._thread.start()
 
     def _run_task(self, task: str) -> None:
+        self._mission_id = uuid.uuid4().hex[:12]
         self._tools.reset_task()
         self._memory.reset_for_task(task)
         self._publish_status(
@@ -112,6 +123,7 @@ class V2VlmAgentNode(Node):
                 "event": "started",
                 "task": task,
                 "model": self._vlm.model,
+                "vlm_pool": self._vlm.describe(),
                 "max_steps": int(self.get_parameter("max_steps").value),
                 "limits": {
                     "min_alt_m": float(self.get_parameter("min_alt_m").value),
@@ -119,15 +131,21 @@ class V2VlmAgentNode(Node):
                     "max_radius_m": float(self.get_parameter("max_radius_m").value),
                 },
                 "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+                "yolo_conf": self._tools.yolo_conf,
+                "yolo_confirm_vlm": self._tools.yolo_confirm_vlm,
+                "mission_deadline_s": float(self.get_parameter("mission_deadline_s").value),
                 "perception_mode": self._tools.perception_mode,
             }
         )
-        self._vlm.calls = 0
-        self._vlm.latencies_ms = []
+        self._vlm.reset_stats()
         self._tools.setpoints_clamped = 0
+        self._tools.start_mission(
+            float(self.get_parameter("mission_deadline_s").value),
+            float(self.get_parameter("mission_wall_cap_s").value),
+        )
 
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt(self._tools.perception_mode)},
             {
                 "role": "user",
                 "content": (
@@ -141,6 +159,12 @@ class V2VlmAgentNode(Node):
         try:
             max_steps = int(self.get_parameter("max_steps").value)
             for step in range(1, max_steps + 1):
+                estourou, motivo = self._tools.deadline_exceeded()
+                if estourou:
+                    self._publish_status({"event": "timeout_tempo", "motivo": motivo})
+                    self._finish({"event": "finished", "success": False, "timeout": "tempo",
+                                  "summary": f"Missão encerrada por orçamento de tempo: {motivo}"})
+                    return
                 self._publish_status({"event": "vlm_step", "step": step, "max_steps": max_steps})
                 response = self._chat_for_next_tool(messages)
                 assistant = self._vlm.assistant_message(response)
@@ -205,12 +229,14 @@ class V2VlmAgentNode(Node):
 
     def _finish(self, payload: dict[str, Any]) -> None:
         """Publica as estatisticas da missao (consumidas pelo v2_run_recorder) e o evento final."""
+        elapsed, base = self._tools.mission_elapsed()
         self._publish_status(
             {
                 "event": "mission_stats",
-                "vlm_calls": int(getattr(self._vlm, "calls", 0)),
-                "vlm_latencies_ms": list(getattr(self._vlm, "latencies_ms", [])),
+                **self._vlm.stats(),
                 "setpoints_clamped": int(getattr(self._tools, "setpoints_clamped", 0)),
+                "mission_elapsed_s": round(elapsed, 2),
+                "mission_elapsed_base": base,
             }
         )
         self._publish_status(payload)
@@ -223,7 +249,7 @@ class V2VlmAgentNode(Node):
     def _chat_for_next_tool(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         if self._native_tools_supported:
             try:
-                return self._vlm.chat(messages, tools=tool_schemas())
+                return self._vlm.chat(messages, tools=tool_schemas(self._tools.perception_mode))
             except VlmClientError as exc:
                 if not self._tools_not_supported(exc):
                     raise
@@ -235,7 +261,7 @@ class V2VlmAgentNode(Node):
                         "reason": "modelo local não suporta OpenAI tools nativas",
                     }
                 )
-        json_messages = messages + [{"role": "system", "content": json_tool_protocol_prompt()}]
+        json_messages = messages + [{"role": "system", "content": json_tool_protocol_prompt(self._tools.perception_mode)}]
         return self._vlm.chat(json_messages)
 
     @staticmethod

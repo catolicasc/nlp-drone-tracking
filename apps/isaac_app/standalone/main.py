@@ -46,6 +46,13 @@ except Exception:
     _bootstrap_root = Path.cwd()
     _PEOPLE_ANIMATED = False
 
+# Proveniencia do ground truth (stdlib pura): o mesmo modulo e usado pelo v2_run_recorder,
+# entao escritor e leitor resolvem cenario, seed efetiva e diretorio igual (issue #32).
+_V2_PKG_DIR = Path(_bootstrap_root) / "ros2_ws" / "src" / "v2_vlm_drone"
+if str(_V2_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(_V2_PKG_DIR))
+from v2_vlm_drone import ground_truth as _gt  # noqa: E402
+
 # Só é True se o setup do IRA de fato concluiu (ver _setup_ira_people); o
 # _setup_people usa isso para decidir entre pessoas IRA e spawn estático.
 _IRA_PEOPLE_LOADED = False
@@ -339,13 +346,21 @@ class OracleVisionApp:
     def _setup_people(self) -> None:
         self._victims: list[sp.VictimSpec] = []
         self._static_people_positions: list[tuple[float, float, float]] = []
+        self._victims_requested = 0
+        self._static_people_requested = 0
+        self._gt_session = _gt.nova_sessao()
         people_seed = (self.config.get("people", {}) or {}).get("seed")
         if people_seed is not None:
             random.seed(int(people_seed))  # pessoas estaticas reproduziveis por seed
+        # Marcador `completo=false` no INICIO do boot: invalida qualquer snapshot de um boot
+        # anterior com a mesma configuracao e deixa claro se este boot parou no meio.
+        self._write_ground_truth(completo=False)
+        ok = False
         try:
             self._setup_people_impl()
+            ok = True
         finally:
-            self._write_ground_truth()
+            self._write_ground_truth(completo=ok)
 
     def _setup_people_impl(self) -> None:
         self._setup_victims()
@@ -398,6 +413,7 @@ class OracleVisionApp:
         if hm is None and (people_cfg.get("victims") or {}).get("count"):
             print("[victims] sem heightmap.json no terreno; z fixo em people.z")
         avoid = [(s_.x, s_.y, s_.z) for s_ in (_IRA_PLAN.spawns if _IRA_PLAN else [])]
+        self._victims_requested = int((people_cfg.get("victims") or {}).get("count", 0) or 0)
         victims = sp.plan_victims(people_cfg, hm, avoid=avoid)
         if not victims:
             return
@@ -408,32 +424,59 @@ class OracleVisionApp:
         specs = [PersonSpawnSpec(prim_path=v.prim, asset_rel_path=v.asset_rel_path, position=v.position,
                                  rotate_xyz_deg=v.rotate_xyz_deg) for v in victims]
         n = spawn_people(assets_root, specs)
-        self._victims = victims
+        # Posicoes dos prims EFETIVAMENTE criados (referencia invalida nao entra no ground truth).
+        self._victims = [v for v in victims if _is_prim_path_valid(v.prim)]
+        if len(self._victims) != self._victims_requested or n != len(victims):
+            print(f"[victims] AVISO: {len(self._victims)} prims validos de {self._victims_requested} pedidas (spawn_people={n})")
         zs = ", ".join(f"{v.zone}({v.x:.0f},{v.y:.0f},{v.z:.1f}) {v.asset_name.removesuffix('.usd')}" for v in victims)
         print(f"[victims] {n}/{len(victims)} vítimas estáticas ({victims[0].pose}): {zs}")
 
-    def _write_ground_truth(self) -> None:
-        """runs/ground_truth/ground_truth_<seed>.json: posicoes reais das pessoas.
+    def _write_ground_truth(self, completo: bool = True) -> None:
+        """runs/ground_truth/ground_truth_<cenario>_<seed>.json: posicoes reais das pessoas.
 
-        Lido pelo v2_run_recorder/run_manifest para medir erro de posicao e falsos
-        positivos (criterio c01: confirmacao a <= 15 m de uma pessoa real).
-        Diretorio: V2_GROUND_TRUTH_DIR ou world.ground_truth_dir ou runs/ground_truth.
+        Lido pelo v2_run_recorder (criterio c01: confirmacao a <= 15 m de uma pessoa real).
+        Proveniencia (cenario, seed efetiva, sessao, completude, diretorio, escrita atomica)
+        vem de v2_vlm_drone.ground_truth, o MESMO modulo que o recorder usa para validar
+        (issue #32). O scenario_people acrescenta, por vitima, classe/asset/pose/yaw/zona e os
+        pontos de spawn dos pedestres IRA (`pedestrians_spawn`; eles andam, ver #36).
+        Falha de escrita NAO e silenciosa para a campanha: o arquivo ausente/incompleto faz o
+        recorder marcar a run como invalida.
         """
-        import json
-
+        people_cfg = self.config.get("people", {}) or {}
         world_cfg = self.config.get("world", {}) or {}
-        root = Path(getattr(self, "project_root", None) or Path(__file__).resolve().parents[3])
-        out_dir = Path(os.environ.get("V2_GROUND_TRUTH_DIR") or world_cfg.get("ground_truth_dir") or (root / "runs" / "ground_truth"))
+        seed, _ = _gt.seed_efetiva(people_cfg)
         try:
-            payload = sp.ground_truth_payload(self.config, self._victims, _IRA_PLAN.spawns if _IRA_PLAN else [],
-                                              self._static_people_positions)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            path = sp.ground_truth_path(out_dir, payload)
-            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"[ground_truth] {len(payload['victims'])} vitimas + {len(payload['pedestrians_spawn'])} pedestres "
-                  f"+ {len(payload['people_static'])} pessoas estaticas -> {path}")
-        except Exception as exc:  # noqa: BLE001 - nunca derruba o simulador por causa do log
-            print(f"[ground_truth] falha ao gravar: {exc}")
+            path = _gt.caminho_gt(
+                os.environ.get("V2_GROUND_TRUTH_DIR"), world_cfg.get("ground_truth_dir"),
+                self.project_root, world_cfg.get("terrain"), seed,
+            )
+            payload = _gt.montar_payload(
+                people_cfg=people_cfg,
+                world_cfg=world_cfg,
+                drone_spawn=list((self.config.get("drones") or [{}])[0].get("position", [0.0, 0.0, 0.0])),
+                session_id=self._gt_session,
+                vitimas=[v.position for v in self._victims],
+                pessoas_estaticas=self._static_people_positions,
+                vitimas_pedidas=self._victims_requested,
+                pessoas_pedidas=self._static_people_requested,
+                ira_carregado=bool(_IRA_PEOPLE_LOADED),
+                completo=completo,
+            )
+            sp.enrich_ground_truth(payload, self._victims, _IRA_PLAN.spawns if _IRA_PLAN else [])
+            _gt.escrever_atomico(path, payload)
+            estado = "final" if completo else "inicio-do-boot"
+            print(
+                f"[ground_truth] ({estado}) {len(payload['victims'])} vitimas + "
+                f"{len(payload['people_static'])} pessoas estaticas + {payload['people_animated_count']} animadas "
+                f"({len(payload['pedestrians_spawn'])} spawns) | seed={payload['seed']} ({payload['seed_origem']}) "
+                f"sessao={payload['session_id'][:8]} -> {path}"
+            )
+            for linha in payload["spawn"]["diagnostico"]:
+                if completo or "boot em andamento" not in linha:
+                    print(f"[ground_truth] AVISO: {linha}")
+        except Exception as exc:  # noqa: BLE001 - nao derruba o simulador, mas a campanha NAO pode ignorar
+            print(f"[ground_truth] ERRO: falha ao gravar o ground truth ({exc!r}); "
+                  "as runs desta sessao ficarao invalidas (ground truth ausente).")
 
     def _spawn_random_people(
         self,
@@ -443,6 +486,7 @@ class OracleVisionApp:
         area_center_xy: tuple[float, float],
         z: float,
     ) -> None:
+        self._static_people_requested = int(n_people)
         assets_root = get_assets_root_path()
         if not assets_root:
             print("Não consegui localizar os assets do Isaac Sim.")
@@ -492,7 +536,9 @@ class OracleVisionApp:
             for i, p in enumerate(positions, start=1)
         ]
         n = spawn_people(assets_root, specs)
-        self._static_people_positions = list(positions)
+        self._static_people_positions = [s_.position for s_ in specs if _is_prim_path_valid(s_.prim_path)]
+        if len(self._static_people_positions) != int(n_people) or n != int(n_people):
+            print(f"[people] AVISO: {len(self._static_people_positions)} prims validos de {n_people} pedidas (spawn_people={n})")
         if min_d_requested > 0.0 and min_d < min_d_requested:
             print(f"{n} pessoas adicionadas. (min_distance relaxada: {min_d_requested:.2f} -> {min_d:.2f} m)")
         else:

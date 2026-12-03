@@ -16,9 +16,15 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import BatteryState, Image
 
+try:  # /clock so existe quando o Isaac/PX4 publica tempo de simulacao
+    from rosgraph_msgs.msg import Clock
+except ImportError:  # pragma: no cover
+    Clock = None
+
 from .evidence import save_search_evidence
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
+from .tool_defs import VISUAL_VLM_TOOLS
 from .vlm_client import VlmClient
 from .yolo_detector import YoloPersonDetector
 
@@ -42,7 +48,31 @@ def clamp(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, value))
 
 
+# Limiar de confianca do YOLO fixado pelo protocolo c01 (conf >= 0,5); default da tool e
+# registrado em `started`/`manifest.config.yolo_conf` e conferido pelo scorer.
+YOLO_CONF_C01 = 0.5
+DETECTION_TOOLS = ("detect_person_in_frame", "scan_for_people", "search_for_target")
+
+
 class V2RosTools:
+    # Defaults de classe: estado de tempo/frame que doubles de teste (via __new__) nao inicializam.
+    _sim_now: float | None = None
+    _sim_recv_wall: float = 0.0
+    _pose_recv_wall: float = 0.0
+    _image_recv_wall: float = 0.0
+    _mission_t0_mono: float | None = None
+    _mission_t0_sim: float | None = None
+    _mission_deadline_s: float | None = None
+    _mission_wall_cap_s: float = 3600.0
+    _have_pose = False
+    _yolo_conf: float = YOLO_CONF_C01
+    # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
+    _state_recv_mono: float = 0.0
+    _state_max_age_s: float = 5.0
+    _pose_max_age_s: float = 2.0
+    _image_max_age_s: float = 3.0
+    _confirm_timeout_s: float = 3.0
+
     def __init__(
         self,
         node: Node,
@@ -57,6 +87,9 @@ class V2RosTools:
         search_timeout_sec: float = 180.0,
         min_battery_pct: float = 15.0,
         perception_mode: str = "hybrid",
+        state_max_age_s: float = 5.0,
+        pose_max_age_s: float = 2.0,
+        image_max_age_s: float = 3.0,
     ) -> None:
         self._node = node
         self._perception_mode = self.normalize_perception_mode(perception_mode)
@@ -69,6 +102,9 @@ class V2RosTools:
         self._pre_setpoints_sec = max(float(pre_setpoints_sec), 1.0)
         self._search_timeout_sec = max(float(search_timeout_sec), 10.0)
         self._min_battery_pct = float(min_battery_pct)
+        self._state_max_age_s = float(state_max_age_s)
+        self._pose_max_age_s = float(pose_max_age_s)
+        self._image_max_age_s = float(image_max_age_s)
 
         self._state = State()
         self._have_state = False
@@ -92,7 +128,7 @@ class V2RosTools:
         # Contador de setpoints trazidos para dentro dos limites (telemetria do gravador).
         self.setpoints_clamped = 0
         self._yolo_model = os.environ.get("YOLO_MODEL", "yolov8n.pt")
-        self._yolo_conf = float(os.environ.get("YOLO_CONF", "0.35"))
+        self._yolo_conf = float(os.environ.get("YOLO_CONF", str(YOLO_CONF_C01)))
         self._yolo_confirm_vlm = os.environ.get("YOLO_CONFIRM_VLM", "true").lower() in ("1", "true", "yes")
         self._yolo_save_evidence = os.environ.get("YOLO_SAVE_EVIDENCE", "true").lower() in ("1", "true", "yes")
         self._evidence_dir = Path(os.environ.get("YOLO_EVIDENCE_DIR", "./runs/search_evidence")).resolve()
@@ -111,8 +147,13 @@ class V2RosTools:
         node.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_best_effort)
         node.create_subscription(Image, "/drone/camera/image_raw", self._on_image, 10)
         node.create_subscription(BatteryState, "/mavros/battery", self._on_battery, 10)
+        if Clock is not None:
+            node.create_subscription(Clock, "/clock", self._on_clock, 10)
 
-        self._handlers: dict[str, Callable[[dict[str, Any]], str]] = {
+        self._handlers = self._build_handlers()
+
+    def _build_handlers(self) -> dict[str, Callable[[dict[str, Any]], str]]:
+        return {
             "get_drone_status": lambda _: self.get_drone_status(),
             "inspect_camera": self.inspect_camera,
             "detect_person_in_frame": self.detect_person_in_frame,
@@ -143,6 +184,38 @@ class V2RosTools:
         self._abort_requested = False
         self._abort_reason = ""
 
+    # ---- relogio da missao (orcamento de 600 s SIMULADOS, protocolo c01) -----
+
+    def start_mission(self, deadline_s: float | None = None, wall_cap_s: float = 3600.0) -> None:
+        """Marca o inicio da missao: intervalos de parede em tempo monotonico; sim via /clock."""
+        self._mission_t0_mono = time.monotonic()
+        self._mission_t0_sim = self._sim_now
+        self._mission_deadline_s = float(deadline_s) if deadline_s else None
+        self._mission_wall_cap_s = float(wall_cap_s)
+
+    def _sim_clock_live(self) -> bool:
+        return self._sim_now is not None and (time.monotonic() - self._sim_recv_wall) < 5.0
+
+    def mission_elapsed(self) -> tuple[float, str]:
+        """(segundos desde start_mission, base). Base `simulacao` se /clock esta vivo, senao `parede`."""
+        if self._mission_t0_mono is None:
+            return 0.0, "parede"
+        if self._mission_t0_sim is not None and self._sim_clock_live():
+            return float(self._sim_now) - float(self._mission_t0_sim), "simulacao"
+        return time.monotonic() - self._mission_t0_mono, "parede"
+
+    def deadline_exceeded(self) -> tuple[bool, str]:
+        """(estourou, motivo): orcamento na base do relogio da missao OU teto de parede (clock congelado)."""
+        if self._mission_t0_mono is None:
+            return False, ""
+        elapsed, base = self.mission_elapsed()
+        if self._mission_deadline_s is not None and elapsed > self._mission_deadline_s:
+            return True, f"orcamento de tempo excedido ({elapsed:.0f}s {base} > {self._mission_deadline_s:.0f}s)"
+        wall = time.monotonic() - self._mission_t0_mono
+        if wall > self._mission_wall_cap_s:
+            return True, f"teto de parede excedido ({wall:.0f}s > {self._mission_wall_cap_s:.0f}s; clock de simulacao parado?)"
+        return False, ""
+
     @property
     def target_found(self) -> bool:
         return bool(self._memory.target_found)
@@ -151,22 +224,40 @@ class V2RosTools:
         handler = self._handlers.get(name)
         if handler is None:
             return json.dumps({"ok": False, "error": f"tool desconhecida: {name}"}, ensure_ascii=False)
+        if self._perception_mode == "yolo_only" and name in VISUAL_VLM_TOOLS:
+            # isolamento do YOLO (c01): nenhuma tool pode levar a imagem a um VLM neste modo
+            result = json.dumps(
+                {"ok": False, "blocked": True, "perception_mode": self._perception_mode,
+                 "error": f"{name} indisponivel em perception_mode=yolo_only (percepcao visual so por YOLO)"},
+                ensure_ascii=False,
+            )
+            self._memory.add_action(f"{name}({args}) -> BLOQUEADA em yolo_only")
+            return result
         try:
             result = handler(args)
             self._memory.add_action(f"{name}({args}) -> {result[:220]}")
             return result
         except Exception as exc:  # noqa: BLE001
-            result = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+            erro: dict[str, Any] = {"ok": False, "error": str(exc)}
+            if name in DETECTION_TOOLS:  # excecao tambem segue o contrato estavel das tools de deteccao
+                erro = self._contrato(**erro)
+            result = json.dumps(erro, ensure_ascii=False)
             self._memory.add_action(f"{name} FAILED: {exc}")
             return result
 
     def _on_state(self, msg: State) -> None:
         self._state = msg
         self._have_state = True
+        self._state_recv_mono = time.monotonic()
+
+    def _on_clock(self, msg: Any) -> None:
+        self._sim_now = msg.clock.sec + msg.clock.nanosec * 1e-9
+        self._sim_recv_wall = time.monotonic()
 
     def _on_pose(self, msg: PoseStamped) -> None:
         self._pose = msg
         self._have_pose = True
+        self._pose_recv_wall = time.monotonic()
         yaw = yaw_from_quaternion(msg.pose.orientation)
         self._memory.set_home(
             x=float(msg.pose.position.x),
@@ -184,6 +275,7 @@ class V2RosTools:
 
     def _on_image(self, msg: Image) -> None:
         self._last_image = msg
+        self._image_recv_wall = time.monotonic()
 
     def _on_battery(self, msg: BatteryState) -> None:
         if msg.percentage >= 0.0:
@@ -226,6 +318,21 @@ class V2RosTools:
         ok, text = self._call_service(self._set_mode_client, req)
         sent = "mode_sent=True" in text or "mode_sent: true" in text.lower()
         return bool(ok and sent), text
+
+    def _set_mode_confirmado(self, mode: str) -> dict[str, Any]:
+        """Pede o modo e, separadamente, espera o PX4 CONFIRMAR em /mavros/state (aceito != confirmado)."""
+        aceito, resposta = self._set_mode(mode)
+        confirmado = False
+        if aceito:
+            limite = time.monotonic() + max(self._confirm_timeout_s, 0.0)
+            while True:
+                if self._have_state and str(self._state.mode) == mode:
+                    confirmado = True
+                    break
+                if time.monotonic() >= limite:
+                    break
+                time.sleep(0.1)
+        return {"aceito": bool(aceito), "confirmado_px4": confirmado, "resposta": resposta}
 
     def _arm(self) -> tuple[bool, str]:
         req = CommandBool.Request()
@@ -296,6 +403,7 @@ class V2RosTools:
             "target_found": bool(self._memory.target_found),
             "target_description": self._memory.target_description or None,
             "perception_mode": self._perception_mode,
+            "yolo_conf": self._yolo_conf,
             "setpoint": {
                 "x": round(self._cmd_x, 3),
                 "y": round(self._cmd_y, 3),
@@ -313,22 +421,47 @@ class V2RosTools:
             self._yolo = YoloPersonDetector(self._yolo_model, conf=self._yolo_conf)
         return self._yolo
 
-    def _pose_metadata(self) -> dict[str, Any]:
+    def _pose_snapshot(self) -> dict[str, Any] | None:
+        """Pose MEDIDA (/mavros/local_position/pose) ou None. Nunca o setpoint comandado."""
+        if not self._have_pose:
+            return None
         x, y, z, yaw = self._current_pose()
+        if not all(math.isfinite(v) for v in (x, y, z)):
+            return None
         return {
-            "pose": {"x": round(x, 3), "y": round(y, 3), "z": round(z, 3), "yaw_deg": round(math.degrees(yaw), 1)},
+            "x": round(x, 3), "y": round(y, 3), "z": round(z, 3),
+            "yaw_deg": round(math.degrees(yaw), 1),
+            "idade_s": round(max(time.monotonic() - self._pose_recv_wall, 0.0), 2) if self._pose_recv_wall else None,
+        }
+
+    def _pose_metadata(self, pose: dict[str, Any] | None) -> dict[str, Any]:
+        """`pose` so quando medida; sem pose `pose=None` e `pose_medida=False` (setpoint != posicao)."""
+        return {
+            "pose": pose,
+            "pose_medida": pose is not None,
             "setpoint_yaw_deg": round(math.degrees(self._cmd_yaw), 1),
         }
 
-    def _run_yolo_detection(self) -> dict[str, Any]:
-        if self._last_image is None:
+    def _capture_frame(self) -> dict[str, Any]:
+        """Imagem + pose + relogios no MESMO instante; a deteccao usa estes, nao o estado de depois da inferencia."""
+        return {
+            "image": self._last_image,
+            "pose": self._pose_snapshot(),
+            "t_wall": time.time(),
+            "t_sim": self._sim_now if self._sim_clock_live() else None,
+            "image_age_s": round(time.monotonic() - self._image_recv_wall, 2) if self._image_recv_wall else None,
+        }
+
+    def _run_yolo_detection(self, image: Image | None = None) -> dict[str, Any]:
+        image = image if image is not None else self._last_image
+        if image is None:
             return {"ok": False, "error": "sem imagem em /drone/camera/image_raw"}
         try:
-            return self._get_yolo().detect(self._last_image)
+            return self._get_yolo().detect(image)
         except RuntimeError as exc:
             return {"ok": False, "error": str(exc)}
 
-    def _vlm_person_confirmation(self, target_description: str = "") -> dict[str, Any]:
+    def _vlm_person_confirmation(self, target_description: str = "", image: Image | None = None) -> dict[str, Any]:
         if target_description:
             question = (
                 "Analise esta imagem de câmera de drone. "
@@ -346,7 +479,7 @@ class V2RosTools:
                 '"description": "descrição curta em português"}. '
                 "Marque found=true apenas se houver pessoa ou vítima visível em situação de risco."
             )
-        result = self._inspect_image(question)
+        result = self._inspect_image(question, image=image)
         if not result.get("ok"):
             return result
         parsed = self._parse_person_detection(str(result.get("answer", "")))
@@ -369,6 +502,15 @@ class V2RosTools:
     def perception_mode(self) -> str:
         return self._perception_mode
 
+    @property
+    def yolo_conf(self) -> float:
+        """Limiar efetivo do YOLO (registrado em `started` e conferido pelo scorer)."""
+        return self._yolo_conf
+
+    @property
+    def yolo_confirm_vlm(self) -> bool:
+        return self._yolo_confirm_vlm
+
     def _perceive_person(self, target_description: str = "", *, confirm_vlm: bool | None = None) -> dict[str, Any]:
         """Um passo de percepcao no frame atual, conforme `perception_mode`.
 
@@ -382,36 +524,54 @@ class V2RosTools:
         e `yolo`/`vlm` com os resultados brutos quando existirem. Em erro: ok=False.
         """
         mode = self._perception_mode
-        out: dict[str, Any] = {"ok": True, "found": False, "backend": mode, "vlm_confirmed": False}
+        frame = self._capture_frame()
+        image = frame["image"]
+        idade = frame["image_age_s"]
+        if image is not None and idade is not None and idade > self._image_max_age_s:
+            # nunca reaproveitar o ultimo frame de uma camera que parou
+            return self._contrato(
+                ok=False, backend=("vlm" if mode == "vlm_only" else "yolo"), image_age_s=idade,
+                error=f"imagem desatualizada ({idade:.1f}s > {self._image_max_age_s:.1f}s) em /drone/camera/image_raw",
+            )
+        self._analyzed_image = image  # a evidencia salva e a MESMA imagem que foi analisada
+        out = self._contrato(
+            frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=frame["image_age_s"],
+            **self._pose_metadata(frame["pose"]),
+        )
 
         if mode == "vlm_only":
-            vlm = self._vlm_person_confirmation(target_description)
+            out["backend"] = "vlm"
+            vlm = self._vlm_person_confirmation(target_description, image)
             if not vlm.get("ok"):
-                return {**vlm, "backend": mode}
+                return self._contrato(ok=False, error=vlm.get("error", "falha do VLM"), backend="vlm", vlm=vlm)
+            confirmado = vlm.get("found") is True
             out.update(
                 vlm=vlm,
-                found=bool(vlm.get("found")),
-                vlm_confirmed=bool(vlm.get("found")),
+                found=confirmado,
+                vlm_confirmed=confirmado,
                 confidence=vlm.get("confidence", "unknown"),
                 description=vlm.get("description", ""),
             )
             return out
 
-        yolo = self._run_yolo_detection()
+        out["backend"] = "yolo"
+        yolo = self._run_yolo_detection(image)
         if not yolo.get("ok"):
-            return {**yolo, "backend": mode}
+            return self._contrato(ok=False, error=yolo.get("error", "falha do YOLO"), backend="yolo")
         out["yolo"] = yolo
+        out["yolo_conf_limiar"] = self._yolo_conf
         if not yolo.get("found"):
             return out
 
         use_vlm = mode == "hybrid" and (self._yolo_confirm_vlm if confirm_vlm is None else bool(confirm_vlm))
         if use_vlm:
-            vlm = self._vlm_person_confirmation(target_description)
+            out["backend"] = "yolo+vlm"
+            vlm = self._vlm_person_confirmation(target_description, image)
+            confirmado = bool(vlm.get("ok") and vlm.get("found") is True)
             out.update(
                 vlm=vlm,
-                backend="hybrid",
-                found=bool(vlm.get("ok") and vlm.get("found")),
-                vlm_confirmed=bool(vlm.get("ok") and vlm.get("found")),
+                found=confirmado,
+                vlm_confirmed=confirmado,
                 confidence=vlm.get("confidence", "unknown"),
                 description=vlm.get("description", ""),
             )
@@ -419,32 +579,50 @@ class V2RosTools:
 
         best = yolo.get("best") or {}
         out.update(
-            backend="yolo_only" if mode == "yolo_only" else "hybrid_sem_confirmacao",
             found=True,
+            # hybrid sem confirmacao (confirm_vlm=false): candidato YOLO, nao confirmacao do backend do c01
+            candidato_sem_confirmacao=(mode == "hybrid"),
             confidence="high" if float(best.get("confidence", 0)) >= 0.7 else "medium",
             description=f"YOLO detectou {yolo.get('count', 0)} pessoa(s)",
         )
         return out
 
-    def _maybe_save_evidence(self, metadata: dict[str, Any], *, label: str) -> dict[str, str] | None:
-        if not self._yolo_save_evidence or self._last_image is None:
-            return None
-        return save_search_evidence(self._last_image, metadata, base_dir=self._evidence_dir, label=label)
+    # Contrato estavel dos resultados de deteccao (issue #34, C12): positivo, negativo e erro trazem
+    # sempre ok, found, vlm_confirmed, perception_mode (CONFIGURADO) e backend (EXECUTADO:
+    # `yolo` | `yolo+vlm` | `vlm` | None se nada rodou).
+    def _contrato(self, **campos: Any) -> dict[str, Any]:
+        base = {"ok": True, "found": False, "vlm_confirmed": False,
+                "perception_mode": self._perception_mode, "backend": None}
+        base.update(campos)
+        return base
 
-    def _inspect_image(self, question: str) -> dict[str, Any]:
-        if self._last_image is None:
+    @staticmethod
+    def _origem(backend: str | None) -> str:
+        return {"yolo": "YOLO", "yolo+vlm": "YOLO+VLM", "vlm": "VLM"}.get(backend or "", "percepcao")
+
+    def _maybe_save_evidence(self, metadata: dict[str, Any], *, label: str) -> dict[str, str] | None:
+        image = getattr(self, "_analyzed_image", None) or self._last_image
+        if not self._yolo_save_evidence or image is None:
+            return None
+        return save_search_evidence(image, metadata, base_dir=self._evidence_dir, label=label)
+
+    def _inspect_image(self, question: str, image: Image | None = None) -> dict[str, Any]:
+        if self._perception_mode == "yolo_only":  # defesa em profundidade, alem do dispatcher
+            return {"ok": False, "error": "backend visual VLM desativado em perception_mode=yolo_only"}
+        image = image if image is not None else self._last_image
+        if image is None:
             return {"ok": False, "error": "sem imagem em /drone/camera/image_raw"}
         try:
-            data_url = png_data_url_from_image(self._last_image)
+            data_url = png_data_url_from_image(image)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
                 "error": f"falha ao converter imagem ROS para PNG: {exc}",
                 "image": {
-                    "encoding": self._last_image.encoding,
-                    "width": int(self._last_image.width),
-                    "height": int(self._last_image.height),
-                    "step": int(self._last_image.step),
+                    "encoding": image.encoding,
+                    "width": int(image.width),
+                    "height": int(image.height),
+                    "step": int(image.step),
                 },
             }
         messages = [
@@ -456,7 +634,7 @@ class V2RosTools:
                 ],
             }
         ]
-        response = self._vlm.chat(messages, temperature=0.1)
+        response = self._vlm.chat(messages, temperature=0.1, kind="visao")
         answer = self._vlm.assistant_message(response).get("content", "") or ""
         self._memory.add_finding(f"camera: {answer[:300]}")
         return {"ok": True, "answer": answer}
@@ -474,46 +652,69 @@ class V2RosTools:
         if not perceived.get("ok"):
             return json.dumps(perceived, ensure_ascii=False)
 
-        payload: dict[str, Any] = {**perceived, **self._pose_metadata()}
+        payload: dict[str, Any] = dict(perceived)  # pose/relogios ja vem do instante do frame
         if payload["found"]:
             evidence = self._maybe_save_evidence({**payload, "event": "person_found"}, label="person_found")
             if evidence:
                 payload["evidence"] = evidence
             self._memory.add_finding(
-                f"Pessoa detectada (YOLO): {payload.get('description', '')[:200]}"
+                f"Pessoa detectada ({self._origem(payload.get('backend'))}): {payload.get('description', '')[:200]}"
             )
         return json.dumps(payload, ensure_ascii=False)
 
     @staticmethod
+    def _as_bool(value: Any) -> bool | None:
+        """Booleano estrito: `"false"`/`"no"` NAO viram verdadeiro; ambiguo => None (nao confirma)."""
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("true", "yes", "sim", "1"):
+                return True
+            if low in ("false", "no", "nao", "não", "0"):
+                return False
+        return None
+
+    @staticmethod
     def _parse_person_detection(answer: str) -> dict[str, Any]:
+        """Extrai {found, confidence, description} da resposta do VLM.
+
+        Confirmacao exige `found` booleano em JSON. Texto livre ("ha uma pessoa...") NAO confirma:
+        devolve found=False e `parse_ok=False` (a run pode inspecionar `raw_answer`).
+        """
         text = answer.strip()
         if text.startswith("```"):
             text = text.strip("`")
             if text.lower().startswith("json"):
                 text = text[4:].strip()
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
+        candidatos = [text]
+        ini, fim = text.find("{"), text.rfind("}")
+        if 0 <= ini < fim:
+            candidatos.append(text[ini : fim + 1])
+        for cand in candidatos:
+            try:
+                parsed = json.loads(cand)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict) and "found" in parsed:
+                found = V2RosTools._as_bool(parsed.get("found"))
                 return {
-                    "found": bool(parsed.get("found", False)),
+                    "found": found is True,
+                    "found_valido": found is not None,
                     "confidence": parsed.get("confidence", "unknown"),
                     "description": str(parsed.get("description", "")),
+                    "parse_ok": found is not None,
                 }
-        except json.JSONDecodeError:
-            pass
-        low = answer.lower()
-        negative = any(term in low for term in ("não vejo", "nao vejo", "não há", "nao ha", "sem pessoa", "no person"))
-        positive = any(term in low for term in ("pessoa", "person", "humano", "human"))
-        return {"found": bool(positive and not negative), "confidence": "unknown", "description": answer[:500]}
+        return {"found": False, "found_valido": False, "confidence": "unknown", "description": answer[:500], "parse_ok": False}
 
     def scan_for_people(self, args: dict[str, Any]) -> str:
         if not (self._have_state and self._state.armed and self._state.mode == "OFFBOARD"):
             return json.dumps(
-                {
-                    "ok": False,
-                    "error": "scan_for_people exige drone armado em OFFBOARD; use takeoff antes.",
-                    "diagnostics": self._diagnostics(),
-                },
+                self._contrato(
+                    ok=False,
+                    error="scan_for_people exige drone armado em OFFBOARD; use takeoff antes.",
+                    diagnostics=self._diagnostics(),
+                ),
                 ensure_ascii=False,
             )
 
@@ -525,23 +726,44 @@ class V2RosTools:
         confirm_vlm = None if confirm_vlm is None else bool(confirm_vlm)
         total_steps = max(1, int(round((360.0 / step_deg) * sweeps)))
         observations: list[dict[str, Any]] = []
+        t0_scan = time.monotonic()
+
+        def _interrompido(motivo: str) -> str:
+            ult = observations[-1] if observations else {}
+            return json.dumps(
+                {
+                    **self._contrato(backend=ult.get("backend")),
+                    "abort_reason": motivo,
+                    "first_match": None,
+                    "observations": observations,
+                    "steps_completed": len(observations),
+                    "hint": "Condição de segurança atingida: chame safe_abort.",
+                },
+                ensure_ascii=False,
+            )
 
         for idx in range(total_steps):
             if idx > 0:
                 self._cmd_yaw += math.radians(step_deg)
                 self._stream_setpoints = True
                 self._wait(settle_sec)
+            ok_voo, motivo, _ = self._safety_status(t0_scan)  # antes da inferencia (e apos a espera)
+            if not ok_voo:
+                return _interrompido(motivo)
 
             perceived = self._perceive_person(self._memory.target_description or "", confirm_vlm=confirm_vlm)
+            ok_voo, motivo, _ = self._safety_status(t0_scan)  # ... e depois dela
+            if not ok_voo:
+                observations.append({"step": idx + 1, "descartada_por_seguranca": motivo, **self._contrato()})
+                return _interrompido(motivo)
             if not perceived.get("ok"):
-                observations.append({"step": idx + 1, "ok": False, "error": perceived.get("error")})
+                observations.append({"step": idx + 1, **perceived})  # mesmo formato do positivo/negativo
                 continue
 
             observation: dict[str, Any] = {
                 "step": idx + 1,
                 "yaw_deg": round(math.degrees(self._cmd_yaw), 1),
                 **perceived,
-                **self._pose_metadata(),
             }
 
             observations.append(observation)
@@ -553,18 +775,21 @@ class V2RosTools:
                 if evidence:
                     observation["evidence"] = evidence
                 self._memory.add_finding(
-                    f"Pessoa encontrada no passo {idx + 1}, yaw={observation['yaw_deg']} deg: "
-                    f"{observation.get('description', '')}"
+                    f"Pessoa encontrada ({self._origem(observation.get('backend'))}) no passo {idx + 1}, "
+                    f"yaw={observation['yaw_deg']} deg: {observation.get('description', '')}"
                 )
                 if stop_on_found:
                     break
 
         found_items = [item for item in observations if item.get("found")]
+        ref = found_items[0] if found_items else (observations[-1] if observations else {})
         return json.dumps(
             {
-                "ok": True,
-                "found": bool(found_items),
-                "backend": self._perception_mode,
+                **self._contrato(
+                    found=bool(found_items),
+                    vlm_confirmed=bool(found_items and found_items[0].get("vlm_confirmed") is True),
+                    backend=ref.get("backend"),
+                ),
                 "first_match": found_items[0] if found_items else None,
                 "observations": observations,
                 "steps_completed": len(observations),
@@ -574,17 +799,35 @@ class V2RosTools:
 
     # ---- busca condicionada à confirmação do alvo ---------------------------
 
-    def _safety_check(self, search_started_monotonic: float) -> tuple[bool, str]:
-        """Condições que interrompem o loop de busca. Retorna (ok, motivo)."""
+    def _safety_status(self, search_started_monotonic: float) -> tuple[bool, str, str]:
+        """(ok, motivo, categoria). Categoria: `infra` (MAVROS/PX4/pose/estado), `tempo`, `bateria` ou `abort`.
+
+        Estado e pose precisam ser RECENTES (um ultimo State armado/OFFBOARD nao vale para sempre) e o
+        modo precisa continuar OFFBOARD; perda de infraestrutura tem motivo explicito.
+        """
+        agora = time.monotonic()
         if self._abort_requested:
-            return False, self._abort_reason or "abort solicitado"
+            return False, self._abort_reason or "abort solicitado", "abort"
         if not self._connected():
-            return False, "conexão MAVROS perdida"
+            return False, "conexão MAVROS perdida", "infra"
+        if self._state_recv_mono and agora - self._state_recv_mono > self._state_max_age_s:
+            return False, (
+                f"estado MAVROS desatualizado ({agora - self._state_recv_mono:.1f}s > {self._state_max_age_s:.0f}s)"
+            ), "infra"
         if not self._state.armed:
-            return False, "drone desarmado (falha PX4?)"
-        elapsed = time.monotonic() - search_started_monotonic
+            return False, "drone desarmado (falha PX4?)", "infra"
+        if self._state.mode != "OFFBOARD":
+            return False, f"modo PX4 fora de OFFBOARD ({self._state.mode or '?'})", "infra"
+        if self._have_pose and self._pose_recv_wall and agora - self._pose_recv_wall > self._pose_max_age_s:
+            return False, (
+                f"pose MAVROS desatualizada ({agora - self._pose_recv_wall:.1f}s > {self._pose_max_age_s:.0f}s)"
+            ), "infra"
+        estourou, motivo_prazo = self.deadline_exceeded()
+        if estourou:
+            return False, f"timeout_tempo: {motivo_prazo}", "tempo"
+        elapsed = agora - search_started_monotonic
         if elapsed > self._search_timeout_sec:
-            return False, f"tempo máximo de busca excedido ({self._search_timeout_sec:.0f}s)"
+            return False, f"tempo máximo de busca excedido ({self._search_timeout_sec:.0f}s)", "tempo"
         if (
             self._last_battery_pct is not None
             and self._last_battery_pct < self._min_battery_pct
@@ -592,8 +835,33 @@ class V2RosTools:
             return (
                 False,
                 f"bateria crítica: {self._last_battery_pct:.0f}% < mínimo {self._min_battery_pct:.0f}%",
+                "bateria",
             )
-        return True, ""
+        return True, "", ""
+
+    def _safety_check(self, search_started_monotonic: float) -> tuple[bool, str]:
+        """Condições que interrompem o loop de busca. Retorna (ok, motivo)."""
+        ok, motivo, _ = self._safety_status(search_started_monotonic)
+        return ok, motivo
+
+    def _busca_interrompida(
+        self, description: str, reason: str, observations: list[dict[str, Any]], candidates_checked: int
+    ) -> str:
+        self._memory.add_finding(f"Busca interrompida por segurança: {reason}")
+        ultimo = observations[-1] if observations else {}
+        return json.dumps(
+            {
+                **self._contrato(backend=ultimo.get("backend")),
+                "target": description,
+                "abort_reason": reason,
+                "steps_completed": len(observations),
+                "candidates_checked": candidates_checked,
+                "battery_pct": round(self._last_battery_pct, 1) if self._last_battery_pct is not None else None,
+                "observations": observations,
+                "hint": "Condição de segurança atingida: chame safe_abort.",
+            },
+            ensure_ascii=False,
+        )
 
     def search_for_target(self, args: dict[str, Any]) -> str:
         """Busca em loop até o VLM confirmar o alvo da descrição.
@@ -606,24 +874,24 @@ class V2RosTools:
         """
         if not (self._have_state and self._state.armed and self._state.mode == "OFFBOARD"):
             return json.dumps(
-                {
-                    "ok": False,
-                    "error": "search_for_target exige drone armado em OFFBOARD; use takeoff antes.",
-                    "diagnostics": self._diagnostics(),
-                },
+                self._contrato(
+                    ok=False,
+                    error="search_for_target exige drone armado em OFFBOARD; use takeoff antes.",
+                    diagnostics=self._diagnostics(),
+                ),
                 ensure_ascii=False,
             )
 
         description = str(args.get("target_description", "")).strip()
         if not description:
             return json.dumps(
-                {
-                    "ok": False,
-                    "error": (
+                self._contrato(
+                    ok=False,
+                    error=(
                         "target_description é obrigatório: informe as características do alvo "
                         "extraídas da tarefa (ex.: 'mulher, cabelo loiro, camisa azul')."
                     ),
-                },
+                ),
                 ensure_ascii=False,
             )
 
@@ -644,32 +912,24 @@ class V2RosTools:
         for idx in range(max_steps):
             safety_ok, reason = self._safety_check(t0)
             if not safety_ok:
-                self._memory.add_finding(f"Busca interrompida por segurança: {reason}")
-                return json.dumps(
-                    {
-                        "ok": True,
-                        "found": False,
-                        "target": description,
-                        "abort_reason": reason,
-                        "steps_completed": len(observations),
-                        "candidates_checked": candidates_checked,
-                        "battery_pct": round(self._last_battery_pct, 1)
-                        if self._last_battery_pct is not None
-                        else None,
-                        "observations": observations,
-                        "hint": "Condição de segurança atingida: chame safe_abort.",
-                    },
-                    ensure_ascii=False,
-                )
+                return self._busca_interrompida(description, reason, observations, candidates_checked)
 
             if idx > 0:
                 self._cmd_yaw += math.radians(step_deg)
                 self._stream_setpoints = True
                 self._wait(settle_sec)
+                # a condicao de voo pode ter mudado durante a espera: nao analisar frame de voo perdido
+                safety_ok, reason = self._safety_check(t0)
+                if not safety_ok:
+                    return self._busca_interrompida(description, reason, observations, candidates_checked)
 
             perceived = self._perceive_person(description, confirm_vlm=confirm_vlm)
+            safety_ok, reason = self._safety_check(t0)  # ... e durante a inferencia
+            if not safety_ok:
+                observations.append({"step": idx + 1, "descartada_por_seguranca": reason, **self._contrato()})
+                return self._busca_interrompida(description, reason, observations, candidates_checked)
             if not perceived.get("ok"):
-                observations.append({"step": idx + 1, "ok": False, "error": perceived.get("error")})
+                observations.append({"step": idx + 1, **perceived})
                 continue
             if (perceived.get("yolo") or {}).get("found") or (self._perception_mode == "vlm_only" and perceived.get("vlm")):
                 candidates_checked += 1
@@ -678,7 +938,6 @@ class V2RosTools:
                 "step": idx + 1,
                 "yaw_deg": round(math.degrees(self._cmd_yaw), 1),
                 **perceived,
-                **self._pose_metadata(),
             }
 
             observations.append(observation)
@@ -692,13 +951,16 @@ class V2RosTools:
                     observation["evidence"] = evidence
                 self._memory.confirm_target()
                 self._memory.add_finding(
-                    f"ALVO CONFIRMADO no passo {idx + 1} (yaw={observation['yaw_deg']}°): "
-                    f"{observation.get('description', '')}"
+                    f"ALVO CONFIRMADO ({self._origem(observation.get('backend'))}) no passo {idx + 1} "
+                    f"(yaw={observation['yaw_deg']}°): {observation.get('description', '')}"
                 )
                 return json.dumps(
                     {
-                        "ok": True,
-                        "found": True,
+                        **self._contrato(
+                            found=True,
+                            vlm_confirmed=observation.get("vlm_confirmed") is True,
+                            backend=observation.get("backend"),
+                        ),
                         "target": description,
                         "step": idx + 1,
                         "confidence": observation.get("confidence", "unknown"),
@@ -717,8 +979,7 @@ class V2RosTools:
         # Varreduras esgotadas sem confirmação.
         return json.dumps(
             {
-                "ok": True,
-                "found": False,
+                **self._contrato(backend=(observations[-1].get("backend") if observations else None)),
                 "target": description,
                 "abort_reason": f"varredura completa ({sweeps} volta(s), {max_steps} passos) sem confirmação do alvo",
                 "steps_completed": len(observations),
@@ -827,36 +1088,52 @@ class V2RosTools:
                 ensure_ascii=False,
             )
         self._stream_setpoints = False
-        ok, response = self._set_mode("AUTO.LAND")
+        r = self._set_mode_confirmado("AUTO.LAND")
         self._wait(1.0)
         return json.dumps(
-            {"ok": bool(ok), "response": response[-300:], "diagnostics": self._diagnostics()},
+            {
+                "ok": r["aceito"],  # comando aceito; `confirmado_px4` (modo visto em /mavros/state) e a parte
+                "aceito_pelo_servico": r["aceito"],
+                "confirmado_px4": r["confirmado_px4"],
+                "response": r["resposta"][-300:],
+                "diagnostics": self._diagnostics(),
+            },
             ensure_ascii=False,
         )
 
     def safe_abort(self, args: dict[str, Any]) -> str:
-        """Aborto por condição de segurança: para setpoints, tenta RTL e cai para LAND."""
+        """Aborto por condição de segurança: para setpoints, tenta RTL e cai para LAND.
+
+        `ok` so e verdadeiro se RTL ou LAND foi ACEITO; se os dois foram recusados, `ok=false` e
+        `abort_recusado=true` (a missao encerra, mas nao como pouso de seguranca bem-sucedido).
+        """
         reason = str(args.get("reason", "condição de segurança acionada"))
         self._memory.add_action(f"SAFE_ABORT: {reason}")
         self._stream_setpoints = False
-        rtl_ok, rtl_resp = self._set_mode("AUTO.RTL")
-        response = rtl_resp
-        if not rtl_ok:
-            response = self._set_mode("AUTO.LAND")[1]
+        rtl = self._set_mode_confirmado("AUTO.RTL")
+        land = None if rtl["aceito"] else self._set_mode_confirmado("AUTO.LAND")
+        ok = bool(rtl["aceito"] or (land and land["aceito"]))
+        usado = rtl if rtl["aceito"] else (land or rtl)
         self._wait(1.0)
         self._task_done = True
         self._task_result = {
-            "summary": f"Missão abortada com segurança: {reason}",
+            "summary": f"Missão abortada com segurança: {reason}" if ok else f"Aborto RECUSADO (RTL e LAND): {reason}",
             "success": False,
             "aborted": True,
             "abort_reason": reason,
+            "abort_recusado": not ok,
+            "terminal_tool": "safe_abort",
         }
         return json.dumps(
             {
-                "ok": True,
-                "action": "AUTO.RTL" if rtl_ok else "AUTO.LAND (fallback)",
+                "ok": ok,
+                "action": "AUTO.RTL" if rtl["aceito"] else ("AUTO.LAND (fallback)" if ok else "nenhuma: RTL e LAND recusados"),
                 "reason": reason,
-                "response": response[-300:],
+                "rtl_aceito": rtl["aceito"],
+                "rtl_confirmado_px4": rtl["confirmado_px4"],
+                "land_aceito": None if land is None else land["aceito"],
+                "land_confirmado_px4": None if land is None else land["confirmado_px4"],
+                "response": usado["resposta"][-300:],
                 "diagnostics": self._diagnostics(),
                 **self._task_result,
             },
@@ -864,9 +1141,18 @@ class V2RosTools:
         )
 
     def complete_task(self, args: dict[str, Any]) -> str:
+        """Encerra a missao. Argumentos invalidos => ok=false e a missao NAO termina (o agente pode corrigir)."""
+        summary = args.get("summary")
+        success = args.get("success")
+        if not isinstance(summary, str) or not isinstance(success, bool):
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "complete_task exige summary (string) e success (boolean)",
+                    "terminal_tool": "complete_task",
+                },
+                ensure_ascii=False,
+            )
+        self._task_result = {"summary": summary, "success": success, "terminal_tool": "complete_task"}
         self._task_done = True
-        self._task_result = {
-            "summary": str(args["summary"]),
-            "success": bool(args["success"]),
-        }
         return json.dumps({"ok": True, **self._task_result}, ensure_ascii=False)

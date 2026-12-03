@@ -215,7 +215,7 @@ Isaac em `tests/test_scenario_people.py`; o `main.py` só aplica o plano ao stag
   duas amostras em t e 2t) lê a posição pelo agente de comportamento
   (`get_world_translation`, velocidade e tarefa). Medido em headless: 10/10
   andando a 0,9–1,5 m/s (MoveTo/Idle), 5–9 m do spawn em 50 s.
-- As posições de spawn vão para `runs/ground_truth/ground_truth_<seed>.json`
+- As posições de spawn vão para `runs/ground_truth/ground_truth_<cenario>_<seed>.json`
   em `pedestrians_spawn` (classe `pedestre`, com `zone`).
 
 **Vítimas (`people.victims`)**

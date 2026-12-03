@@ -264,44 +264,28 @@ def plan_victims(people_cfg: dict, hm: dict | None,
 
 
 # --------------------------------------------------------------- ground truth
-def ground_truth_payload(
-    config: dict,
-    victims: Sequence[VictimSpec],
-    pedestrians: Sequence[PedestrianSpawn],
-    static_people: Sequence[tuple[float, float, float]] = (),
-    *,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Esquema do ground_truth_<seed>.json (compativel com run_manifest.pessoas_do_ground_truth).
+def victim_record(v: VictimSpec) -> dict[str, Any]:
+    """Campos que o cenario acrescenta a uma vitima do ground truth (alem de prim/x/y/z)."""
+    return {"classe": "vitima", "asset": v.asset_name, "pose": v.pose, "yaw_deg": v.yaw_deg, "zona": v.zone}
 
-    seed = people.victims.seed quando ha vitimas (cenario de deslizamento), senao people.seed.
+
+def pedestrian_records(spawns: Sequence[PedestrianSpawn]) -> list[dict[str, Any]]:
+    """`pedestrians_spawn` do ground truth: onde cada pedestre IRA nasceu (eles andam; ver #36)."""
+    return [{**asdict(p), "classe": "pedestre"} for p in spawns]
+
+
+def enrich_ground_truth(payload: dict[str, Any], victims: Sequence[VictimSpec],
+                        spawns: Sequence[PedestrianSpawn]) -> dict[str, Any]:
+    """Completa o payload de v2_vlm_drone.ground_truth.montar_payload (proveniencia) com os
+    metadados do cenario. `payload["victims"]` tem de estar na ordem de `victims` (mesma lista
+    de prims validos que gerou as posicoes); so campos aditivos, o leitor ignora os que nao conhece.
     """
-    people_cfg = config.get("people", {}) or {}
-    world_cfg = config.get("world", {}) or {}
-    vic = people_cfg.get("victims") or {}
-    seed = vic.get("seed") if victims else people_cfg.get("seed", vic.get("seed", 0))
-    ts = (now or datetime.now(timezone.utc).astimezone()).isoformat(timespec="seconds")
-    drones = config.get("drones") or [{}]
-    return {
-        "schema": GROUND_TRUTH_SCHEMA,
-        "seed": int(seed or 0),
-        "gerado_em": ts,
-        "terrain": str(world_cfg.get("terrain", "")),
-        "frame": "mundo do Isaac (= frame local do PX4 com o drone na origem)",
-        "victims": [
-            {"prim": v.prim, "x": round(v.x, 3), "y": round(v.y, 3), "z": round(v.z, 3), "classe": "vitima",
-             "asset": v.asset_name, "pose": v.pose, "yaw_deg": v.yaw_deg, "zona": v.zone}
-            for v in victims
-        ],
-        "pedestrians_spawn": [{**asdict(p), "classe": "pedestre"} for p in pedestrians],
-        "people_static": [
-            {"prim": f"/World/People/person_{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)}
-            for i, (x, y, z) in enumerate(static_people, start=1)
-        ],
-        "people_animated_count": int(people_cfg.get("count", 0) or 0) if bool(people_cfg.get("animated", False)) else 0,
-        "drone_spawn": list(drones[0].get("position", [0.0, 0.0, 0.0])),
-    }
-
-
-def ground_truth_path(out_dir: Path | str, payload: dict[str, Any]) -> Path:
-    return Path(out_dir) / f"ground_truth_{int(payload.get('seed', 0))}.json"
+    recs = list(payload.get("victims") or [])
+    if len(recs) != len(victims):
+        raise ValueError(f"ground truth com {len(recs)} vitimas, plano com {len(victims)}")
+    for rec, v in zip(recs, victims):
+        if rec.get("prim") != v.prim:
+            raise ValueError(f"ordem das vitimas divergente: {rec.get('prim')} != {v.prim}")
+        rec.update(victim_record(v))
+    payload["pedestrians_spawn"] = pedestrian_records(spawns)
+    return payload

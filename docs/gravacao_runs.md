@@ -10,14 +10,16 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 | --- | --- | --- |
 | `v2_run_recorder` | `ros2_ws/src/v2_vlm_drone/v2_vlm_drone/v2_run_recorder.py` | Nó observador: assina `/v2/status`, `/mavros/local_position/pose`, `/drone/range_down` e `/clock` (se houver). Abre o run no evento `started`, fecha em `finished`/`error`. |
 | `run_manifest.py` | mesmo pacote | Lógica pura (sem ROS) que monta o `manifest.json`; testada em `tests/test_run_manifest.py`. |
-| ground truth | `apps/isaac_app/standalone/main.py` → `runs/ground_truth/ground_truth_<seed>.json` | Posições reais das vítimas (`/World/Victims/*`) e das pessoas estáticas, gravadas ao montar o cenário. Pessoas animadas (IRA) só entram como contagem. |
+| ground truth | `apps/isaac_app/standalone/main.py` + `v2_vlm_drone/ground_truth.py` → `runs/ground_truth/ground_truth_<cenario>_<seed>.json` | Posições dos prims **efetivamente criados** (`/World/Victims/*`, `/World/People/*`), com `session_id`, `terrain`, `seed` efetiva e `spawn` (pedidas × criadas). Pessoas animadas (IRA) só entram como contagem (ver "Escopo de pontuação"). |
+| `run_recorder_core.py` | mesmo pacote | Ciclo de vida de um run sem ROS (abrir/fechar/invalidar); o nó `v2_run_recorder` é só a casca ROS. |
 | instrumentação do agente | `vlm_client.py` (chamadas/latências), `ros_tools.py` (`setpoints_clamped`), `v2_vlm_agent_node.py` (`started` com limites/modelo; `mission_stats` antes de `finished`) | Telemetria que o manifest consome. |
 | `scripts/v2_recorder.sh` | — | Launcher: `./scripts/v2_recorder.sh <campanha> <seed> <condicao>`. |
 
 ## Fluxo de uma execução
 
 1. Isaac sobe com `people.victims.seed = S` (deslizamento) ou `people.seed = S`
-   (plano) → grava `runs/ground_truth/ground_truth_S.json`.
+   (plano) → grava `runs/ground_truth/ground_truth_<cenario>_S.json`
+   (`<cenario>` = `world.terrain` ou `plano`; A e B com a mesma seed não colidem).
 2. PX4 → MAVROS → `./scripts/v2_recorder.sh c01_percepcao_hibrida S hibrido`.
 3. `./scripts/v2_agent.sh` e a tarefa em `/v2/task`.
 4. Ao `finished`/`error`: `runs/c01_percepcao_hibrida/run_NNN_S/` com
@@ -25,24 +27,136 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
    (todos os eventos de `/v2/status`, um JSON por linha).
 5. Validar: `python3 ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c01_percepcao_hibrida --validar`.
 
+## Ground truth: proveniência (issue #32)
+
+- **Seed efetiva**: com vítimas configuradas vale `people.victims.seed` (default **7**,
+  o mesmo do RNG); senão `people.seed`. Sem nenhuma, o arquivo é `..._semseed.json` e o
+  recorder o recusa (defina a seed no `sim.yaml`).
+- **Sessão**: o app grava um marcador `completo=false` no *início* do boot e o snapshot
+  final (`completo=true`, `session_id`) no fim, com escrita atômica (tmp + rename). Um
+  snapshot de boot anterior com a mesma configuração é sobrescrito antes do spawn; um
+  boot que quebra no meio fica `completo=false`. Spawn com menos pessoas que o pedido
+  grava `spawn.incompleto=true` e `spawn.diagnostico`.
+- **Diretório** (igual nos dois processos): env `V2_GROUND_TRUTH_DIR` >
+  `world.ground_truth_dir` (relativo à raiz do projeto) > `runs/ground_truth`. Use
+  caminhos que o Windows (Isaac) e o WSL (recorder) enxerguem como o mesmo arquivo; ou
+  passe `-p ground_truth:=<arquivo>` ao recorder.
+- O recorder **relê e valida o arquivo em cada `started`** (seed, terreno, `completo`,
+  spawn). Falha de qualquer um → `valida=false`, `motivo_invalida="ground_truth: ..."`,
+  `sucesso=false` (falha de infraestrutura: excluída da c01, nunca pontuada pelo
+  autorrelato). O snapshot usado é copiado para `ground_truth.json` no run e a
+  proveniência vai em `config.ground_truth` (`session_id`, `seed`, `terrain`, `arquivo`).
+- Falha ao gravar o arquivo no app imprime `[ground_truth] ERRO` explícito (não derruba o
+  simulador); o recorder então invalida as runs por GT ausente.
+
+## Pool de chaves do VLM e fallback declarado (issue #38)
+
+Chaves gratuitas (Gemini AI Studio, OpenAI de teste) esgotam a cota no meio de uma campanha.
+`VlmClient` (`vlm_client.py`) aceita um **pool** do mesmo provedor/modelo e um **fallback**
+explícito. Configuração no `.env` (as chaves ficam só lá; ver `.env.example`):
+
+| Variável | Papel |
+| --- | --- |
+| `LVLM_API_KEY` + `LVLM_API_KEYS_EXTRA` | pool do mesmo provedor/modelo (extras separadas por vírgula; vazios e duplicadas são ignorados) |
+| `LVLM_KEY_QUARANTINE_S` (300) / `LVLM_KEY_BACKOFF_S` (0,5) | quarentena da chave rejeitada / backoff entre chaves (dobra a cada troca, teto 5 s) |
+| `OPENAI_API_BASE` / `OPENAI_API_KEY` / `OPENAI_MODEL` | fallback OpenAI (só vale com `LVLM_API_KEY` definida; sem ela `OPENAI_API_KEY` é o backend principal, como antes) |
+| `LVLM_FALLBACKS` | lista JSON de fallbacks `{api_base, model, api_key \| api_key_env, max_tokens?, extra_body?}` (prefira `api_key_env`) |
+
+**Rotação.** HTTP 429 ou 401 → a chamada é refeita com a próxima chave (começa pela última que
+funcionou); a chave rejeitada fica em quarentena por `LVLM_KEY_QUARANTINE_S` (ou `Retry-After`,
+se maior) e a quarentena vale entre missões. Outros erros (400, 403, 5xx, timeout) **não** trocam
+de chave: sobem como antes (inclusive o 400 de "não suporta tools" que alterna o agente para o
+protocolo JSON). Com todas as chaves em quarentena e sem fallback a chamada falha com erro claro.
+
+**Fallback, nunca silencioso.** Só quando todas as chaves do pool falharam. O modelo do
+fallback **não é o do protocolo** (`LVLM_MODEL` é fixo no c01), então a troca é registrada de
+três formas: evento `vlm_failover` em `/v2/status` (`chave_trocada` / `backend_trocado`, só com
+**índices**), aviso no log e, no fim da missão, `mission_stats` → `manifest.vlm`:
+
+- `backend_trocado` (`true` se alguma resposta veio de backend de fallback), `backend_usado`,
+  `modelos_usados`, `trocas_chave`, `trocas_backend`, `chaves_usadas` (índices),
+  `erros_por_chave` (`"primary:0": {"http_429": 2}`), `eventos_pool`; e `config.vlm_pool`
+  (nome, `api_base`, modelo e nº de chaves de cada backend, vindo de `started`).
+- A run **não** é invalidada: a análise deve **excluir ou separar** as runs com
+  `vlm.backend_trocado=true` (trocar de chave dentro do mesmo modelo não é troca de backend).
+- A telemetria por tentativa (`vlm_attempts`) leva `kind`, `outcome`, `ms`, `backend`, `key`
+  (índice) e `model`; nenhum valor de chave aparece em estatística, evento, `repr` ou mensagem de
+  erro (o detalhe devolvido pelo provedor é redigido antes de virar log).
+
+Testes: `tests/test_vlm_client.py` (servidor HTTP local fake: 429/401 → próxima chave, todas 429 →
+fallback registrado, quarentena, backoff, chaves fora dos logs).
+
+## Correlação de eventos por missão (issue #35)
+
+- O agente e o baseline publicam `mission_id` em **todos** os eventos da missão
+  (`started`, `vlm_step`, `tool_result`, `mission_stats`, `finished`/`error`...).
+- O recorder associa cada evento ao run aberto pelo `mission_id`. Evento de **outra**
+  missão (ex.: `finished` atrasado de A com B aberto) **não** fecha nem entra em B: vai
+  para `runs/<campanha>/diagnostico.jsonl` (`evento_de_outra_missao`). Terminal sem run
+  aberto (`terminal_orfao`) também é registrado ali, sem criar run. Eventos sem
+  `mission_id` (logs antigos) continuam atribuídos ao run aberto.
+- Um segundo `started` com run aberto fecha o anterior como `valida=false`
+  (`started recebido antes de finished`) com o `error` sintético **dentro** de
+  `status.log` e dos eventos que o builder consome. O Ctrl-C com run aberto marca
+  `valida=false` no manifest do **próprio** run (nada de reabrir "o último diretório"
+  por ordem de string).
+- Sequência validada no fechamento: exatamente 1 `started`, 1 terminal, `mission_stats`
+  presente e 1 só `mission_id`; senão `valida=false` com o motivo (`vlm.chamadas=null` e
+  `telemetria_ausente=true` quando falta a telemetria, nunca `0`).
+
 ## O que o manifest decide
 
-- **`resultado.sucesso`** segue o critério do protocolo c01: alguma confirmação
-  positiva (`search_for_target`/`scan_for_people`/`detect_person_in_frame`
-  com `found=true`) com o drone a ≤ `fp_raio_m` (15 m) de uma pessoa real
-  **e** término por `complete_task`. `sucesso_agente` guarda o que o VLM
-  declarou, para medir a divergência.
-- **Falso positivo** = confirmação a > 15 m de qualquer pessoa do ground
-  truth. Sem ground truth, `sem_ground_truth` conta e o sucesso cai no
-  critério do agente (marcado em `criterio`).
-- **`termino`**: `complete_task` | `land_seguranca` (safe_abort) | `falha_decolagem` |
-  `timeout_passos` | `sem_tool_call` | `timeout_tempo` | `erro`.
-- **Tempo**: parede sempre; se `/clock` publica, `t_missao_s` e
-  `t_primeira_deteccao_s` passam a tempo de simulação e `config.sim_rate`
-  registra a razão sim/parede.
-- **Segurança**: `agl_min_m` do range (ignora leituras < 0,3 m, antes da
+Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente.
+
+- **`resultado.sucesso`** = run válida **e** `termino=complete_task` **e** ≥ 1 confirmação
+  *elegível* a ≤ `fp_raio_m` (15 m, comparado em precisão integral, sem arredondar) de uma
+  pessoa estática real **e** missão dentro do orçamento (`config.orcamento_s`, 600 s na
+  base de tempo da run). `sucesso_agente` guarda o que o VLM declarou, para medir a divergência.
+- **`termino`** olha o **resultado** das tools (`ok=true`), não só o nome: `complete_task`
+  (executado com `ok`) | `land_seguranca` (`safe_abort` com `ok`) | `abort_recusado` (RTL e
+  LAND recusados) | `falha_decolagem` | `timeout_passos` | `timeout_tempo` (orçamento ou
+  `finished.timeout="tempo"`) | `sem_tool_call` | `erro`. `complete_task` com argumentos
+  inválidos devolve `ok=false` e **não** encerra a missão.
+- **Confirmação elegível** (por observação positiva, com a pose **medida** do próprio frame,
+  nunca `observations[-1]` nem o setpoint): `vlm_only`/`hybrid` exigem `vlm_confirmed=true`
+  (o parser do VLM exige `found` booleano em JSON; `"false"` e texto livre não confirmam);
+  `yolo_only`/baseline exigem confiança YOLO numérica ≥ 0,5. O resto vira
+  `deteccao.candidatos_nao_pontuados` (ex.: caixa YOLO com `confirm_vlm=false`). Sem pose
+  medida → `deteccao.sem_pose_medida`, sem classificação espacial.
+- **Classificação** de cada confirmação elegível (`deteccao.confirmacoes[].classe`):
+  `verdadeira` (≤ 15 m de pessoa estática) | `falso_positivo` (> 15 m, cenário **sem**
+  pedestres) | `nao_verificavel` (> 15 m, cenário **com** pedestres IRA: regra provisória da
+  issue #36 — nem TP nem FP, contada em `deteccao.nao_verificaveis`; o sucesso exige vítima
+  estática). `pessoas_animadas` registra a contagem do GT.
+- **Run inválida** (`valida=false`, `motivo_invalida`; excluída pelo `agregar_runs.py`):
+  `finished.infra` (perda de infraestrutura com motivo explícito: MAVROS/estado/pose
+  desatualizados, saída de OFFBOARD, movimentação ou pouso recusados, imagem velha);
+  sequência de eventos incompleta ou misturada (ver acima);
+  ground truth ausente/de outra seed-terreno-sessão/incompleto (#32); `/clock` visto mas
+  regressivo, congelado ou sem avanço (duração/TTD/orçamento indeterminados na base
+  simulada); `yolo_conf` efetivo < `yolo_conf_min` (0,5 do protocolo) ou não registrado
+  em `started` (use `-p yolo_conf_min:=0.0` no recorder só em pilotos); recorder encerrado
+  antes de `finished`.
+- **Tempo** (campos com base explícita): `config.tempo_base` = `simulacao(/clock)` |
+  `parede` (nunca houve `/clock`) | `indeterminado`. `resultado.t_missao_s` e
+  `t_primeira_deteccao_s` estão **na mesma base**; `t_missao_sim_s`, `t_missao_parede_s` e
+  `t_primeira_deteccao_parede_s` ficam sempre à parte; `t_primeira_verdadeira_s` é o TTD da
+  primeira confirmação verdadeira. O TTD usa o instante do **frame** (`frame_t_wall`/`frame_t_sim`),
+  não a chegada do resultado. `config.clock` traz mensagens, regressões e segundos
+  congelado. Intervalos de parede usam relógio monotônico. `config.sim_rate` = sim/parede.
+- **Orçamento**: o agente (`mission_deadline_s`, padrão 600) e o baseline
+  (`--deadline-s`, padrão 600) encerram com `timeout_tempo` na base `/clock` quando vivo
+  (parede senão), com teto de parede de segurança (`mission_wall_cap_s`/`--wall-cap-s`,
+  3600 s) para `/clock` congelado; o scorer confere de novo.
+- **VLM** (`manifest.vlm`): `chamadas` = **tentativas HTTP** (sucesso, erro HTTP, timeout,
+  resposta inválida), com `chamadas_planejamento` (laço do agente) × `chamadas_visao`
+  (tools que olham a imagem), latências por tipo e `erros` por desfecho. `chamadas=null` +
+  `telemetria_ausente=true` quando falta `mission_stats` (diferente de 0 chamadas).
+- **Segurança**: `agl_min_m` do range (só valores finitos ≥ 0,3 m, ignora o solo antes da
   decolagem); `setpoints_clampados` (limites aplicados por projeção);
   `obst_min_m`/`colisoes` ficam `null` até o guard de obstáculos (RF-20).
+- **YOLO**: `YOLO_CONF` padrão passou a **0,5** (protocolo c01); o limiar efetivo vai em
+  `started.yolo_conf` e `manifest.config.yolo_conf`.
 
 ## Limitações conhecidas
 
@@ -52,29 +166,48 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 - Uma execução por missão: um segundo `started` sem `finished` fecha o
   anterior como `erro`.
 - O recorder encerrado (Ctrl-C) com run aberto grava manifest parcial com
-  `valida=false`.
+  `valida=false` (no diretório do próprio run).
+- Pedestres animados (IRA) não têm posição no ground truth: no cenário B as confirmações
+  longe das vítimas estáticas ficam `nao_verificavel` (regra provisória, issue #36); a
+  alternativa completa é o app publicar as poses dos agentes IRA a 2 Hz.
 
-## Modo de percepção (`perception_mode`, issue #2)
+## Modo de percepção (`perception_mode`, issues #2 e #34)
 
 Parâmetro ROS do `v2_vlm_agent` (ou env `PERCEPTION_MODE`), fixado pelo
 operador por execução e registrado em `started`/`manifest.config.perception_mode`:
 
-| Modo | `detect_person_in_frame` / `scan_for_people` / `search_for_target` | Chamadas ao VLM |
-| --- | --- | --- |
-| `hybrid` (padrão) | YOLO em todo frame; com candidato, VLM confirma contra a descrição do alvo (`confirm_vlm` pode desligar por chamada) | só nos candidatos |
-| `yolo_only` | YOLO em todo frame; `found` = detecção com conf ≥ `YOLO_CONF`; VLM nunca é chamado | 0 |
-| `vlm_only` | YOLO desligado; VLM julga todo frame contra a descrição | 1 por frame |
+| Modo | `detect_person_in_frame` / `scan_for_people` / `search_for_target` | `inspect_camera` | Chamadas de **visão** ao VLM |
+| --- | --- | --- | --- |
+| `hybrid` (padrão) | YOLO em todo frame; com candidato, VLM confirma contra a descrição do alvo (`confirm_vlm=false` deixa só candidato, não pontuado) | disponível | só nos candidatos (+ `inspect_camera`) |
+| `yolo_only` | YOLO em todo frame; `found` = detecção com conf ≥ `YOLO_CONF`; o VLM nunca vê a imagem | **removida** dos schemas e do prompt JSON, **recusada** no dispatcher (`ok=false, blocked=true`) e no backend visual | **0** (run inválida se > 0) |
+| `vlm_only` | YOLO desligado; VLM julga todo frame contra a descrição | disponível | 1 por frame (+ `inspect_camera`) |
 
-Implementação: `V2RosTools._perceive_person` (`ros_tools.py`); testes em
-`tests/test_perception_mode.py`. Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
+**Planejamento × visão.** O laço do agente (escolher a próxima tool) usa o VLM como modelo de
+linguagem **sem imagem** em *todos* os modos, inclusive `yolo_only`: isso é o
+*planejador textual* e é contado à parte. `vlm.chamadas_planejamento` (sempre > 0 num
+agente) separa-se de `vlm.chamadas_visao` (tools que enviam a imagem). A comparação de
+percepção do c01 usa `chamadas_visao`; `yolo_only` isola a **percepção**, não o planejador.
+O baseline `varredura_fixa` não tem planejador: 0 chamadas de qualquer tipo.
 
-## Baseline `varredura_fixa` (issue #3)
+**Contrato das saídas de detecção** (positivo, negativo e erro, no nível da tool e em cada
+observação): `ok`, `found`, `vlm_confirmed`, `perception_mode` (modo **configurado**) e
+`backend` (o que **executou**: `yolo` | `yolo+vlm` | `vlm` | `null` se nada rodou). Em erro,
+`found=false`, `vlm_confirmed=false` e `error`. Candidato híbrido sem confirmação:
+`backend="yolo"`, `found=true`, `vlm_confirmed=false`, `candidato_sem_confirmacao=true`. A
+memória do agente cita a origem real (`YOLO`, `YOLO+VLM`, `VLM`).
+
+Implementação: `V2RosTools._perceive_person` / `execute` (`ros_tools.py`),
+`tool_defs.tool_schemas(perception_mode)`; testes em `tests/test_perception_mode.py`.
+Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
+
+## Baseline `varredura_fixa` (issues #3 e #35)
 
 `scripts/baseline_varredura.py` (launcher `scripts/v2_baseline.sh`) é a
 condição não-agente do protocolo c01: decola, percorre uma grade fixa
 (padrão 8 yaws × 45° em 3 alturas = 24 pontos), roda o YOLO em cada ponto,
-para na primeira detecção, pousa (`land force=true`) e termina com
-`complete_task`. Não há VLM nem decisão em laço.
+para na primeira detecção, **pousa normalmente** (`land {}`; o alvo já está marcado) e
+termina com `complete_task`. Sem detecção, esgotada a grade, pousa com `force=true`.
+Não há VLM nem decisão em laço.
 
 Reusa as mesmas tools do agente (`V2RosTools` em `perception_mode=yolo_only`):
 mesmos limites de voo, mesma recusa sem autopiloto, mesmo YOLO, mesmos
@@ -84,6 +217,17 @@ eventos em `/v2/status`. O gravador funciona sem adaptação:
 ./scripts/v2_recorder.sh c01_percepcao_hibrida 7 varredura_fixa   # terminal 1
 ./scripts/v2_baseline.sh --alturas 3 6 9 --yaw-step 45             # terminal 2
 ```
+
+Guardas (C8): a condição de voo é checada **antes e depois** de cada espera (yaw/altura) e
+da inferência, e exige estado MAVROS recente (≤ 5 s), pose recente (≤ 2 s), conexão,
+armado e **OFFBOARD**; a imagem do detector também precisa ser recente (≤ 3 s) e 3 falhas
+seguidas do detector abortam. Retornos de `goto_position` e `land` são tratados: recusa →
+`safe_abort` + `finished.infra` (run inválida com o motivo). `safe_abort` só devolve
+`ok=true` se RTL ou LAND foi **aceito** (`rtl_aceito`/`land_aceito`; o modo visto em
+`/mavros/state` vai à parte em `*_confirmado_px4`); se os dois forem recusados o término é
+`abort_recusado`. Orçamento esgotado (`--deadline-s`, 600 s na base `/clock`) pousa com
+`force` e termina `timeout_tempo` (não é infraestrutura). Passo de yaw que não divide 360°
+(ex.: `--yaw-step 110`) gera todos os múltiplos < 360° (0/110/220/330).
 
 Grade em `v2_vlm_drone/baseline.py` (testes em `tests/test_baseline.py`).
 Validado sem MAVROS: falha limpa na decolagem com `termino=falha_decolagem`

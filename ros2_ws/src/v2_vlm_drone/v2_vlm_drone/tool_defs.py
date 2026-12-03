@@ -39,14 +39,31 @@ Regras de busca de alvo (CRÍTICO):
 """
 
 
-def json_tool_protocol_prompt() -> str:
+# Tools que enviam a imagem a um VLM. Em perception_mode=yolo_only a percepcao visual e SO do YOLO
+# (protocolo c01, issue #34): saem dos schemas, do prompt JSON e sao recusadas no dispatcher.
+VISUAL_VLM_TOOLS = ("inspect_camera",)
+
+
+def system_prompt(perception_mode: str = "hybrid") -> str:
+    """Prompt do agente ajustado ao modo de percepcao (yolo_only nao menciona inspect_camera)."""
+    if perception_mode != "yolo_only":
+        return SYSTEM_PROMPT
+    linhas = [ln for ln in SYSTEM_PROMPT.splitlines() if "inspect_camera" not in ln]
+    texto = "\n".join(linhas)
+    return texto.rstrip("\n") + (
+        "\n- Modo de percepção yolo_only: a percepção é somente YOLO (detect_person_in_frame, "
+        "scan_for_people, search_for_target). Não existe análise visual por VLM neste modo.\n"
+    )
+
+
+def json_tool_protocol_prompt(perception_mode: str = "hybrid") -> str:
     tools = [
         {
             "name": item["function"]["name"],
             "description": item["function"]["description"],
             "parameters": item["function"]["parameters"],
         }
-        for item in tool_schemas()
+        for item in tool_schemas(perception_mode)
     ]
     return (
         "O servidor local não suporta OpenAI tools nativas. Mesmo assim, você deve escolher tools.\n"
@@ -58,7 +75,14 @@ def json_tool_protocol_prompt() -> str:
     )
 
 
-def tool_schemas() -> list[dict[str, Any]]:
+def tool_schemas(perception_mode: str = "hybrid") -> list[dict[str, Any]]:
+    todas = _todas_as_tools()
+    if perception_mode == "yolo_only":
+        return [t for t in todas if t["function"]["name"] not in VISUAL_VLM_TOOLS]
+    return todas
+
+
+def _todas_as_tools() -> list[dict[str, Any]]:
     return [
         {
             "type": "function",

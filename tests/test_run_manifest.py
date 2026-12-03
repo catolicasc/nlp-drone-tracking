@@ -3,6 +3,7 @@
 Roda em qualquer Python 3.10+: `python3 -m pytest tests/test_run_manifest.py -q`.
 Tambem valida o manifest gerado com o agregar_runs.py --validar da skill
 analise-resultados (criterio de pronto da issue #4), quando o repositorio pai existe.
+Rigor da pontuacao (issue #33): achados C2, C5, C7, C10 e C11 do parecer Codex.
 """
 
 from __future__ import annotations
@@ -22,87 +23,145 @@ from v2_vlm_drone import run_manifest as rm  # noqa: E402
 T0 = 1_000_000.0
 
 
-def _tool(t: float, tool: str, result: dict) -> dict:
-    return {"event": "tool_result", "tool": tool, "result": json.dumps(result), "_t": T0 + t}
+def _tool(t: float, tool: str, result, **extra) -> dict:
+    res = result if isinstance(result, str) else json.dumps(result)
+    return {"event": "tool_result", "tool": tool, "result": res, "_t": T0 + t, **extra}
 
 
-def eventos_sucesso() -> list[dict]:
-    return [
+def obs(step: int, found: bool, x: float, y: float, *, t: float = 47.9, backend: str = "hybrid",
+        vlm_confirmed=None, pose_medida: bool = True, conf_yolo: float | None = 0.8, evidence: str | None = None,
+        t_sim: float | None = None) -> dict:
+    """Uma observacao de scan/search como as tools a emitem (pose medida no frame)."""
+    o = {
+        "step": step, "ok": True, "found": found, "backend": backend,
+        "vlm_confirmed": found if vlm_confirmed is None else vlm_confirmed,
+        "pose": {"x": x, "y": y, "z": 5.0, "yaw_deg": 0.0} if pose_medida else None, "pose_medida": pose_medida,
+        "frame_t_wall": T0 + t, "frame_t_sim": t_sim,
+    }
+    if conf_yolo is not None:
+        o["yolo"] = {"ok": True, "found": True, "best": {"confidence": conf_yolo}}
+    if evidence:
+        o["evidence"] = {"meta_path": evidence}
+    return o
+
+
+def eventos_sucesso(perception_mode: str = "hybrid", **start) -> list[dict]:
+    visao = 0 if perception_mode == "yolo_only" else 1  # yolo_only: so planejamento textual
+    ev = [
         {"event": "started", "task": "take off, search for people", "max_steps": 25, "model": "Inkling-2-Mini",
-         "limits": {"min_alt_m": 0.5, "max_alt_m": 10.0, "max_radius_m": 15.0}, "_t": T0},
+         "limits": {"min_alt_m": 0.5, "max_alt_m": 10.0, "max_radius_m": 15.0},
+         "perception_mode": perception_mode, "yolo_conf": 0.5, "_t": T0, **start},
         {"event": "vlm_step", "step": 1, "max_steps": 25, "_t": T0 + 1},
         _tool(5, "takeoff", {"ok": True}),
         {"event": "vlm_step", "step": 2, "max_steps": 25, "_t": T0 + 6},
-        _tool(48.2, "search_for_target", {"ok": True, "found": True, "confidence": "high",
-                                          "observations": [{"step": 3, "pose": {"x": 4.0, "y": 3.0, "z": 5.0}}],
-                                          "evidence": {"meta_path": "runs/search_evidence/s1/target_step_003.json"}}),
+        _tool(48.2, "search_for_target", {
+            "ok": True, "found": True, "confidence": "high",
+            "observations": [obs(3, True, 4.0, 3.0, evidence="runs/search_evidence/s1/target_step_003.json")],
+        }),
         {"event": "vlm_step", "step": 3, "max_steps": 25, "_t": T0 + 50},
-        _tool(52, "complete_task", {"ok": True, "success": True, "summary": "pessoa encontrada"}),
-        {"event": "mission_stats", "vlm_calls": 4, "vlm_latencies_ms": [800, 790, 1210, 600], "setpoints_clamped": 1, "_t": T0 + 52.5},
-        {"event": "finished", "success": True, "summary": "pessoa encontrada", "_t": T0 + 53},
+        _tool(52, "complete_task", {"ok": True, "success": True, "summary": "pessoa encontrada", "terminal_tool": "complete_task"}),
+        {"event": "mission_stats", "vlm_calls": 3 + visao, "vlm_latencies_ms": [800, 790, 1210, 600][: 3 + visao],
+         "vlm_calls_planning": 3, "vlm_calls_vision": visao, "vlm_latencies_planning_ms": [800, 790, 1210],
+         "vlm_latencies_vision_ms": [600][:visao], "vlm_errors": {}, "setpoints_clamped": 1, "_t": T0 + 52.5},
+        {"event": "finished", "success": True, "summary": "pessoa encontrada", "terminal_tool": "complete_task", "_t": T0 + 53},
     ]
+    return ev
 
 
-GT = {"seed": 7, "victims": [{"x": 5.0, "y": 4.0, "z": 0.3}, {"x": 40.0, "y": -30.0, "z": 1.0}], "people_static": []}
+GT = {"seed": 7, "victims": [{"x": 5.0, "y": 4.0, "z": 0.3}, {"x": 40.0, "y": -30.0, "z": 1.0}], "people_static": [],
+      "people_animated_count": 0}
 POSES = [{"t_s": 0, "x": 0, "y": 0, "z": 0}, {"t_s": 5, "x": 0, "y": 0, "z": 3}, {"t_s": 10, "x": 4, "y": 3, "z": 5}]
 RANGES = [{"t_s": 0, "range": 0.1}, {"t_s": 5, "range": 2.9}, {"t_s": 10, "range": 4.8}]
 
 
-def _build(eventos, gt=GT, **kw):
+def _build(eventos, gt=GT, ranges=RANGES, **kw):
     return rm.build_manifest(
         campanha="c00_piloto", run="run_001_7", seed=7, condicao="hibrido", eventos=eventos,
-        pose_rows=POSES, range_rows=RANGES, ground_truth=gt, config={"terrain": "cenario_deslizamento"},
+        pose_rows=POSES, range_rows=ranges, ground_truth=gt, config={"terrain": "cenario_deslizamento"},
         commit_tracking="abc1234", t0_wall=T0, t1_wall=T0 + 53, **kw,
     )
+
+
+def _com_deteccao(observacoes: list[dict], perception_mode: str = "hybrid", **start) -> list[dict]:
+    ev = eventos_sucesso(perception_mode, **start)
+    ev[4] = _tool(48.2, "search_for_target", {"ok": True, "found": any(o["found"] for o in observacoes),
+                                              "observations": observacoes})
+    return ev
 
 
 def test_sucesso_com_ground_truth():
     m = _build(eventos_sucesso())
     r = m["resultado"]
+    assert m["valida"] is True
     assert r["sucesso"] is True and r["sucesso_agente"] is True
     assert r["termino"] == "complete_task" and r["passos"] == 3
-    assert r["t_primeira_deteccao_s"] == pytest.approx(48.2)
-    assert r["t_missao_s"] == pytest.approx(53.0)
-    assert m["deteccao"] == {
-        "confirmadas": 1, "verdadeiras": 1, "falsos_positivos": 0, "sem_ground_truth": 0, "raio_fp_m": 15.0,
-        "evidencias": ["runs/search_evidence/s1/target_step_003.json"],
-        "erro_pos_m": [pytest.approx(1.41, abs=0.01)], "pessoas_reais": 2,
-    }
+    assert r["t_primeira_deteccao_s"] == pytest.approx(47.9)  # instante do FRAME, nao o fim da tool
+    assert r["t_missao_s"] == pytest.approx(53.0) and m["config"]["tempo_base"] == "parede"
+    d = m["deteccao"]
+    assert (d["confirmadas"], d["verdadeiras"], d["falsos_positivos"], d["nao_verificaveis"]) == (1, 1, 0, 0)
+    assert d["evidencias"] == ["runs/search_evidence/s1/target_step_003.json"]
+    assert d["erro_pos_m"] == [pytest.approx(1.41, abs=0.01)] and d["pessoas_reais"] == 2
+    assert d["confirmacoes"][0]["classe"] == "verdadeira" and d["candidatos"] == []
     assert m["tools"]["contagem"] == {"takeoff": 1, "search_for_target": 1, "complete_task": 1}
-    assert m["vlm"] == {"chamadas": 4, "latencias_ms": [800, 790, 1210, 600]}
     assert m["seguranca"]["agl_min_m"] == 2.9 and m["seguranca"]["setpoints_clampados"] == 1
     assert m["trajetoria"]["distancia_m"] == pytest.approx(3 + (16 + 9 + 4) ** 0.5, abs=0.01)
     assert m["config"]["vlm_model"] == "Inkling-2-Mini" and m["config"]["limites"]["max_radius_m"] == 15.0
+    assert m["config"]["yolo_conf"] == 0.5
     assert m["tarefa"] == "take off, search for people"
 
 
-def test_falso_positivo_quando_longe_de_pessoa_real():
+def test_telemetria_vlm_conta_tentativas_por_tipo_e_distingue_ausente_de_zero():
+    """C11: tentativas (nao so respostas), planejamento x visao, erros por desfecho; ausente != 0."""
     ev = eventos_sucesso()
-    ev[4] = _tool(48.2, "search_for_target", {"ok": True, "found": True,
-                                              "observations": [{"pose": {"x": -20.0, "y": 20.0, "z": 5.0}}]})
-    m = _build(ev)
+    ev[-2].update(vlm_calls=3, vlm_latencies_ms=[100, 200, 300], vlm_calls_planning=2, vlm_calls_vision=1,
+                  vlm_latencies_planning_ms=[100, 300], vlm_latencies_vision_ms=[200], vlm_errors={"http_400": 1})
+    v = _build(ev)["vlm"]
+    assert v["chamadas"] == 3 and v["chamadas_planejamento"] == 2 and v["chamadas_visao"] == 1
+    assert v["latencias_ms"] == [100, 200, 300] and v["erros"] == {"http_400": 1} and v["telemetria_ausente"] is False
+    sem = _build([e for e in ev if e["event"] != "mission_stats"])["vlm"]
+    assert sem["chamadas"] is None and sem["telemetria_ausente"] is True and sem["latencias_ms"] == []
+    zero = eventos_sucesso()
+    zero[-2].update(vlm_calls=0, vlm_latencies_ms=[], vlm_calls_planning=0, vlm_calls_vision=0)
+    assert _build(zero)["vlm"]["chamadas"] == 0 and _build(zero)["vlm"]["telemetria_ausente"] is False
+
+
+def test_falso_positivo_quando_longe_de_pessoa_real():
+    m = _build(_com_deteccao([obs(3, True, -20.0, 20.0)]))
     assert m["deteccao"]["falsos_positivos"] == 1 and m["deteccao"]["verdadeiras"] == 0
     assert m["resultado"]["sucesso"] is False  # agente achou que sim, protocolo diz que nao
     assert m["resultado"]["sucesso_agente"] is True
 
 
-def test_sem_ground_truth_cai_no_criterio_do_agente():
+def test_sem_ground_truth_invalida_a_run_e_nao_usa_o_autorrelato():
+    """C2/C3: GT obrigatorio ausente = falha de infraestrutura (valida=false), sucesso nunca vem do agente."""
     m = _build(eventos_sucesso(), gt=None)
+    assert m["valida"] is False and "ground_truth: ausente" in m["motivo_invalida"]
     assert m["deteccao"]["sem_ground_truth"] == 1 and m["deteccao"]["pessoas_reais"] == 0
-    assert m["resultado"]["sucesso"] is True
-    assert m["resultado"]["criterio"].endswith("|sem_ground_truth")
+    assert m["resultado"]["sucesso"] is False and m["resultado"]["sucesso_agente"] is True
+    assert m["resultado"]["criterio"].endswith("|run_invalida")
+    m2 = _build(eventos_sucesso(), gt=None, gt_problema="seed do ground truth (3) difere da execucao (7)")
+    assert "difere da execucao" in m2["motivo_invalida"]
+    vazio = _build(eventos_sucesso(), gt={"seed": 7, "victims": [], "people_static": []})
+    assert vazio["valida"] is False and "sem pessoas" in vazio["motivo_invalida"]
 
 
 def test_termino_safe_abort_e_timeout_e_erro():
     base = eventos_sucesso()[:3]
-    ab = base + [_tool(30, "safe_abort", {"ok": True, "aborted": True}), {"event": "finished", "success": False, "aborted": True, "_t": T0 + 31}]
+    ab = base + [_tool(30, "safe_abort", {"ok": True, "aborted": True, "terminal_tool": "safe_abort"}),
+                 {"event": "finished", "success": False, "aborted": True, "terminal_tool": "safe_abort", "_t": T0 + 31}]
     assert _build(ab)["resultado"]["termino"] == "land_seguranca"
+    # safe_abort com RTL e LAND recusados (ok=false) nao e pouso de seguranca
+    ab_recusado = base + [_tool(30, "safe_abort", {"ok": False, "aborted": True}),
+                          {"event": "finished", "success": False, "aborted": True, "_t": T0 + 31}]
+    assert _build(ab_recusado)["resultado"]["termino"] == "abort_recusado"
     to = base + [{"event": "vlm_step", "step": 25, "max_steps": 25, "_t": T0 + 40}, {"event": "finished", "success": False, "_t": T0 + 41}]
     m = _build(to)
     assert m["resultado"]["termino"] == "timeout_passos" and m["resultado"]["sucesso"] is False
     er = base + [{"event": "error", "success": False, "error": "VLM HTTP 500", "_t": T0 + 20}]
     m = _build(er)
     assert m["resultado"]["termino"] == "erro" and m["resultado"]["resumo_agente"] == "VLM HTTP 500"
+    prazo = base + [{"event": "finished", "success": False, "timeout": "tempo", "_t": T0 + 41}]
+    assert _build(prazo)["resultado"]["termino"] == "timeout_tempo"
 
 
 def test_falha_de_decolagem_vira_termino_proprio():
@@ -119,11 +178,14 @@ def test_falha_de_decolagem_vira_termino_proprio():
 
 
 def test_tempo_de_simulacao_quando_ha_clock():
-    m = _build(eventos_sucesso(), t0_sim=100.0, t1_sim=110.6)
+    ev = _com_deteccao([obs(3, True, 4.0, 3.0, t=48.0, t_sim=104.0)])
+    m = _build(ev, t0_sim=100.0, t1_sim=110.6, clock={"mensagens": 50, "regressoes": 0, "congelado_s": 0.1})
     assert m["resultado"]["t_missao_s"] == pytest.approx(10.6)
-    assert m["resultado"]["t_missao_parede_s"] == pytest.approx(53.0)
+    assert m["resultado"]["t_missao_sim_s"] == pytest.approx(10.6) and m["resultado"]["t_missao_parede_s"] == pytest.approx(53.0)
+    assert m["resultado"]["t_primeira_deteccao_s"] == pytest.approx(4.0)  # TTD na MESMA base (sim)
+    assert m["resultado"]["t_primeira_deteccao_parede_s"] == pytest.approx(48.0)
     assert m["config"]["sim_rate"] == pytest.approx(0.2)
-    assert m["config"]["tempo_base"] == "simulacao(/clock)"
+    assert m["config"]["tempo_base"] == "simulacao(/clock)" and m["valida"] is True
 
 
 def test_proximo_run_nunca_sobrescreve(tmp_path):
@@ -133,15 +195,192 @@ def test_proximo_run_nunca_sobrescreve(tmp_path):
     assert rm.proximo_run(tmp_path, 7) == "run_005_7"
 
 
-def test_manifest_valida_no_agregar_runs(tmp_path):
-    """Criterio de pronto da issue #4: agregar_runs.py --validar le a execucao sem erro."""
+def _agregar(campanha: Path, *args: str):
     script = ROOT.parent / ".zcode" / "skills" / "analise-resultados" / "scripts" / "agregar_runs.py"
     if not script.is_file():
         pytest.skip("repositorio pai (npl-drone-mestrado) nao disponivel")
+    return subprocess.run([sys.executable, "-X", "utf8", str(script), str(campanha), *args], capture_output=True, text=True, encoding="utf-8")
+
+
+def test_manifest_valida_no_agregar_runs(tmp_path):
+    """Criterio de pronto da issue #4: agregar_runs.py --validar le a execucao sem erro."""
     camp = tmp_path / "c00_piloto"
     run = camp / "run_001_7"
     run.mkdir(parents=True)
     (run / "manifest.json").write_text(json.dumps(_build(eventos_sucesso()), ensure_ascii=False, indent=2), encoding="utf-8")
-    out = subprocess.run([sys.executable, "-X", "utf8", str(script), str(camp), "--validar"], capture_output=True, text=True, encoding="utf-8")
+    out = _agregar(camp, "--validar")
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "run_001_7" not in (out.stdout + out.stderr) or "ok" in (out.stdout + out.stderr).lower()
+
+
+def test_agregador_exclui_runs_marcadas_invalidas(tmp_path):
+    camp = tmp_path / "c00_piloto"
+    for nome, gt in (("run_001_7", GT), ("run_002_7", None)):
+        (camp / nome).mkdir(parents=True)
+        (camp / nome / "manifest.json").write_text(
+            json.dumps(_build(eventos_sucesso(), gt=gt), ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp)
+    txt = out.stdout + out.stderr
+    assert "marcadas invalidas" in txt and "run_002_7" in txt
+    assert "[hibrido] n=1 " in txt  # so a run valida entra na agregacao
+
+
+# ---------------------------------------------------------------- C2/C5/C7/C10
+def _tools_em(ev: list[dict], i: int, tool: str, result) -> list[dict]:
+    ev = list(ev)
+    ev[i] = _tool(ev[i]["_t"] - T0, tool, result)
+    return ev
+
+
+CASOS = {
+    # nome: (eventos, kwargs, valida, sucesso, termino, classe_da_1a_confirmacao)
+    "complete_task_invalido": (
+        lambda: [*eventos_sucesso()[:6],
+                 _tool(52, "complete_task", {"ok": False, "error": "complete_task exige summary"}),
+                 {"event": "mission_stats", "vlm_calls": 1, "vlm_latencies_ms": [1], "_t": T0 + 52.5},
+                 {"event": "finished", "success": False, "_t": T0 + 53}],
+        {}, True, False, "timeout_tempo", "verdadeira"),
+    "complete_task_nao_json": (
+        lambda: [*eventos_sucesso()[:6], _tool(52, "complete_task", "isto nao e json"),
+                 {"event": "mission_stats", "vlm_calls": 1, "vlm_latencies_ms": [1], "_t": T0 + 52.5},
+                 {"event": "finished", "success": False, "_t": T0 + 53}],
+        {}, True, False, "timeout_tempo", "verdadeira"),
+    "positivo_sem_pose_medida": (
+        lambda: _com_deteccao([obs(1, True, 0, 0, pose_medida=False)]),
+        {}, True, False, "complete_task", "sem_pose_medida"),
+    "scan_positivo_12m_e_ultima_negativa_a_18m": (
+        lambda: _com_deteccao([obs(1, True, 17.0, 4.0, evidence="ev/positivo.json"), obs(2, False, 23.0, 4.0, vlm_confirmed=False)]),
+        {}, True, True, "complete_task", "verdadeira"),
+    "scan_positivo_a_18m_e_ultima_negativa_a_12m": (
+        lambda: _com_deteccao([obs(1, True, 23.0, 4.0), obs(2, False, 17.0, 4.0, vlm_confirmed=False)]),
+        {}, True, False, "complete_task", "falso_positivo"),
+    "distancia_15_000": (lambda: _com_deteccao([obs(1, True, 20.0, 4.0)]), {}, True, True, "complete_task", "verdadeira"),
+    "distancia_15_004": (lambda: _com_deteccao([obs(1, True, 20.004, 4.0)]), {}, True, False, "complete_task", "falso_positivo"),
+    "found_string_false": (
+        lambda: _com_deteccao([{**obs(1, True, 4.0, 3.0), "found": "false"}]),
+        {}, True, False, "complete_task", None),
+    "hibrido_candidato_yolo_sem_confirmacao": (
+        lambda: _com_deteccao([obs(1, True, 4.0, 3.0, backend="hybrid_sem_confirmacao", vlm_confirmed=False)]),
+        {}, True, False, "complete_task", None),
+    "yolo_only_conf_042": (
+        lambda: _com_deteccao([obs(1, True, 4.0, 3.0, backend="yolo_only", vlm_confirmed=False, conf_yolo=0.42)], "yolo_only"),
+        {}, True, False, "complete_task", None),
+    "yolo_only_conf_062": (
+        lambda: _com_deteccao([obs(1, True, 4.0, 3.0, backend="yolo_only", vlm_confirmed=False, conf_yolo=0.62)], "yolo_only"),
+        {}, True, True, "complete_task", "verdadeira"),
+    "yolo_conf_efetivo_abaixo_do_protocolo": (
+        lambda: eventos_sucesso(yolo_conf=0.35), {}, False, False, "complete_task", "verdadeira"),
+    "yolo_conf_nao_registrado": (
+        lambda: [{k: v for k, v in e.items() if k != "yolo_conf"} for e in eventos_sucesso()], {}, False, False, "complete_task", "verdadeira"),
+    "clock_congelado": (
+        lambda: eventos_sucesso(), {"t0_sim": 100.0, "t1_sim": 101.0, "clock": {"mensagens": 9, "regressoes": 0, "congelado_s": 40.0}},
+        False, False, "complete_task", "verdadeira"),
+    "clock_regressivo": (
+        lambda: eventos_sucesso(), {"t0_sim": 100.0, "t1_sim": 130.0, "clock": {"mensagens": 9, "regressoes": 1, "congelado_s": 0.0}},
+        False, False, "complete_task", "verdadeira"),
+    "fora_do_orcamento_sim": (
+        lambda: eventos_sucesso(), {"t0_sim": 100.0, "t1_sim": 760.0, "clock": {"mensagens": 90, "regressoes": 0, "congelado_s": 0.1}},
+        True, False, "complete_task", "verdadeira"),
+}
+
+
+@pytest.mark.parametrize("nome", list(CASOS))
+def test_manifest_exige_confirmacao_verificavel_e_complete_task_executado(nome):
+    fabrica, kw, valida, sucesso, termino, classe = CASOS[nome]
+    m = _build(fabrica(), **kw)
+    assert m["valida"] is valida, m["motivo_invalida"]
+    assert m["resultado"]["sucesso"] is sucesso, (m["resultado"]["criterio"], m["deteccao"])
+    assert m["resultado"]["termino"] == termino
+    if classe:
+        assert m["deteccao"]["confirmacoes"][0]["classe"] == classe
+    else:
+        assert m["deteccao"]["confirmadas"] == 0
+    if not valida:
+        assert m["motivo_invalida"] and m["resultado"]["criterio"].endswith("|run_invalida")
+
+
+def test_scan_usa_a_evidencia_e_a_pose_do_positivo_nao_da_ultima_observacao():
+    m = _build(_com_deteccao([obs(1, True, 17.0, 4.0, evidence="ev/positivo.json"), obs(2, False, 23.0, 4.0, vlm_confirmed=False)]))
+    assert m["deteccao"]["evidencias"] == ["ev/positivo.json"]
+    assert m["deteccao"]["erro_pos_m"] == [12.0]
+    assert m["deteccao"]["falsos_positivos"] == 0
+
+
+def test_resultado_sem_ok_nao_vira_confirmacao():
+    ev = eventos_sucesso()
+    ev[4] = _tool(48.2, "search_for_target", {"ok": False, "found": True, "observations": [obs(1, True, 4.0, 3.0)]})
+    m = _build(ev)
+    assert m["deteccao"]["confirmadas"] == 0 and m["resultado"]["sucesso"] is False
+
+
+def test_clock_congelado_deixa_o_tempo_indeterminado_na_base_simulada():
+    m = _build(eventos_sucesso(), t0_sim=100.0, t1_sim=101.0, clock={"mensagens": 9, "regressoes": 0, "congelado_s": 40.0})
+    assert m["config"]["tempo_base"] == "indeterminado" and m["config"]["clock"]["problema"] == "congelado"
+    r = m["resultado"]
+    assert r["t_missao_s"] is None and r["t_primeira_deteccao_s"] is None and r["t_missao_sim_s"] is None
+    assert r["t_missao_parede_s"] == pytest.approx(53.0)  # a parede continua medida, em campo proprio
+    assert m["config"]["sim_rate"] is None and "clock_sim: congelado" in m["motivo_invalida"]
+
+
+def test_range_nao_finito_e_agl_so_com_valores_elegiveis():
+    rr = [{"t_s": 0, "range": float("nan")}, {"t_s": 1, "range": float("inf")}, {"t_s": 2, "range": float("-inf")},
+          {"t_s": 3, "range": 0.1}, {"t_s": 4, "range": 4.2}, {"t_s": 5, "range": 3.1}]
+    assert _build(eventos_sucesso(), ranges=rr)["seguranca"]["agl_min_m"] == 3.1
+    assert _build(eventos_sucesso(), ranges=rr[:4])["seguranca"]["agl_min_m"] is None
+
+
+def test_cenario_com_pedestres_confirmacao_longe_das_estaticas_e_nao_verificavel():
+    """Regra provisoria da issue #36: no cenario B ninguem vira FP por estar longe das vitimas estaticas."""
+    gt_b = {**GT, "people_animated_count": 10}
+    longe = _build(_com_deteccao([obs(1, True, 30.0, 30.0)]), gt=gt_b)
+    d = longe["deteccao"]
+    assert (d["verdadeiras"], d["falsos_positivos"], d["nao_verificaveis"]) == (0, 0, 1)
+    assert d["confirmacoes"][0]["classe"] == "nao_verificavel" and d["pessoas_animadas"] == 10
+    assert longe["resultado"]["sucesso"] is False and "cenario_com_pedestres" in longe["resultado"]["criterio"]
+    # vitima estatica a <= 15 m continua sendo TP e da sucesso
+    perto = _build(_com_deteccao([obs(1, True, 4.0, 3.0)]), gt=gt_b)
+    assert perto["deteccao"]["verdadeiras"] == 1 and perto["resultado"]["sucesso"] is True
+    # cenario A (sem pedestres): a mesma confirmacao longe E falso positivo
+    assert _build(_com_deteccao([obs(1, True, 30.0, 30.0)]))["deteccao"]["falsos_positivos"] == 1
+
+
+def test_isolamento_yolo_only_e_baseline_invalida_run_com_chamada_de_visao():
+    """C6: em yolo_only so o planejador textual pode usar o VLM; chamada de VISAO invalida a run."""
+    ev = _com_deteccao([obs(1, True, 4.0, 3.0, backend="yolo", vlm_confirmed=False, conf_yolo=0.8)], "yolo_only")
+    limpo = _build(ev)
+    assert limpo["valida"] is True and limpo["resultado"]["sucesso"] is True
+    ev_vis = list(ev)
+    ev_vis[-2] = {**ev[-2], "vlm_calls_vision": 2, "vlm_calls_planning": 3}
+    sujo = _build(ev_vis)
+    assert sujo["valida"] is False and "isolamento: yolo_only com 2 chamada(s) VLM de visao" in sujo["motivo_invalida"]
+    assert sujo["resultado"]["sucesso"] is False
+    # zero chamadas de visao + planejamento > 0 e o esperado de yolo_only
+    ev_ok = list(ev)
+    ev_ok[-2] = {**ev[-2], "vlm_calls": 3, "vlm_calls_vision": 0, "vlm_calls_planning": 3}
+    assert _build(ev_ok)["valida"] is True
+    # baseline: nenhuma chamada ao VLM, de nenhum tipo
+    base = _com_deteccao([obs(1, True, 4.0, 3.0, backend="yolo", vlm_confirmed=False, conf_yolo=0.8)], "yolo_only", baseline="varredura_fixa")
+    base[-2] = {**base[-2], "vlm_calls": 0, "vlm_calls_planning": 0, "vlm_calls_vision": 0, "vlm_latencies_ms": []}
+    assert _build(base)["valida"] is True
+    base[-2] = {**base[-2], "vlm_calls": 1, "vlm_calls_planning": 1}
+    assert "baseline sem VLM" in _build(base)["motivo_invalida"]
+
+
+def test_manifest_marca_backend_trocado_e_nao_vaza_chaves():
+    """#38: a run que usou o fallback fica marcada (`vlm.backend_trocado`) para a analise excluir/separar."""
+    ev = eventos_sucesso()
+    ev[0]["vlm_pool"] = [{"nome": "primary", "api_base": "https://g/v1", "model": "gemini", "chaves": 2},
+                         {"nome": "fallback_0", "api_base": "https://o/v1", "model": "gpt-4o-mini", "chaves": 1}]
+    ev[-2].update(vlm_backend_trocado=True, vlm_backend_usado="fallback_0", vlm_modelos_usados=["gpt-4o-mini"],
+                  vlm_trocas_chave=1, vlm_trocas_backend=1, vlm_chaves_usadas=[0],
+                  vlm_erros_por_chave={"primary:0": {"http_429": 2}},
+                  vlm_eventos_pool=[{"tipo": "backend_trocado", "de": "primary", "para": "fallback_0", "modelo": "gpt-4o-mini"}])
+    m = _build(ev)
+    v = m["vlm"]
+    assert v["backend_trocado"] is True and v["backend_usado"] == "fallback_0" and v["modelos_usados"] == ["gpt-4o-mini"]
+    assert (v["trocas_chave"], v["trocas_backend"], v["chaves_usadas"]) == (1, 1, [0])
+    assert v["erros_por_chave"] == {"primary:0": {"http_429": 2}} and v["eventos_pool"][0]["tipo"] == "backend_trocado"
+    assert m["config"]["vlm_pool"][1]["model"] == "gpt-4o-mini" and m["valida"] is True  # sinalizada, nao invalidada
+    limpo = _build(eventos_sucesso())["vlm"]
+    assert limpo["backend_trocado"] is False and limpo["trocas_chave"] == 0
+    sem_stats = _build([e for e in eventos_sucesso() if e["event"] != "mission_stats"])["vlm"]
+    assert sem_stats["backend_trocado"] is None and sem_stats["trocas_chave"] is None  # ausente != falso

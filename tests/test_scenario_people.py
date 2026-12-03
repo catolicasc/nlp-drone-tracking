@@ -161,25 +161,42 @@ def test_plan_victims_evita_pedestres():
 
 
 # -------------------------------------------------------------- ground truth
-def test_ground_truth_payload_schema_e_compatibilidade_com_run_manifest():
+def _gt_module():
+    sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
+    from v2_vlm_drone import ground_truth as gt
+    from v2_vlm_drone import run_manifest as rm
+    return gt, rm
+
+
+def test_enrich_ground_truth_adiciona_metadados_e_mantem_compatibilidade_com_o_leitor():
+    gt, rm = _gt_module()
     config = {"world": {"terrain": "cenario_deslizamento"}, "people": {**PEOPLE_CFG, **VICTIMS_CFG},
               "drones": [{"position": [0.0, 0.0, 0.2]}]}
     plan = sp.plan_pedestrians(config["people"], None)
     vs = sp.plan_victims(config["people"], None)
-    gt = sp.ground_truth_payload(config, vs, plan.spawns)
-    assert gt["schema"] == sp.GROUND_TRUTH_SCHEMA and gt["seed"] == 7 and gt["terrain"] == "cenario_deslizamento"
-    assert len(gt["victims"]) == 3 and gt["victims"][0]["classe"] == "vitima" and gt["victims"][0]["zona"] == "encosta"
-    assert len(gt["pedestrians_spawn"]) == 4 and gt["pedestrians_spawn"][0]["classe"] == "pedestre"
-    assert gt["people_static"] == [] and gt["people_animated_count"] == 4 and gt["drone_spawn"] == [0.0, 0.0, 0.2]
-    assert sp.ground_truth_path("runs/ground_truth", gt).name == "ground_truth_7.json"
+    payload = gt.montar_payload(people_cfg=config["people"], world_cfg=config["world"], drone_spawn=[0, 0, 0.2],
+                                session_id="s1", vitimas=[v.position for v in vs], pessoas_estaticas=[],
+                                vitimas_pedidas=3, pessoas_pedidas=0, ira_carregado=True, completo=True)
+    out = sp.enrich_ground_truth(payload, vs, plan.spawns)
+    assert out is payload and payload["seed"] == 7 and payload["seed_origem"] == "victims.seed"
+    v0 = payload["victims"][0]
+    assert v0["prim"] == "/World/Victims/victim_1" and v0["classe"] == "vitima" and v0["zona"] == "encosta"
+    assert v0["asset"] == "F_Medical_01.usd" and v0["pose"] == "deitada" and v0["x"] == round(vs[0].x, 3)
+    assert len(payload["pedestrians_spawn"]) == 4 and payload["pedestrians_spawn"][0]["classe"] == "pedestre"
+    assert payload["pedestrians_spawn"][0]["zone"] in {"clareira", "estrada"}
+    assert gt.validar(payload, seed=7, terrain="cenario_deslizamento") == ""      # leitor aceita
+    assert len(rm.pessoas_do_ground_truth(payload)) == 3                           # so vitimas sao alvo
 
-    sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
-    from v2_vlm_drone import run_manifest as rm
 
-    pessoas = rm.pessoas_do_ground_truth(gt)
-    assert len(pessoas) == 3                                            # so vitimas contam como alvo
-
-
-def test_ground_truth_sem_vitimas_usa_seed_das_pessoas():
-    gt = sp.ground_truth_payload({"people": {"seed": 11, "count": 2}}, [], [], static_people=[(1, 2, 0), (3, 4, 0)])
-    assert gt["seed"] == 11 and [p["prim"] for p in gt["people_static"]] == ["/World/People/person_1", "/World/People/person_2"]
+def test_enrich_ground_truth_recusa_payload_desalinhado():
+    gt, _ = _gt_module()
+    vs = sp.plan_victims(VICTIMS_CFG, None)
+    payload = gt.montar_payload(people_cfg=VICTIMS_CFG, world_cfg={}, drone_spawn=None, session_id="s",
+                                vitimas=[v.position for v in vs[:2]], pessoas_estaticas=[], completo=True)
+    with pytest.raises(ValueError):
+        sp.enrich_ground_truth(payload, vs, [])                                    # 2 no payload, 3 no plano
+    payload = gt.montar_payload(people_cfg=VICTIMS_CFG, world_cfg={}, drone_spawn=None, session_id="s",
+                                vitimas=[v.position for v in vs], pessoas_estaticas=[], completo=True)
+    payload["victims"][1]["prim"] = "/World/Victims/victim_9"
+    with pytest.raises(ValueError):
+        sp.enrich_ground_truth(payload, vs, [])
