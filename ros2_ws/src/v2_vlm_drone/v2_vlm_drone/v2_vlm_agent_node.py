@@ -96,14 +96,8 @@ class V2VlmAgentNode(Node):
         self.get_logger().info(msg.data)
 
     def _sem_segredos(self, valor: Any) -> Any:
-        """Copia de `valor` (dict/list/str aninhados) com os textos passados por `VlmClient.redigir`."""
-        if isinstance(valor, str):
-            return self._vlm.redigir(valor)
-        if isinstance(valor, dict):
-            return {k: self._sem_segredos(v) for k, v in valor.items()}
-        if isinstance(valor, (list, tuple)):
-            return [self._sem_segredos(v) for v in valor]
-        return valor
+        """Copia de `valor` com a redacao so em VALORES string (chaves JSON e nomes de evento intactos)."""
+        return self._vlm.redigir_valores(valor)
 
     @staticmethod
     def _is_emergency_land(text: str) -> bool:

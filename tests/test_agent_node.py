@@ -63,6 +63,10 @@ class VlmFalso:
     assistant_message = staticmethod(lambda r: r["choices"][0]["message"])
     redigir = staticmethod(redigir_segredos)
 
+    def redigir_valores(self, valor):
+        from v2_vlm_drone.vlm_client import VlmClient
+        return VlmClient.redigir_valores(self, valor)
+
     def stats(self):
         return {"vlm_calls": self.calls, "vlm_latencies_ms": list(self.latencies_ms), "vlm_calls_planning": self.calls,
                 "vlm_calls_vision": 0, "vlm_latencies_planning_ms": list(self.latencies_ms), "vlm_latencies_vision_ms": [],

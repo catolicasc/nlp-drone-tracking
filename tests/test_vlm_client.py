@@ -612,9 +612,9 @@ def test_timeout_da_requisicao_e_o_menor_entre_o_do_backend_e_o_prazo_restante(m
     c.chat(MSG)  # 1 s restante: a requisicao nao passa disso
     c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 500.0))
     c.chat(MSG)  # prazo folgado: o do backend
-    c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 0.0))
-    c.chat(MSG)  # (a guarda e quem recusa; aqui so o piso: urlopen nunca recebe 0)
-    assert vistos[0] == 120.0 and vistos[1] == 1.0 and vistos[2] == 120.0 and 0 < vistos[3] <= 0.05
+    c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 0.05))
+    c.chat(MSG)  # no piso: ainda abre, com 0,05 s (abaixo do piso nem abre: #73 item 2)
+    assert vistos[0] == 120.0 and vistos[1] == 1.0 and vistos[2] == 120.0 and vistos[3] == 0.05
 
 
 def test_ultima_falha_que_cruza_o_prazo_vira_prazo_excedido_e_nao_indisponivel(monkeypatch):
@@ -652,7 +652,7 @@ def test_ultima_falha_dentro_do_prazo_continua_indisponivel(monkeypatch):
 
 
 @pytest.mark.parametrize("chave,campo", [
-    ("k3y-x1", "k3y-x1"),                      # igual, curta demais para o padrao generico
+    ("k3y-x1-longa", "k3y-x1-longa"),          # igual, curta demais para o padrao generico
     ("segredo-curto-9", "xx_segredo-curto-9"),  # contida no nome do campo
     ("sekret-abcdef", "sekret-ab"),            # nome de campo que e PREFIXO da chave
 ])
@@ -670,7 +670,7 @@ def test_redigir_do_cliente_cobre_chaves_configuradas_e_prefixo_minimo():
     c, _ = pool_infra("http://x/v1", ["sekret-abcdef"])
     assert c.redigir("a sekret-abcdef b") == "a [chave] b"
     assert c.redigir("campo sekret-ab") == "campo [chave]"
-    assert c.redigir("sekre") == "sekre"  # abaixo do prefixo minimo (PREFIXO_CHAVE_MIN) nao e redigido
+    assert c.redigir("sek") == "sek"  # abaixo do prefixo minimo (PREFIXO_CHAVE_MIN) nao e redigido
 
 
 def test_vlm_encerra_missao_e_a_base_das_excecoes_terminais():
@@ -678,3 +678,38 @@ def test_vlm_encerra_missao_e_a_base_das_excecoes_terminais():
 
     assert issubclass(PrazoMissaoExcedido, VlmEncerraMissao) and issubclass(VlmIndisponivelError, VlmEncerraMissao)
     assert issubclass(VlmEncerraMissao, VlmClientError)
+
+
+# ---------------------------------------------------------------- #73: redacao so em valores; prazo < piso
+
+def test_redigir_valores_preserva_chaves_json_e_nomes_de_evento_com_chave_curta(capsys):
+    c, _ = pool_infra("http://x/v1", ["ok"])
+    assert "chave curta demais para redacao segura" in capsys.readouterr().err
+    payload = {"event": "finished", "ok": True, "result": '{"ok": true}', "lista": [{"ok": "ok"}]}
+    assert c.redigir_valores(payload) == payload
+
+
+def test_redigir_valores_redige_so_valores_e_cobre_prefixos_com_hifen_e_ponto():
+    c, _ = pool_infra("http://x/v1", ["q7-Xsecret0123", "mock.segment-key9"])
+    saida = c.redigir_valores({"finished": "falhou com q7-X.", "mock.segment": "eco mock.segment e q7-Xsecret0123",
+                               "aninhado": {"l": ["Bearer abc", "ok"]}, "event": "finished"})
+    assert saida["finished"] == "falhou com [chave]." and saida["mock.segment"] == "eco [chave] e [chave]"
+    assert saida["aninhado"]["l"] == ["[chave]", "ok"] and saida["event"] == "finished"
+    assert c.redigir("sem prefixo q7-") == "sem prefixo q7-"  # abaixo de 4 caracteres
+
+
+def test_tool_result_com_aiza_em_valor_e_redigido_sem_tocar_nas_chaves():
+    c, _ = pool_infra("http://x/v1", ["ok"])
+    seg = "AIzaSyFICTICIA0123456789abcdefghijk"
+    saida = c.redigir_valores({"event": "tool_result", "result": {"ok": True, "error": f"401 {seg}"}})
+    assert saida == {"event": "tool_result", "result": {"ok": True, "error": "401 [chave]"}}
+
+
+def test_prazo_restante_abaixo_do_piso_nao_abre_requisicao(monkeypatch):
+    abertas = []
+    _patch_urlopen(monkeypatch, lambda req, timeout=None: abertas.append(req))
+    c, _ = pool_infra("http://x/v1", ["KEY-A"], retentativas=0)
+    c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 0.01))
+    with pytest.raises(PrazoMissaoExcedido):
+        c.chat(MSG)
+    assert abertas == [] and c.attempts == []
