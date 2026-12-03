@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "campanha": "c01_percepcao_hibrida",
+  "run": "run_000_exemplo",
+  "seed": 0,
+  "valida": false,
+  "motivo_invalida": "exemplo de schema; nao e execucao real",
+  "inicio": "2026-12-03",
+  "fim": "",
+  "commit_tracking": "",
+  "config": {
+    "terrain": "",
+    "people_count": 0,
+    "victims_count": 0,
+    "vlm_model": "",
+    "yolo_model": "yolov8n.pt",
+    "limites": {
+      "min_alt_m": 0.5,
+      "max_alt_m": 10.0,
+      "max_radius_m": 15.0
+    },
+    "sim_rate": null
+  },
+  "tarefa": "",
+  "condicao": "hibrido",
+  "resultado": {
+    "sucesso": false,
+    "criterio": "",
+    "passos": null,
+    "t_primeira_deteccao_s": null,
+    "t_missao_s": null,
+    "termino": ""
+  },
+  "tools": {
+    "contagem": {}
+  },
+  "vlm": {
+    "chamadas": 0,
+    "latencias_ms": []
+  },
+  "trajetoria": {
+    "distancia_m": null,
+    "arquivo": "pose.csv"
+  },
+  "seguranca": {
+    "agl_min_m": null,
+    "obst_min_m": null,
+    "colisoes": 0,
+    "setpoints_recusados": 0
+  },
+  "deteccao": {
+    "confirmadas": 0,
+    "falsos_positivos": 0,
+    "evidencias": [],
+    "erro_pos_m": []
+  },
+  "gpu": {
+    "util_media_pct": null,
+    "util_pico_pct": null,
+    "vram_pico_mb": null,
+    "arquivo": "gpu.csv"
+  },
+  "arquivos": []
+}
