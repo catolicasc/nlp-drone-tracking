@@ -11,15 +11,17 @@ cobria a vítima deitada (#46, #84). A c02 corrige o desenho, não o sistema.
 | Item | Decisão proposta | Aprovação |
 | --- | --- | --- |
 | Alvo | **instância**: a confirmação do agente devolve `{found, posture ∈ {lying, standing, unknown}, box (uma instância), box_origem, abstain}`; só `posture = lying` confirma; semântica igual nas 4 condições; `perception_mode` decide só a fonte da caixa (#92) | ☐ |
-| Cenário | `cenario_deslizamento`, 10 pedestres IRA com trajetória gravada a 2 Hz, 4 vítimas deitadas em zonas a **18–35 m** da decolagem (nenhuma vítima a < 15 m), raio de voo **40 m**, altitude 0,5–10 m (#93) | ☐ |
+| Cenário | `cenario_deslizamento`, 10 pedestres IRA com trajetória gravada a 2 Hz, **5 vítimas** deitadas em 5 zonas a **18–35 m** da decolagem (perfil `scenario.profile=c02`, #93) (nenhuma vítima a < 15 m), raio de voo **40 m**, altitude 0,5–10 m (#93) | ☐ |
 | Verdade terreno por frame | anotador do Isaac (bbox 2D + instância) nos frames confirmados (`/drone/camera/instances`), sincronizado com `image_raw`; pose 6-DoF do drone no frame (#92/#93) | ☐ |
-| Critério de sucesso | confirmação com `posture = lying` cuja caixa tem **IoU ≥ 0,5 com a bbox da instância de uma vítima** no mesmo frame, **e** `complete_task` aceito dentro de 600 s de simulação. Fallback declarado se o anotador faltar no frame: projeção do pé da caixa a ≤ 3 m da vítima (marcado `criterio = projecao`) | ☐ |
+| Critério de sucesso | confirmação com `posture = lying` cuja caixa tem **IoU ≥ 0,5 com a bbox da instância de uma vítima** no mesmo frame, **e** `complete_task` aceito dentro de 600 s de simulação. Fallback declarado se o anotador faltar no frame: projeção do pé da caixa no heightmap a ≤ 3 m da vítima (`criterio_classe = projecao`); sem projeção confiável → `nao_verificavel`. **Nunca** a distância do drone (#96) | ☐ |
 | Falso positivo | confirmação (`posture = lying`) cuja caixa casa com pedestre (IoU ≥ 0,5) ou com nada | ☐ |
 | Abstenção | `abstain = true` não é confirmação; a missão continua; conta em `abstencoes` | ☐ |
 | TTD | tempo de simulação até a primeira confirmação **verdadeira** | ☐ |
 | Modelo VLM | `gemini-2.5-flash` (pool; fallback declarado `gpt-5-mini`, analisado à parte), versão/data registrada por run; `temperature` registrada | ☐ |
 | Seeds / N | 12 seeds (1–12) × 4 condições = 48 missões válidas; um boot por seed; ordem embaralhada por seed | ☐ |
-| Baseline | varredura fixa com a MESMA função de postura (razão altura/largura + regra declarada) e o mesmo critério | ☐ |
+| Baseline | varredura fixa com a MESMA função de postura dos braços YOLO e o mesmo critério | ☐ |
+| **Postura nos braços sem VLM** (achado 4 do Codex em #92: a razão largura/altura classificou 0/49 caixas da c01 como deitada) | **(a)** confirmam "qualquer pessoa" com diferença semântica declarada; **(b)** classificador de postura validado com o GT por instância do Isaac (recomendado; fallback (a) se acurácia < 90 %); **(c)** VLM só para a postura da caixa escolhida | ☐ a ☐ b ☐ c |
+| Falha do VLM | híbrido → abstenção; vlm_only → erro de infraestrutura (retentativa/rotação como na c01); declarado por braço (#96) | ☐ |
 | Pontuação | `run_manifest` por instância (IoU) com registro do IoU, da classe da instância e do fallback; projeção como análise secundária; nenhum manifest editado à mão | ☐ |
 
 ## 1. Pergunta e hipóteses (pré-registradas)
@@ -36,7 +38,7 @@ abstenções. Sem equivalência: H1 é não inferioridade na margem de 10 p.p.
 ## 2. Condições (fator "percepção", 4 níveis)
 | Condição | Fonte da caixa | Veredito de postura |
 | --- | --- | --- |
-| `hibrido` | YOLO (caixas numeradas no frame) | VLM escolhe UMA caixa e a postura, ou abstém |
+| `hibrido` | YOLO (caixas numeradas no frame) | VLM escolhe UMA caixa (`box_id`) e a postura, ou abstém; inspeção só-YOLO é candidata, nunca confirmação (#96) |
 | `vlm_only` | VLM devolve caixa normalizada da instância deitada | VLM |
 | `yolo_only` | YOLO | função pura de postura (razão da caixa + regra declarada) |
 | `varredura_fixa` | YOLO, grade fixa (24 pontos, 3 alturas) | mesma função pura |
