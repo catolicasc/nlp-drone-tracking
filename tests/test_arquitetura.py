@@ -10,7 +10,11 @@ as regras de `.zcode/skills/_shared/regras-arquitetura.md`:
   R4  nós ROS 2 e tools não usam `print` (logger do nó); `print` só em scripts/apps/CLI;
   R5  funções ≤ MAX_LINHAS_FUNCAO linhas e módulos ≤ MAX_LINHAS_MODULO linhas (coesão);
   R6  sem `except:` nu e sem `except Exception: pass` (falha silenciosa é vetada na V2);
-  R7  todo módulo do núcleo puro tem teste que o nomeia em tests/.
+  R7  todo módulo do núcleo puro tem teste que o nomeia em tests/;
+  R8  isolamento do GT (#101): em `v2_vlm_agent_node.py`, todo `messages.append(...)` (e `json_messages`) cujo conteúdo
+      use `result` (o resultado de tool COMPLETO, com `status_events.CAMPOS_SO_GRAVADOR`) só o pode usar como argumento de
+      `self._para_o_modelo(...)`; o helper precisa existir e chamar o filtro de `status_events`. Verificação por AST: nenhum
+      `Name` cujo identificador comece por `result` fica fora de uma chamada a `_para_o_modelo` dentro do `append`.
 
 Violação conhecida entra em ALLOWLIST com a issue que a resolve; a lista deve
 encolher, nunca crescer sem issue. Saída: uma linha por violação, `arquivo:linha regra — detalhe`.
@@ -140,7 +144,36 @@ def _checar() -> list[str]:
         mod = nome[:-3]
         if not re.search(rf"\b{re.escape(mod)}\b", corpo_testes):
             _violacao(v, PKG / nome, 1, "R7", "módulo do núcleo puro sem teste que o nomeie em tests/")
+    _r8_resultado_de_tool_filtrado(v)
     return v
+
+
+# R8 — o resultado de tool só chega ao histórico do VLM pelo filtro de campos só-gravador (#101).
+AGENTE = PKG / "v2_vlm_agent_node.py"
+HELPER_FILTRO = "_para_o_modelo"
+FILTRO_PURO = "json_sem_campos_so_gravador"
+
+
+def _r8_resultado_de_tool_filtrado(v: list[str]) -> None:
+    t = _tree(AGENTE)
+    helpers = [n for n in ast.walk(t) if isinstance(n, ast.FunctionDef) and n.name == HELPER_FILTRO]
+    if not helpers:
+        _violacao(v, AGENTE, 1, "R8", f"helper `{HELPER_FILTRO}` ausente: o resultado de tool iria sem filtro ao VLM")
+    elif not any(isinstance(c, ast.Call) and getattr(c.func, "id", "") == FILTRO_PURO for c in ast.walk(helpers[0])):
+        _violacao(v, helpers[0], helpers[0].lineno, "R8", f"`{HELPER_FILTRO}` não chama `{FILTRO_PURO}` (status_events)")
+    pai = {id(f): p for p in ast.walk(t) for f in ast.iter_child_nodes(p)}
+    for n in ast.walk(t):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "append"
+                and getattr(n.func.value, "id", "") in ("messages", "json_messages")):
+            continue
+        for nome in (x for a in n.args for x in ast.walk(a) if isinstance(x, ast.Name) and x.id.startswith("result")):
+            anc, filtrado = pai.get(id(nome)), False
+            while anc is not None and anc is not n:
+                filtrado = filtrado or (isinstance(anc, ast.Call) and getattr(anc.func, "attr", "") == HELPER_FILTRO)
+                anc = pai.get(id(anc))
+            if not filtrado:
+                _violacao(v, AGENTE, nome.lineno, "R8",
+                          f"`{nome.id}` anexado ao histórico do VLM sem `self.{HELPER_FILTRO}(...)` (GT só-gravador vazaria)")
 
 
 def _tamanho_e_excecoes(v: list[str], p: Path, t: ast.Module) -> None:

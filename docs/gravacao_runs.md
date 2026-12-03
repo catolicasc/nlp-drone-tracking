@@ -755,6 +755,31 @@ continua sendo o de `status_events.py`).
   do `started`; lido por `ler_pedestres_csv`). O arquivo é criado na 1ª amostra e entra em `arquivos` do manifest
   só então (run sem o tópico, como a c01, não o tem).
 
+### Isolamento do ground truth (issue #101, bloqueante da c02)
+
+O GT por instância existe **só para o gravador**. O resultado completo da tool de percepção traz `instancias`
+(`{prim, classe, bbox}` do anotador) e `instancias_chave_ns`; se o modelo os lesse, veria a classe e a caixa da vítima.
+Fonte única: `status_events.CAMPOS_SO_GRAVADOR = {instancias, instancias_chave_ns}` (`instancias_chave_ns` é o carimbo do
+quadro do GT, só serve ao pareamento e denuncia que há GT; nenhum outro campo do resultado é GT: `confirmacao`, `yolo` e
+`vlm` são a percepção do próprio agente). O filtro é `status_events.sem_campos_so_gravador` (puro, recursivo: dicts e
+listas, inclusive `observations[]` de `scan_for_people`/`search_for_target` e `first_match`).
+
+| Destino | Conteúdo | Por quê |
+| --- | --- | --- |
+| `/v2/status` → evento `tool_result` (gravador, manifest, `status.log`) | resultado **completo**, com `instancias` | o `run_manifest` classifica a confirmação pela instância de maior IoU (`classe_instancia`) |
+| histórico de mensagens do VLM (`messages`, ramo de tools nativas e ramo JSON) | cópia **sem** `CAMPOS_SO_GRAVADOR` (`V2VlmAgentNode._para_o_modelo`) | o modelo decide só pelo que percebe |
+| memória (`V2Memory.add_action`/`add_finding`, que vira prompt) | resumo do resultado **sem** `CAMPOS_SO_GRAVADOR`; findings só com a descrição da percepção | idem |
+| quadro anotado enviado ao VLM no híbrido | só as caixas numeradas do YOLO (`anotacao_caixas`) | a caixa do GT nunca é desenhada |
+| `search_evidence/*.json` (disco, lido pelo pesquisador) | metadados completos | não volta ao modelo |
+
+`ros_tools.execute` devolve sempre o resultado completo; quem decide o que o modelo lê é o agente, por um único caminho
+(`_para_o_modelo`). O guard **R8** (`tests/test_arquitetura.py`) reprova qualquer `messages.append` em
+`v2_vlm_agent_node.py` que use `result` fora de `_para_o_modelo`, e `tests/test_isolamento_gt.py` roda a cadeia real
+(`execute` → `_perceive_person` com `instancias` pareadas → agente → cliente VLM falso) nas três tools, nos três modos
+e nos dois protocolos: o histórico, a memória e o quadro anotado não têm instância, prim, classe do GT nem coordenadas
+de caixa do GT, e o `tool_result` publicado tem `instancias`. Campo novo só-gravador = entrar em `CAMPOS_SO_GRAVADOR`
+(o teste e o guard passam a cobri-lo sem outra mudança).
+
 ### Perfil `c02` (`config/sim.yaml`)
 
 `scenario.profile` (padrão `c01`) escolhe `profiles.<nome>`, mesclado por cima do arquivo

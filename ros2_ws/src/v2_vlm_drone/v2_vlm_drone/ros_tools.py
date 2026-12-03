@@ -48,7 +48,7 @@ from .frame_pose import (
 from .image_utils import png_data_url_com_caixas, png_data_url_from_image
 from .memory import V2Memory
 from .relogio_missao import RelogioMissao
-from .status_events import INSTANCIAS_CAMPO
+from .status_events import INSTANCIAS_CAMPO, INSTANCIAS_CHAVE_NS_CAMPO, json_sem_campos_so_gravador
 from .tool_defs import (
     ABORT_CAMPO_ACEITO_SERVICO,
     ABORT_CAMPO_LAND_ACEITO,
@@ -334,7 +334,8 @@ class V2RosTools:
             return result
         try:
             result = handler(args)
-            self._memory.add_action(f"{name}({args}) -> {result[:220]}")
+            # a memoria vira prompt do VLM: o resultado entra sem os campos so-gravador (#101); `result` segue completo
+            self._memory.add_action(f"{name}({args}) -> {json_sem_campos_so_gravador(result)[:220]}")
             return result
         except VlmEncerraMissao:
             raise  # VLM fora do ar / prazo estourado nao viram "tool falhou": o agente encerra a missao (#62, #63, #68)
@@ -415,8 +416,8 @@ class V2RosTools:
         chave = cena_dinamica.chave_quadro(image.header.stamp.sec, image.header.stamp.nanosec)
         achada = next((k for k in cena_dinamica.chaves_candidatas(chave) if k in self._instancias_quadro), None)
         if achada is None:
-            return {"instancias_chave_ns": chave}
-        return {INSTANCIAS_CAMPO: self._instancias_quadro[achada], "instancias_chave_ns": chave}
+            return {INSTANCIAS_CHAVE_NS_CAMPO: chave}
+        return {INSTANCIAS_CAMPO: self._instancias_quadro[achada], INSTANCIAS_CHAVE_NS_CAMPO: chave}
 
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()

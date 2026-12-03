@@ -8,6 +8,9 @@ importar o recorder). Modulo puro, so stdlib. Os nomes dos eventos e seus campos
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 # Campo `erro_tipo` do evento `error`: a missao terminou porque o VLM ficou indisponivel (5xx/timeout/conexao apos
 # retentativas e rotacao; issue #62). O manifest invalida a run por ele (`run_manifest.MOTIVO_INFRA_VLM`).
 ERRO_TIPO_INFRA_VLM = "infra_vlm"
@@ -29,6 +32,36 @@ INSTANCIA_CLASSE_VITIMA = "vitima"
 INSTANCIA_CLASSE_PEDESTRE = "pedestre"
 INSTANCIAS_CLASSES = frozenset({INSTANCIA_CLASSE_VITIMA, INSTANCIA_CLASSE_PEDESTRE})
 IOU_INSTANCIA_MIN = 0.5
+INSTANCIAS_CHAVE_NS_CAMPO = "instancias_chave_ns"        # carimbo (ns) do quadro a que o GT foi pareado (#93)
+
+# ISOLAMENTO DO GROUND TRUTH (#101): campos que existem so para o GRAVADOR/manifest e NUNCA podem chegar ao VLM (nem no
+# historico de mensagens, nem na memoria que vira prompt). `/v2/status` carrega o resultado COMPLETO da tool (o recorder
+# precisa de `instancias` para classificar a confirmacao); o modelo recebe a copia sem estes campos
+# (`sem_campos_so_gravador`). `instancias` = {prim, classe vitima|pedestre, bbox} do anotador do Isaac: ler isso e ver
+# o gabarito. `instancias_chave_ns` = carimbo do quadro do GT, so serve ao pareamento do recorder e denuncia que ha GT.
+# Nenhum outro campo do resultado de percepcao e GT (`confirmacao`, `yolo`, `vlm` sao a percepcao do proprio agente).
+CAMPOS_SO_GRAVADOR = frozenset({INSTANCIAS_CAMPO, INSTANCIAS_CHAVE_NS_CAMPO})
+
+
+def sem_campos_so_gravador(obj: Any) -> Any:
+    """Copia de `obj` sem as chaves de `CAMPOS_SO_GRAVADOR` em qualquer profundidade (dicts e listas, ex.
+    `observations[]` do `search_for_target`); o original nao e alterado. Funcao pura: e o unico filtro do que o
+    modelo pode ler de um resultado de tool (#101)."""
+    if isinstance(obj, dict):
+        return {k: sem_campos_so_gravador(v) for k, v in obj.items() if k not in CAMPOS_SO_GRAVADOR}
+    if isinstance(obj, (list, tuple)):
+        return [sem_campos_so_gravador(v) for v in obj]
+    return obj
+
+
+def json_sem_campos_so_gravador(texto: str) -> str:
+    """Versao do filtro para o resultado JSON JA serializado de uma tool: desserializa, filtra e serializa de novo
+    (`ensure_ascii=False`). Texto que nao e JSON valido passa como esta (nao ha estrutura onde esconder campos)."""
+    try:
+        estrutura = json.loads(texto)
+    except ValueError:
+        return texto
+    return json.dumps(sem_campos_so_gravador(estrutura), ensure_ascii=False)
 
 # `deteccao.confirmacoes[].classe_instancia` do manifest: o que a caixa escolhida cobre no GT por frame
 CLASSE_INSTANCIA_VITIMA = INSTANCIA_CLASSE_VITIMA        # IoU >= minimo com uma vitima

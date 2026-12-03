@@ -17,7 +17,9 @@ from .confirmacao_instancia import regra_confirmacao
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import SCAN_STEP_DEG_PADRAO, SETTLE_SEC_PADRAO, json_tool_protocol_prompt, system_prompt, tool_schemas
-from .status_events import CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, TOOL_DESCONHECIDA
+from .status_events import (
+    CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, TOOL_DESCONHECIDA, json_sem_campos_so_gravador,
+)
 from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmClientError, VlmEncerraMissao, VlmIndisponivelError, VlmRequisicaoError
 
 # vocabulario de tools conhecido (independe do perception_mode: `inspect_camera` e conhecida, so bloqueada em yolo_only)
@@ -286,15 +288,24 @@ class V2VlmAgentNode(Node):
             else:
                 result = self._executar_tool(name, args)
             if self._native_tools_supported:
-                messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name, "content": result})
+                messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name,
+                                 "content": self._para_o_modelo(result)})
             else:
                 messages.append(
-                    {"role": "user", "content": f"Resultado da tool {name}: {result}\nEscolha a próxima tool em JSON."}
+                    {"role": "user",
+                     "content": f"Resultado da tool {name}: {self._para_o_modelo(result)}\nEscolha a próxima tool em JSON."}
                 )
             if self._tools.task_done:
                 self._finish({"event": "finished", **(self._tools.task_result or {})})
                 return True
         return False
+
+    @staticmethod
+    def _para_o_modelo(result: str) -> str:
+        """Unico caminho do resultado de uma tool ao historico do VLM (ramos nativo e JSON): copia sem os campos so-gravador
+        (`status_events.CAMPOS_SO_GRAVADOR`, #101). `/v2/status` recebe o resultado COMPLETO; o guard R8 de
+        `tests/test_arquitetura.py` exige que todo `messages.append` que use `result` passe por aqui."""
+        return json_sem_campos_so_gravador(result)
 
     def _publicar_tool_result(self, name: str, result: str) -> None:
         self._publish_status({"event": "tool_result", "tool": self._nome_publicavel(name), "result": result})
