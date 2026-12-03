@@ -239,13 +239,14 @@ def avaliar_clock(
         return "indeterminado", "regressivo"
     if t0_sim is None or t1_sim is None or t1_sim <= t0_sim:
         return "indeterminado", "sem_avanco"
+    # limite INCLUSIVO e em valores brutos (#50/#55 C10): 10,000 s e 10,004 s invalidam, 9,996 s nao
     congelado = clock.get("congelado_s")
-    if isinstance(congelado, (int, float)) and congelado > CLOCK_CONGELADO_S:
+    if isinstance(congelado, (int, float)) and congelado >= CLOCK_CONGELADO_S:
         return "indeterminado", "congelado"
     # pausa NO MEIO da run (issue #50, C10): o /clock parou por mais que o limite e depois voltou; o tempo simulado
     # da missao nao e confiavel mesmo que o fim esteja vivo
     pausa = clock.get("pausa_max_s")
-    if isinstance(pausa, (int, float)) and pausa > CLOCK_CONGELADO_S:
+    if isinstance(pausa, (int, float)) and pausa >= CLOCK_CONGELADO_S:
         return "indeterminado", "pausa_no_meio"
     return "simulacao(/clock)", ""
 

@@ -204,3 +204,17 @@ def test_pausa_anterior_ao_started_nao_conta_para_a_run(tmp_path):
     core.on_status(fim("A"), 541.0, 541.0)
     m = manifest(tmp_path, "run_001_7")
     assert m["config"]["clock"]["pausa_max_s"] <= 1.5 and m["valida"] is True
+
+
+@pytest.mark.parametrize("pausa_s,valida", [(9.996, True), (10.0, False), (10.004, False), (10.006, False)])
+def test_pausa_do_clock_no_limite_e_inclusiva_e_sem_arredondar(tmp_path, pausa_s, valida):
+    """#55 C10: 10,004 s chegava ao scorer como 10,00 s e 10,000 s passava por `>` estrito; agora o gravador entrega
+    o valor bruto e o scorer rejeita >= 10 s."""
+    ticks = [(101.0 + i, 1001.0 + i) for i in range(10)]                           # ultima mensagem em t_mono=110
+    ticks += [(110.0 + pausa_s, 1011.0)]                                           # retoma `pausa_s` depois
+    ticks += [(111.0 + pausa_s + i, 1012.0 + i) for i in range(80)]                # e segue avancando ate o fim
+    m = _run_com_clock(tmp_path, ticks)
+    clock = m["config"]["clock"]
+    assert abs(clock["pausa_max_s"] - pausa_s) < 1e-6                              # bruto, nao 10.0
+    assert m["valida"] is valida
+    assert clock["problema"] == ("" if valida else "pausa_no_meio")
