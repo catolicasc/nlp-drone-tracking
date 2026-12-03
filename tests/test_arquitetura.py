@@ -34,7 +34,7 @@ MAX_LINHAS_MODULO = 1800
 NUCLEO_PURO = {
     "baseline.py", "frame_pose.py", "ground_truth.py", "run_manifest.py", "run_recorder_core.py",
     "memory.py", "waits.py", "tool_defs.py", "vlm_client.py", "status_events.py",
-    "relogio_missao.py", "projecao_alvo.py",
+    "relogio_missao.py", "projecao_alvo.py", "cena_dinamica.py",
 }
 # Adaptadores de mensagens ROS (tipos de msg permitidos; rclpy/Isaac/detector não).
 ADAPTADOR_MSGS = {"image_utils.py", "evidence.py"}
@@ -42,7 +42,7 @@ PROIBIDOS_NO_ADAPTADOR = ("rclpy", "omni", "pxr", "isaacsim", "carb", "cv2", "ul
 PROIBIDOS_NO_NUCLEO = ("rclpy", "std_msgs", "sensor_msgs", "geometry_msgs", "mavros_msgs", "rosgraph_msgs",
                        "omni", "pxr", "isaacsim", "carb", "cv2", "ultralytics")
 # R2 — contratos que o app Isaac PODE importar do pacote ROS (fonte única de seeds/sessão do GT; issues #32/#54).
-CONTRATOS_COMPARTILHADOS = {"v2_vlm_drone.ground_truth"}
+CONTRATOS_COMPARTILHADOS = {"v2_vlm_drone.ground_truth", "v2_vlm_drone.cena_dinamica"}
 # R3 — app Isaac: módulos de plano/config/tempo são puros (testados sem Isaac).
 APP_PURO = {"scenario_people.py", "config_loader.py", "sim_timing.py", "clock.py", "boot_markers.py"}
 PROIBIDOS_NO_APP_PURO = ("omni", "pxr", "isaacsim", "carb")

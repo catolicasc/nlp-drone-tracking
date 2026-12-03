@@ -492,6 +492,8 @@ def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
     mount_parent = _resolve_mount_parent(cam_cfg, drone_prim_path)
     camera_prim_path = f"{mount_parent}/camera"
     print(f"[setup_sensors] Camera prim path: {camera_prim_path}")
+    if config is not None:
+        config["_camera_prim"] = camera_prim_path  # o anotador de instancias (#93) acha o render product por ele
 
     cam = _create_isaac_camera(camera_prim_path, frequency, width, height)
 
