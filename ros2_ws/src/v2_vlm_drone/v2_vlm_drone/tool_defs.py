@@ -5,6 +5,11 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+# Padroes de varredura por yaw (scan_for_people/search_for_target): passo e espera apos cada giro.
+# Fonte unica: as tools usam estes valores e o agente os registra em `started.amostragem` (#89).
+SCAN_STEP_DEG_PADRAO = 45.0
+SETTLE_SEC_PADRAO = 1.0
+
 
 SYSTEM_PROMPT = """Você é o agente VLM-only do drone Oracle Vision V2.
 

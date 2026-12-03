@@ -15,7 +15,7 @@ from std_msgs.msg import String
 
 from .memory import V2Memory
 from .ros_tools import V2RosTools
-from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
+from .tool_defs import SCAN_STEP_DEG_PADRAO, SETTLE_SEC_PADRAO, json_tool_protocol_prompt, system_prompt, tool_schemas
 from .status_events import CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, TOOL_DESCONHECIDA
 from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmClientError, VlmEncerraMissao, VlmIndisponivelError, VlmRequisicaoError
 
@@ -144,6 +144,22 @@ class V2VlmAgentNode(Node):
         self._thread = threading.Thread(target=self._run_task, args=(task,), daemon=True)
         self._thread.start()
 
+    def _amostragem(self) -> dict[str, Any]:
+        """Parametros efetivos de amostragem da missao (`manifest.config.amostragem`, #89). A frequencia da
+        camera vem do `sim.yaml` pelo recorder; aqui ficam os que so o agente conhece."""
+        return {
+            "settle_sec_padrao": SETTLE_SEC_PADRAO,
+            "step_deg_padrao": SCAN_STEP_DEG_PADRAO,
+            "search_timeout_sec": float(self.get_parameter("search_timeout_sec").value),
+            "max_steps": int(self.get_parameter("max_steps").value),
+            "image_max_age_s": self._tools.image_max_age_s,
+            "setpoint_rate_hz": float(self.get_parameter("setpoint_rate_hz").value),
+            "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+            "yolo_conf": self._tools.yolo_conf,
+            "vlm_model": self._vlm.model,
+            "vlm_pool": self._vlm.describe(),
+        }
+
     def _run_task(self, task: str) -> None:
         self._mission_id = uuid.uuid4().hex[:12]
         self._tools.reset_task()
@@ -166,6 +182,7 @@ class V2VlmAgentNode(Node):
                 "mission_deadline_s": float(self.get_parameter("mission_deadline_s").value),
                 "search_timeout_sec": float(self.get_parameter("search_timeout_sec").value),
                 "perception_mode": self._tools.perception_mode,
+                "amostragem": self._amostragem(),
             }
         )
         self._vlm.reset_stats()

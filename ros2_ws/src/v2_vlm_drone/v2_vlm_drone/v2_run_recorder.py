@@ -57,6 +57,9 @@ def _ler_config_sim(root: Path) -> dict[str, Any]:
         world = cfg.get("world") or {}
         people = cfg.get("people") or {}
         out["terrain"] = str(world.get("terrain", "") or "")
+        # parametros de amostragem do lado do simulador (`manifest.config.amostragem`, #89)
+        camera = (cfg.get("sensors") or {}).get("camera") or {}
+        out["amostragem"] = {"camera_hz": camera.get("frequency"), "render_hz": world.get("render_hz")}
         out["ground_truth_dir"] = str(world.get("ground_truth_dir", "") or "")
         out["people_count"] = int(people.get("count", 0) or 0)
         out["people_animated"] = bool(people.get("animated", False))

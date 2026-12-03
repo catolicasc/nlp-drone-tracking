@@ -434,6 +434,17 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
 
 
 # ---------------------------------------------------------------- manifest
+def _campo_amostragem(config: dict[str, Any], started: dict[str, Any]) -> dict[str, Any]:
+    """`config.amostragem` (ADITIVO, #89): parametros efetivos de amostragem da missao. O recorder traz os do
+    `sim.yaml` (`camera_hz`, `render_hz`) em `config.amostragem`; o agente traz os seus em `started.amostragem`
+    (o evento vence). Uma reconstrucao preserva o que o manifest anterior ja tinha. Sem nenhum dos dois (run
+    anterior a #89) o campo nao aparece."""
+    da_config = config.get("amostragem")
+    do_started = started.get("amostragem")
+    am = {**(da_config if isinstance(da_config, dict) else {}), **(do_started if isinstance(do_started, dict) else {})}
+    return {"amostragem": am} if am else {}
+
+
 def campos_de_validade(config: dict[str, Any], gt_problema: str, yolo_conf_min: float | None) -> dict[str, Any]:
     """Decisoes de validade tomadas ANTES do builder e que o disco nao guarda (#66, achado 1 do guardiao):
     `config.ground_truth.problema` (str, `""` se o GT valeu; texto que vira o motivo `ground_truth: ...`) e
@@ -815,6 +826,7 @@ def build_manifest(
             "vlm_pool": started.get("vlm_pool"),
             "yolo_confirm_vlm": started.get("yolo_confirm_vlm"),
             "limites": config.get("limites") or started.get("limits") or {},
+            **_campo_amostragem(config, started),
             "max_steps": max_steps,
             "perception_mode": perception_mode,
             "orcamento_s": orcamento_s,

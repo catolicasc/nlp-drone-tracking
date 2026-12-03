@@ -24,7 +24,7 @@ from v2_vlm_drone.vlm_client import (  # noqa: E402
 )
 
 PARAMS = {"max_steps": 25, "min_alt_m": 0.5, "max_alt_m": 10.0, "max_radius_m": 15.0,
-          "mission_deadline_s": 600.0, "mission_wall_cap_s": 3600.0, "search_timeout_sec": 180.0}
+          "mission_deadline_s": 600.0, "mission_wall_cap_s": 3600.0, "search_timeout_sec": 180.0, "setpoint_rate_hz": 20.0}
 
 
 def chamada(nome, **args):
@@ -75,6 +75,7 @@ class VlmFalso:
 
 class ToolsFalsas:
     perception_mode, yolo_conf, yolo_confirm_vlm, setpoints_clamped = "yolo_only", 0.5, False, 0
+    image_max_age_s = 3.0
 
     def __init__(self, estoura_no_passo=None):
         self.estoura_no_passo, self.passo, self._done, self._result = estoura_no_passo, 0, False, None
@@ -464,3 +465,23 @@ def test_tool_desconhecida_do_provedor_nao_vai_ao_topico_nem_ao_log_e_o_despacho
     assert tools.chamadas[0][0] == "xx_k3y-x1"                      # o despacho ainda recebeu (e rejeitou) o nome
     resumo = node._memory.summary()
     assert "k3y-x1" not in resumo and "xx_[chave]" in resumo        # so na memoria local, redigido
+
+
+def test_started_registra_a_amostragem_efetiva_e_o_manifest_a_leva_com_a_camera_do_recorder():
+    """#89: `started.amostragem` (agente) + `config.amostragem` do recorder (camera/render do sim.yaml) viram
+    `manifest.config.amostragem`; o evento vence e o manifest nao perde o que o recorder trouxe."""
+    node = _no(VlmFalso([chamada("complete_task", summary="ok", success=True)]), ToolsFalsas())
+    node._run_task("procure pessoas")
+    am = node.eventos[0]["amostragem"]
+    assert {"settle_sec_padrao", "step_deg_padrao", "search_timeout_sec", "max_steps", "image_max_age_s",
+            "yolo_model", "yolo_conf", "vlm_model", "vlm_pool"} <= set(am)
+    assert (am["settle_sec_padrao"], am["step_deg_padrao"], am["search_timeout_sec"], am["max_steps"]) == (1.0, 45.0, 180.0, 25)
+    assert am["image_max_age_s"] == 3.0 and am["yolo_conf"] == 0.5
+    ev = [{**e, "_t": 1_000_000.0 + i} for i, e in enumerate(node.eventos)]
+    gt = {"seed": 7, "victims": [{"x": 5.0, "y": 4.0, "z": 0.3}], "people_static": [], "people_animated_count": 0}
+    m = rm.build_manifest(
+        campanha="c", run="run_001_7", seed=7, condicao="yolo_only", eventos=ev, pose_rows=[], range_rows=[],
+        ground_truth=gt, config={"amostragem": {"camera_hz": 15, "render_hz": 30}}, commit_tracking="x",
+        t0_wall=1_000_000.0, t1_wall=1_000_000.0 + len(ev),
+    )
+    assert m["config"]["amostragem"] == {**am, "camera_hz": 15, "render_hz": 30}

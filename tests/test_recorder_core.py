@@ -269,3 +269,14 @@ def test_agl_min_igual_no_recorder_e_na_reconstrucao_com_leitura_de_0_2996(tmp_p
     original = manifest(tmp_path, "run_001_7")
     recon = rec.reconstruir(run)
     assert original["seguranca"]["agl_min_m"] == recon["seguranca"]["agl_min_m"] == 0.3
+
+
+def test_recorder_le_camera_e_render_do_sim_yaml_para_config_amostragem(tmp_path):
+    """#89: `_ler_config_sim` entrega `amostragem.camera_hz` (sensors.camera.frequency) e `render_hz` (world.render_hz)."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("yaml")
+    from v2_vlm_drone.v2_run_recorder import _ler_config_sim
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "sim.yaml").write_text(
+        "world:\n  terrain: ''\n  render_hz: 30\nsensors:\n  camera:\n    frequency: 15\npeople:\n  count: 0\n", encoding="utf-8")
+    assert _ler_config_sim(tmp_path)["amostragem"] == {"camera_hz": 15, "render_hz": 30}

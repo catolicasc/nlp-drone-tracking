@@ -227,3 +227,12 @@ def test_config_reconstrucao_so_emite_origens_do_vocabulario_documentado_no_sche
     for origens in rec.ORIGENS.values():
         for origem in origens:
             assert f"`{origem}`" in texto, origem
+
+
+def test_reconstrucao_preserva_config_amostragem_do_manifest_anterior(run):
+    """#89: campo aditivo `config.amostragem` do manifest anterior sobrevive a reconstrucao."""
+    arq = run / "manifest.json"
+    antes = json.loads(arq.read_text(encoding="utf-8"))
+    antes["config"]["amostragem"] = {"camera_hz": 15, "render_hz": 30, "settle_sec_padrao": 1.0}
+    arq.write_text(json.dumps(antes), encoding="utf-8")
+    assert rec.reconstruir(run)["config"]["amostragem"] == {"camera_hz": 15, "render_hz": 30, "settle_sec_padrao": 1.0}
