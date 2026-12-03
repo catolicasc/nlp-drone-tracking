@@ -588,6 +588,27 @@ def test_guarda_de_exclusao_so_bloqueia_candidato_elegivel_do_ira():
     assert sp.needle_collisions([exato, usda, backup], nomes + ["F_Medical_01/F_Medical_01.usda"]) == []
 
 
+def test_guarda_reproduz_a_selecao_do_loader_do_ira_primeiro_arquivo_por_subpasta():
+    """Issue #64, item 4: so o primeiro .usd/.usda de cada subpasta (diretorios ignorados) e candidato do IRA."""
+    pasta = "https://cdn/Isaac/People/Characters/F_Medical_01"
+    nomes = ["F_Medical_01/F_Medical_01.usd"]
+
+    def colisoes(entradas):
+        escolhido = sp.ira_first_asset(pasta + "/", entradas)
+        return sp.needle_collisions([escolhido] if escolhido else [], nomes)
+
+    # `.usda` listado primeiro: o IRA o seleciona e a agulha do `.usd` o casaria -> bloqueia
+    assert colisoes([("F_Medical_01.usda", False), ("F_Medical_01.usd", False)]) == [pasta + "/F_Medical_01.usda"]
+    # `.usd` primeiro e `.usda` depois: o IRA seleciona so o `.usd` (o pedido) -> nao bloqueia
+    assert sp.ira_first_asset(pasta, [("F_Medical_01.usd", False), ("F_Medical_01.usda", False)]) == pasta + "/F_Medical_01.usd"
+    assert colisoes([("F_Medical_01.usd", False), ("F_Medical_01.usda", False)]) == []
+    # entrada-diretorio com o mesmo sufixo (`F_Medical_01.usda/`) e ignorada pelo loader -> nao bloqueia
+    assert colisoes([("F_Medical_01.usda", True), ("F_Medical_01.usd", False)]) == []
+    # `.usd.backup`/textura antes do `.usd` nao contam; extensao em maiuscula conta; sem arquivo valido -> None
+    assert sp.ira_first_asset(pasta, [("a.usd.backup", False), ("t.png", False), ("README", False), ("F.USDA", False)]) == pasta + "/F.USDA"
+    assert sp.ira_first_asset(pasta, [("t.png", False), ("sub.usd", True)]) is None
+
+
 # ----------------------------------------------------- item 5: seed nula nao lanca TypeError
 def test_victims_seed_nula_usa_o_mesmo_default_no_planejador_e_no_gt():
     gt, _ = _gt_module()

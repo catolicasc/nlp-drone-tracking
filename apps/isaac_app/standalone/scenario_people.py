@@ -123,8 +123,28 @@ def ira_eligible(url: str) -> bool:
     return str(url).lower().endswith(IRA_ASSET_EXT)
 
 
+def ira_first_asset(folder_url: str, entries: Sequence[tuple[str, bool]]) -> str | None:
+    """Reproduz a selecao do IRA 1.7.10 dentro de UMA subpasta de `Characters`.
+
+    Fonte: `isaacsim.replicator.agent.core/scene_assembly/base_loader.py`, `_read_assets_from_directory` e
+    `_find_first_asset_in_folder` (linhas ~208-302; chamado por `character_loader.py` ~410-414): o loader NAO e
+    recursivo e devolve apenas o PRIMEIRO arquivo da subpasta cuja extensao (apos o ultimo ponto, minuscula) e `usd`
+    ou `usda`, na ordem da listagem do `omni.client`; entradas que podem ter filhos (diretorios) sao puladas.
+    So depois o filtro `character_asset_exclude` (substring) age sobre os assets assim escolhidos. Logo, so esse
+    arquivo e candidato: um `.usda` listado depois do `.usd` (ou uma pasta chamada `X.usda`) nunca e sorteado.
+    `entries` = pares `(relative_path, e_diretorio)` na ordem da listagem; devolve a URL ou None."""
+    base = folder_url.rstrip("/")
+    for nome, e_diretorio in entries:
+        if e_diretorio:
+            continue
+        ponto = nome.rfind(".")
+        if ponto != -1 and nome[ponto + 1:].lower() in ("usd", "usda"):
+            return f"{base}/{nome}"
+    return None
+
+
 def needle_collisions(urls: Sequence[str], names: Sequence[str]) -> list[str]:
-    """Candidatos ELEGIVEIS do IRA que o filtro `agulha in url` excluiria SEM serem o asset exato pedido (ex.: a
+    """`urls` = os assets que o IRA realmente seleciona (um por subpasta, ver `ira_first_asset`). Candidatos ELEGIVEIS que o filtro `agulha in url` excluiria SEM serem o asset exato pedido (ex.: a
     agulha `/F_Medical_01.usd` casa com `.../F_Medical_01.usda`, que o IRA tambem sorteia). Como o filtro do IRA
     e por substring e nao da para ancorar o fim, o app confere a lista de candidatos e aborta se houver colisao
     (o usuario lista ambos). Entradas inelegiveis (`.usd.backup`) nunca bloqueiam o boot (issue #59, item 4)."""
