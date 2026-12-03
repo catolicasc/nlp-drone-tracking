@@ -16,7 +16,10 @@ from std_msgs.msg import String
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
-from .vlm_client import ERRO_TIPO_INFRA_VLM, VlmClient, VlmClientError, VlmIndisponivelError
+from .vlm_client import (
+    ERRO_TIPO_INFRA_VLM, PrazoMissaoExcedido, VlmClient, VlmClientError, VlmIndisponivelError, VlmRequisicaoError,
+    redigir_segredos,
+)
 
 
 class V2VlmAgentNode(Node):
@@ -147,6 +150,9 @@ class V2VlmAgentNode(Node):
             float(self.get_parameter("mission_deadline_s").value),
             float(self.get_parameter("mission_wall_cap_s").value),
         )
+        # o cliente confere o prazo antes/depois de cada backoff e tentativa (#63 item 2)
+        self._vlm.guarda_prazo = self._tools.deadline_exceeded
+        self._vlm.prazo_restante = self._tools.deadline_remaining
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt(self._tools.perception_mode)},
@@ -161,77 +167,99 @@ class V2VlmAgentNode(Node):
         ]
 
         try:
-            max_steps = int(self.get_parameter("max_steps").value)
-            for step in range(1, max_steps + 1):
-                estourou, motivo = self._tools.deadline_exceeded()
-                if estourou:
-                    self._publish_status({"event": "timeout_tempo", "motivo": motivo})
-                    self._finish({"event": "finished", "success": False, "timeout": "tempo",
-                                  "summary": f"Missão encerrada por orçamento de tempo: {motivo}"})
-                    return
-                self._publish_status({"event": "vlm_step", "step": step, "max_steps": max_steps})
-                response = self._chat_for_next_tool(messages)
-                assistant = self._vlm.assistant_message(response)
-                messages.append(assistant)
-
-                tool_calls = self._extract_tool_calls(assistant)
-                if not tool_calls:
-                    content = assistant.get("content") or ""
-                    self._publish_status(
-                        {
-                            "event": "no_tool_call",
-                            "content": content,
-                            "hint": "O VLM deve finalizar usando complete_task.",
-                        }
-                    )
-                    break
-
-                for call in tool_calls:
-                    function = call.get("function") or {}
-                    name = str(function.get("name", ""))
-                    raw_args = function.get("arguments") or "{}"
-                    try:
-                        args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                    except json.JSONDecodeError as exc:
-                        result = json.dumps({"ok": False, "error": f"JSON inválido: {exc}"}, ensure_ascii=False)
-                    else:
-                        result = self._tools.execute(name, args)
-                    self._publish_status({"event": "tool_result", "tool": name, "result": result})
-                    if self._native_tools_supported:
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call.get("id", name),
-                                "name": name,
-                                "content": result,
-                            }
-                        )
-                    else:
-                        messages.append(
-                            {
-                                "role": "user",
-                                "content": f"Resultado da tool {name}: {result}\nEscolha a próxima tool em JSON.",
-                            }
-                        )
-                    if self._tools.task_done:
-                        self._finish({"event": "finished", **(self._tools.task_result or {})})
-                        return
-
-            if not self._tools.task_done:
-                self._finish(
-                    {
-                        "event": "finished",
-                        "success": False,
-                        "summary": "Missão terminou sem complete_task do VLM.",
-                    }
-                )
+            self._laco_da_missao(messages)
+        except PrazoMissaoExcedido as exc:  # estourou dentro do cliente (backoff/tentativa): nenhuma tool roda
+            self._encerrar_por_prazo(exc.motivo)
         except VlmIndisponivelError as exc:
             self._finish_infra_vlm(exc)
         except Exception as exc:  # noqa: BLE001
-            self._finish({"event": "error", "success": False, "error": str(exc)})
+            self._finish({"event": "error", "success": False, "error": redigir_segredos(str(exc))})
         finally:
             with self._lock:
                 self._busy = False
+
+    def _laco_da_missao(self, messages: list[dict[str, Any]]) -> None:
+        """Passos VLM -> tools ate `complete_task`/`safe_abort`, orcamento de tempo ou `max_steps`."""
+        max_steps = int(self.get_parameter("max_steps").value)
+        for step in range(1, max_steps + 1):
+            if self._prazo_estourado():
+                return
+            self._publish_status({"event": "vlm_step", "step": step, "max_steps": max_steps})
+            response = self._chat_for_next_tool(messages)
+            assistant = self._vlm.assistant_message(response)
+            messages.append(assistant)
+
+            tool_calls = self._extract_tool_calls(assistant)
+            if not tool_calls:
+                content = assistant.get("content") or ""
+                self._publish_status(
+                    {
+                        "event": "no_tool_call",
+                        "content": content,
+                        "hint": "O VLM deve finalizar usando complete_task.",
+                    }
+                )
+                break
+            if self._despachar_tools(tool_calls, messages):
+                return
+
+        if not self._tools.task_done:
+            self._finish(
+                {
+                    "event": "finished",
+                    "success": False,
+                    "summary": "Missão terminou sem complete_task do VLM.",
+                }
+            )
+
+    def _prazo_estourado(self) -> bool:
+        """Confere o orcamento da missao; se estourou, encerra com `timeout_tempo` e devolve True."""
+        estourou, motivo = self._tools.deadline_exceeded()
+        if estourou:
+            self._encerrar_por_prazo(motivo)
+        return estourou
+
+    def _encerrar_por_prazo(self, motivo: str) -> None:
+        """`timeout_tempo` com a base do relogio usada; os desfechos VLM ja observados seguem em `mission_stats`."""
+        _, base = self._tools.mission_elapsed()
+        self._publish_status({"event": "timeout_tempo", "motivo": motivo, "base": base})
+        self._finish({"event": "finished", "success": False, "timeout": "tempo",
+                      "summary": f"Missão encerrada por orçamento de tempo: {motivo}"})
+
+    def _despachar_tools(self, tool_calls: list[dict[str, Any]], messages: list[dict[str, Any]]) -> bool:
+        """Executa as tools do passo; devolve True se a missao terminou (fim da tarefa ou prazo)."""
+        for call in tool_calls:
+            if self._prazo_estourado():  # o prazo pode ter estourado durante o chat/backoff: nao despacha
+                return True
+            function = call.get("function") or {}
+            name = str(function.get("name", ""))
+            raw_args = function.get("arguments") or "{}"
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except json.JSONDecodeError as exc:
+                result = json.dumps({"ok": False, "error": f"JSON inválido: {exc}"}, ensure_ascii=False)
+                self._publicar_tool_result(name, result)
+            else:
+                result = self._executar_tool(name, args)
+            if self._native_tools_supported:
+                messages.append({"role": "tool", "tool_call_id": call.get("id", name), "name": name, "content": result})
+            else:
+                messages.append(
+                    {"role": "user", "content": f"Resultado da tool {name}: {result}\nEscolha a próxima tool em JSON."}
+                )
+            if self._tools.task_done:
+                self._finish({"event": "finished", **(self._tools.task_result or {})})
+                return True
+        return False
+
+    def _publicar_tool_result(self, name: str, result: str) -> None:
+        self._publish_status({"event": "tool_result", "tool": name, "result": result})
+
+    def _executar_tool(self, name: str, args: dict[str, Any]) -> str:
+        """Executa a tool e publica o `tool_result` (caminho unico do laco e do encerramento por infra)."""
+        result = self._tools.execute(name, args)
+        self._publicar_tool_result(name, result)
+        return result
 
     def _finish_infra_vlm(self, exc: VlmIndisponivelError) -> None:
         """VLM fora do ar apos retentativas e rotacao (#62): tenta pousar com seguranca e encerra com `erro_tipo`.
@@ -240,12 +268,13 @@ class V2VlmAgentNode(Node):
         """
         self.get_logger().error(f"VLM indisponivel ({exc.tipo}): {exc}")
         try:
-            abort = self._tools.execute("safe_abort", {"reason": f"VLM indisponivel ({exc.tipo})"})
+            self._executar_tool("safe_abort", {"reason": f"VLM indisponivel ({exc.tipo})"})
         except Exception as abort_exc:  # noqa: BLE001 - o encerramento da missao nao pode depender do aborto
             self.get_logger().warning(f"safe_abort apos falha do VLM falhou: {abort_exc}")
-            abort = json.dumps({"ok": False, "error": str(abort_exc)}, ensure_ascii=False)
-        self._publish_status({"event": "tool_result", "tool": "safe_abort", "result": abort})
-        self._finish({"event": "error", "success": False, "error": str(exc),
+            self._publicar_tool_result(
+                "safe_abort", json.dumps({"ok": False, "error": redigir_segredos(str(abort_exc))}, ensure_ascii=False)
+            )
+        self._finish({"event": "error", "success": False, "error": redigir_segredos(str(exc)),
                       "erro_tipo": ERRO_TIPO_INFRA_VLM, "vlm_tipo": exc.tipo})
 
     def _finish(self, payload: dict[str, Any]) -> None:
@@ -264,6 +293,9 @@ class V2VlmAgentNode(Node):
 
     @staticmethod
     def _tools_not_supported(exc: VlmClientError) -> bool:
+        """Incompatibilidade de protocolo: SO erro de requisicao 4xx (nunca 5xx/infra, #63 item 4)."""
+        if not isinstance(exc, VlmRequisicaoError) or not 400 <= exc.status < 500:
+            return False
         text = str(exc).lower()
         return "does not support tools" in text or "tools are not supported" in text
 
@@ -271,6 +303,8 @@ class V2VlmAgentNode(Node):
         if self._native_tools_supported:
             try:
                 return self._vlm.chat(messages, tools=tool_schemas(self._tools.perception_mode))
+            except (VlmIndisponivelError, PrazoMissaoExcedido):
+                raise  # infra e prazo encerram a missao; o texto do 5xx nunca aciona a troca de protocolo
             except VlmClientError as exc:
                 if not self._tools_not_supported(exc):
                     raise

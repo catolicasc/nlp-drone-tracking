@@ -26,7 +26,7 @@ from .frame_pose import FrameRegistro, PoseBuffer
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
 from .tool_defs import VISUAL_VLM_TOOLS
-from .vlm_client import VlmClient, VlmIndisponivelError
+from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmIndisponivelError
 from .waits import esperar
 from .yolo_detector import DetectorIndisponivel, YoloPersonDetector
 
@@ -233,6 +233,12 @@ class V2RosTools:
             return True, f"teto de parede excedido ({wall:.0f}s > {self._mission_wall_cap_s:.0f}s; clock de simulacao parado?)"
         return False, ""
 
+    def deadline_remaining(self) -> float | None:
+        """Segundos que restam do orcamento da missao (base do relogio da missao); None sem orcamento."""
+        if self._mission_t0_mono is None or self._mission_deadline_s is None:
+            return None
+        return self._mission_deadline_s - self.mission_elapsed()[0]
+
     def _mark_search(self) -> float:
         """Inicio de uma busca/varredura: devolve o t0 monotonico (o que `_safety_status` recebe) e guarda
         o t0 de simulacao para que `search_timeout_sec` conte na MESMA base do orcamento da missao."""
@@ -270,8 +276,8 @@ class V2RosTools:
             result = handler(args)
             self._memory.add_action(f"{name}({args}) -> {result[:220]}")
             return result
-        except VlmIndisponivelError:
-            raise  # VLM fora do ar nao vira "tool falhou": o agente encerra a missao como infra_vlm (#62)
+        except (VlmIndisponivelError, PrazoMissaoExcedido):
+            raise  # VLM fora do ar / prazo estourado nao viram "tool falhou": o agente encerra a missao (#62, #63)
         except Exception as exc:  # noqa: BLE001
             erro: dict[str, Any] = {"ok": False, "error": str(exc)}
             if name in DETECTION_TOOLS:  # excecao tambem segue o contrato estavel das tools de deteccao

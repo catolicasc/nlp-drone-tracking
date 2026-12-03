@@ -18,7 +18,9 @@ pytest.importorskip("mavros_msgs")
 from v2_vlm_drone import run_manifest as rm  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.v2_vlm_agent_node import V2VlmAgentNode  # noqa: E402
-from v2_vlm_drone.vlm_client import VlmIndisponivelError  # noqa: E402
+from v2_vlm_drone.vlm_client import (  # noqa: E402
+    PrazoMissaoExcedido, VlmClientError, VlmIndisponivelError, VlmRequisicaoError,
+)
 
 PARAMS = {"max_steps": 25, "min_alt_m": 0.5, "max_alt_m": 10.0, "max_radius_m": 15.0,
           "mission_deadline_s": 600.0, "mission_wall_cap_s": 3600.0, "search_timeout_sec": 180.0}
@@ -66,6 +68,7 @@ class ToolsFalsas:
 
     def __init__(self, estoura_no_passo=None):
         self.estoura_no_passo, self.passo, self._done, self._result = estoura_no_passo, 0, False, None
+        self.estourou = False  # prazo estourado "por fora" (relogio simulado avancou durante o backoff)
 
     task_done = property(lambda self: self._done)
     task_result = property(lambda self: self._result)
@@ -78,10 +81,15 @@ class ToolsFalsas:
 
     def deadline_exceeded(self):
         self.passo += 1
+        if self.estourou:
+            return True, "orcamento de tempo excedido (601s simulacao > 600s)"
         return (self.estoura_no_passo is not None and self.passo >= self.estoura_no_passo), "orcamento de tempo excedido (601s)"
 
+    def deadline_remaining(self):
+        return 1.0
+
     def mission_elapsed(self):
-        return 12.0, "parede"
+        return 12.0, "simulacao" if self.estourou else "parede"
 
     def execute(self, name, args):
         self.chamadas = getattr(self, "chamadas", []) + [(name, args)]
@@ -141,7 +149,7 @@ def test_missao_publica_mission_id_em_todos_os_eventos_e_complete_task_invalido_
 
 def test_orcamento_de_tempo_encerra_o_laco_com_timeout_tempo():
     vlm = VlmFalso([chamada("takeoff", z=3), chamada("hover", duration_sec=1), chamada("hover", duration_sec=1)])
-    node = _no(vlm, ToolsFalsas(estoura_no_passo=3))
+    node = _no(vlm, ToolsFalsas(estoura_no_passo=5))  # 2 conferencias por passo (laco + antes da tool)
     node._run_task("procure pessoas")
     ev = node.eventos
     assert ev[-1]["event"] == "finished" and ev[-1]["timeout"] == "tempo" and ev[-1]["success"] is False
@@ -198,3 +206,65 @@ def test_erro_comum_do_laco_nao_vira_infra_vlm():
     node = _no(VlmFalso([RuntimeError("bug")]), ToolsFalsas())
     node._run_task("procure pessoas")
     assert node.eventos[-1]["event"] == "error" and "erro_tipo" not in node.eventos[-1]
+
+
+# ------------------------------------------------------------ #63: prazo dentro das retentativas (item 2)
+
+def test_prazo_estourado_durante_o_chat_nao_despacha_a_tool_e_publica_timeout_tempo_com_a_base():
+    tools = ToolsFalsas()
+
+    class VlmQueEstoura(VlmFalso):
+        def chat(self, messages, **kw):
+            r = super().chat(messages, **kw)
+            tools.estourou = True  # o backoff do cliente fez o relogio simulado passar de 600 s
+            return r
+
+    node = _no(VlmQueEstoura([chamada("complete_task", summary="ok", success=True)]), tools)
+    node._run_task("procure pessoas")
+    ev = node.eventos
+    assert not hasattr(tools, "chamadas")  # nenhuma tool executada
+    t = next(e for e in ev if e["event"] == "timeout_tempo")
+    assert t["base"] == "simulacao" and "601s" in t["motivo"]
+    assert ev[-1]["event"] == "finished" and ev[-1]["timeout"] == "tempo" and ev[-1]["success"] is False
+    assert ev[-2]["event"] == "mission_stats" and ev[-2]["vlm_calls"] == 1  # desfecho VLM preservado
+    assert _manifest(ev)["resultado"]["termino"] == "timeout_tempo"
+
+
+def test_prazo_estourado_dentro_do_cliente_encerra_como_timeout_tempo_sem_infra():
+    tools = ToolsFalsas()
+    node = _no(VlmFalso([PrazoMissaoExcedido("orcamento de tempo excedido (601s simulacao > 600s)")]), tools)
+    node._run_task("procure pessoas")
+    assert not hasattr(tools, "chamadas")
+    assert node.eventos[-1]["timeout"] == "tempo" and "erro_tipo" not in node.eventos[-1]
+    assert any(e["event"] == "timeout_tempo" for e in node.eventos)
+
+
+# ------------------------------------------------------------ #63: infra antes do modo JSON (item 4) e chaves (item 3)
+
+def test_503_com_texto_de_compatibilidade_nao_aciona_o_modo_json_e_segue_o_caminho_infra_vlm():
+    texto = "does not support tools"
+    vlm = VlmFalso([VlmIndisponivelError(f"VLM indisponivel (http_503): {texto}", "http_503"),
+                    chamada("complete_task", summary="x", success=True)])
+    node = _no(vlm, ToolsFalsas())
+    node._run_task("procure pessoas")
+    assert not any(e["event"] == "tool_mode" for e in node.eventos)
+    assert node.eventos[-1]["erro_tipo"] == "infra_vlm" and vlm.roteiro  # a 2a resposta nunca foi pedida
+
+
+def test_4xx_de_requisicao_sem_tools_ainda_troca_para_o_modo_json():
+    vlm = VlmFalso([VlmRequisicaoError("VLM HTTP 400: does not support tools", 400),
+                    chamada("complete_task", summary="x", success=False)])
+    node = _no(vlm, ToolsFalsas())
+    node._run_task("procure pessoas")
+    assert any(e["event"] == "tool_mode" for e in node.eventos) and node._native_tools_supported is False
+    assert node.eventos[-1]["terminal_tool"] == "complete_task"
+    # texto igual em erro que NAO e de requisicao (generico ou 5xx) nao troca
+    assert V2VlmAgentNode._tools_not_supported(VlmClientError("does not support tools")) is False
+    assert V2VlmAgentNode._tools_not_supported(VlmRequisicaoError("does not support tools", 503)) is False
+
+
+def test_erro_do_laco_sai_em_status_sem_token_com_aparencia_de_chave():
+    segredo = "AIzaSyFICTICIA0123456789abcdefghijk"
+    node = _no(VlmFalso([RuntimeError(f"algo falhou com {segredo}")]), ToolsFalsas())
+    node._run_task("procure pessoas")
+    assert segredo not in json.dumps(node.eventos) and "[chave]" in node.eventos[-1]["error"]

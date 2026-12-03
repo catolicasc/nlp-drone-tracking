@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone.vlm_client import (  # noqa: E402
-    ERRO_TIPO_INFRA_VLM, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError, eh_desfecho_infra,
+    ERRO_TIPO_INFRA_VLM, PrazoMissaoExcedido, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
+    eh_desfecho_infra, redigir_segredos,
 )
 
 OK_BODY = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
@@ -481,3 +482,93 @@ def test_from_env_le_retentativas_de_infra(env):
     env.setenv("LVLM_INFRA_BACKOFF_S", "1.5")
     cfg = VlmClient.from_env().config
     assert (cfg.infra_retentativas, cfg.infra_backoff_s) == (5, 1.5)
+
+
+# ---------------------------------------------------------------- #63: prazo, malformadas sem chave, transporte
+
+def test_prazo_estoura_durante_o_backoff_e_nenhuma_nova_tentativa_sai(fake):
+    srv = fake([(503, {"error": "high demand"}, 0), (200, OK_BODY, 0)])
+    c, rel = pool_infra(srv.url, ["KEY-A"])
+    agora = {"sim": 599.0}
+    c.guarda_prazo = lambda: (agora["sim"] > 600.0, f"orcamento de tempo excedido ({agora['sim']:.0f}s simulacao > 600s)")
+    c.prazo_restante = lambda: 600.0 - agora["sim"]
+    dormiu = []
+
+    def dorme(s):
+        dormiu.append(s)
+        agora["sim"] += 2.0  # o relogio simulado avanca durante o backoff
+
+    c._sleep = dorme
+    with pytest.raises(PrazoMissaoExcedido, match="601s simulacao"):
+        c.chat(MSG)
+    assert dormiu == [1.0]  # o sleep de 2 s foi LIMITADO ao prazo restante
+    assert len(srv.requisicoes) == 1 and [a["outcome"] for a in c.attempts] == ["http_503"]
+
+
+def test_prazo_ja_estourado_nem_tenta_a_chamada(fake):
+    srv = fake([])
+    c = cliente(srv.url)
+    c.guarda_prazo = lambda: (True, "orcamento de tempo excedido")
+    with pytest.raises(PrazoMissaoExcedido):
+        c.chat(MSG)
+    assert srv.requisicoes == [] and c.calls == 0
+
+
+CHAVE_FICTICIA = "AIzaSyFICTICIA0123456789abcdefghijk"
+
+
+@pytest.mark.parametrize("corpo,nome", [
+    ({"error": "x", "echo": CHAVE_FICTICIA, CHAVE_FICTICIA: 1}, "json_sem_choices"),
+    (f"isto nao e json {CHAVE_FICTICIA} sk-live_ABCDEFGH12345678", "texto_nao_json"),
+])
+def test_resposta_malformada_apos_503_nao_expoe_chave_na_excecao(fake, corpo, nome):
+    srv = fake([(503, {"error": "high demand"}, 0), (200, corpo, 0)])
+    c, _ = pool_infra(srv.url, ["KEY-A"])
+    with pytest.raises(VlmClientError) as ei:
+        c.chat(MSG)
+    msg = str(ei.value) + repr(ei.value.__cause__)
+    assert CHAVE_FICTICIA not in msg and "sk-live_ABCDEFGH12345678" not in msg
+    assert [a["outcome"] for a in c.attempts][0] == "http_503"
+
+
+def test_redigir_segredos_cobre_prefixos_e_tokens_longos():
+    for tok in ("sk-proj-abcdefgh1234", "AIzaSyXXXXXXXXXXXXXXXXXXXX", "Bearer abc.def", "a" * 40):
+        assert tok not in redigir_segredos(f"falha {tok} fim") and "[chave]" in redigir_segredos(f"falha {tok} fim")
+    assert redigir_segredos("VLM HTTP 503: UNAVAILABLE") == "VLM HTTP 503: UNAVAILABLE"
+
+
+def _patch_urlopen(monkeypatch, efeito):
+    import urllib.request as ur
+    monkeypatch.setattr(ur, "urlopen", efeito)
+
+
+def test_remote_disconnected_e_infra_url_error_e_nao_registra_ok(monkeypatch):
+    import http.client
+
+    def abre(*a, **k):
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    _patch_urlopen(monkeypatch, abre)
+    c, _ = pool_infra("http://x/v1", ["KEY-A"], retentativas=1)
+    with pytest.raises(VlmIndisponivelError) as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "url_error" and [a["outcome"] for a in c.attempts] == ["url_error", "url_error"]
+
+
+def test_timeout_ao_ler_o_corpo_do_503_continua_http_503_e_e_retentado(monkeypatch):
+    import io
+    import urllib.error
+
+    class CorpoQueExpira(io.BytesIO):
+        def read(self, *a):
+            raise TimeoutError("read timed out")
+
+    def abre(*a, **k):
+        raise urllib.error.HTTPError("http://x", 503, "Service Unavailable", {}, CorpoQueExpira())
+
+    _patch_urlopen(monkeypatch, abre)
+    c, rel = pool_infra("http://x/v1", ["KEY-A"], retentativas=1)
+    with pytest.raises(VlmIndisponivelError) as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "http_503" and rel.dormiu == [2.0]  # retentou; o 5xx ja conhecido foi mantido
+    assert [a["outcome"] for a in c.attempts] == ["http_503", "http_503"]
