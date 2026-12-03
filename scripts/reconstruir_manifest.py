@@ -6,6 +6,8 @@ Entradas (todas dentro do diretorio da run, que NUNCA e alterado alem do manifes
   ground_truth.json snapshot do GT usado na run
   pose.csv          trajetoria
   range_down.csv    AGL (opcional)
+  gt_frames.jsonl   (opcional) pareamento quadro analisado <-> instancias do GT feito pelo gravador (#104): sem ele
+                    (run anterior a #104) vale o `instancias` do proprio `tool_result` e o manifest nao tem `gt_por_frame`
   manifest.json     (opcional) manifest anterior: so a configuracao que o status.log nao guarda
                     (`config`, `commit_tracking`, `condicao`, qualidade do /clock) e reaproveitada;
                     `config.ground_truth.problema` e `config.yolo_conf_min` (#66) sao LIDOS dele; manifest anterior
@@ -42,8 +44,8 @@ from v2_vlm_drone.run_manifest import (  # noqa: E402
     SEPARADOR_MOTIVOS, build_manifest, gt_motivo_recalculavel, seed_do_run,
 )
 from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run tem UM parser, ao lado do escritor)
-    CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, FormatoRunErro,
-    ler_pose_csv, ler_range_csv, ler_status_log,
+    CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, GT_FRAMES_ARQUIVO, FormatoRunErro,
+    ler_gt_frames, ler_pose_csv, ler_range_csv, ler_status_log,
 )
 
 BACKUP = "manifest.anterior.json"
@@ -59,7 +61,7 @@ class ReconstrucaoErro(RuntimeError):
     pass
 
 
-def _lendo(leitor, caminho: Path) -> list[dict[str, Any]]:
+def _lendo(leitor, caminho: Path) -> list[dict[str, Any]] | None:
     """Chama um `ler_*` do core e traduz o erro de formato (arquivo e linha) para `ReconstrucaoErro`."""
     try:
         return leitor(caminho)
@@ -192,8 +194,8 @@ def reconstruir(
             seed = seed_do_run(run_dir.name)
         except ValueError as exc:
             raise ReconstrucaoErro(f"seed desconhecida: sem manifest anterior e {exc}") from exc
-    arquivos = antigo.get("arquivos") or [n for n in ("pose.csv", "range_down.csv", "status.log", "ground_truth.json")
-                                           if (run_dir / n).is_file()]
+    arquivos = antigo.get("arquivos") or [n for n in ("pose.csv", "range_down.csv", "status.log", "ground_truth.json",
+                                                      GT_FRAMES_ARQUIVO) if (run_dir / n).is_file()]
     return build_manifest(
         campanha=str(antigo.get("campanha") or run_dir.parent.name),
         run=run_dir.name,
@@ -212,6 +214,7 @@ def reconstruir(
         orcamento_s=float(orcamento_s if orcamento_s is not None else config.get("orcamento_s", ORCAMENTO_S_C01)),
         yolo_conf_min=piso,
         arquivos=arquivos,
+        gt_frames=_lendo(ler_gt_frames, run_dir / GT_FRAMES_ARQUIVO),
         projecao=_projecao(Path(raiz), str(config.get("terrain") or ""), str(config.get("sim_yaml_sha256") or "")),
         **t,
     )

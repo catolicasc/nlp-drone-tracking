@@ -1,8 +1,9 @@
 """No ROS 2 observador que grava uma execucao em runs/<campanha>/run_NNN_<seed>/.
 
 Nao altera o agente: assina /v2/status (eventos do v2_vlm_agent),
-/mavros/local_position/pose (pose.csv), /drone/range_down (range_down.csv) e
-/clock (tempo de simulacao, se existir). Ao receber `finished`/`error` monta o
+/mavros/local_position/pose (pose.csv), /drone/range_down (range_down.csv),
+/people/poses (pedestres.csv), /drone/camera/instances (GT por instancia, casado com os quadros analisados pelo
+agente, `gt_frames.jsonl`; #104) e /clock (tempo de simulacao, se existir). Ao receber `finished`/`error` monta o
 manifest.json (schema em .zcode/skills/experimentos/references/manifest-schema.md)
 com `run_manifest.build_manifest` e encerra o run. Um run por missao: a
 proxima tarefa em /v2/task abre um novo diretorio.
@@ -23,13 +24,15 @@ from typing import Any
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import Range
 from std_msgs.msg import String
+from vision_msgs.msg import Detection2DArray
 
 from . import cena_dinamica
 from . import ground_truth as gt_mod
 from .projecao_alvo import contexto_do_repositorio
+from .pareamento_gt import ESPERA_S_PADRAO
 from .run_manifest import commit_curto, sha256_arquivo
 from .run_recorder_core import RunRecorderCore
 
@@ -72,6 +75,8 @@ def _ler_config_sim(root: Path) -> dict[str, Any]:
         out["perfil_cenario"] = (cfg.get("scenario") or {}).get("profile")
         out["raio_voo_m"] = gt_mod.raio_voo_m(cfg)
         out["cena_hash"] = gt_mod.cena_hash(people, gt_mod.carregar_heightmap(root, out["terrain"]), gt_mod.perfil_cena(cfg))
+        # topico do GT por instancia da configuracao EFETIVA: a mesma regra do escritor (anotador no Isaac), #104
+        out["topico_instancias"] = cena_dinamica.topico_instancias(cfg)
     except Exception as exc:  # noqa: BLE001
         out["aviso"] = f"sim.yaml nao lido: {exc}"
     return out
@@ -92,6 +97,10 @@ class RunRecorder(Node):
         self.declare_parameter("pose_topic", "/mavros/local_position/pose")
         self.declare_parameter("range_topic", "/drone/range_down")
         self.declare_parameter("poses_topic", cena_dinamica.TOPICO_POSES)
+        # "" = o topico do sim.yaml efetivo (`cena_dinamica.topico_instancias`, a regra do escritor); so se sobrepoe de proposito
+        self.declare_parameter("instances_topic", "")
+        # espera (s de tempo de SIMULACAO, no carimbo do proprio fluxo de GT) pelas instancias de um quadro ja analisado
+        self.declare_parameter("espera_gt_s", ESPERA_S_PADRAO)
         self.declare_parameter("pose_hz", 5.0)
         # Protocolo c01: orcamento de 600 s de simulacao e YOLO conf >= 0,5. Em pilotos (c00) use
         # `-p yolo_conf_min:=0.0` para nao invalidar runs com YOLO_CONF menor.
@@ -130,8 +139,14 @@ class RunRecorder(Node):
             yolo_conf_min=(float(self.get_parameter("yolo_conf_min").value) or None),
             log=self.get_logger().info,
             projecao=projecao,
+            espera_gt_s=float(self.get_parameter("espera_gt_s").value),
         )
 
+        topico_gt = str(self.get_parameter("instances_topic").value) or str(
+            config.get("topico_instancias") or cena_dinamica.TOPICO_INSTANCIAS)
+        # RELIABLE com fila longa (a mesma assinatura que o agente tinha): GT perdido no transporte viraria quadro `expirado`
+        self.create_subscription(Detection2DArray, topico_gt, self._on_instancias,
+                                 QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE))
         self.create_subscription(String, str(self.get_parameter("status_topic").value), self._on_status, 50)
         self.create_subscription(PoseStamped, str(self.get_parameter("pose_topic").value), self._on_pose, qos_profile_sensor_data)
         self.create_subscription(Range, str(self.get_parameter("range_topic").value), self._on_range, qos_profile_sensor_data)
@@ -142,7 +157,8 @@ class RunRecorder(Node):
         gt, path, problema = self._carregar_ground_truth()
         self.get_logger().info(
             f"Gravador pronto | campanha={campanha} seed={self._seed} condicao={self._core.condicao} "
-            f"| dir={campanha_dir} | commit={self._core.commit or '?'}"
+            f"| dir={campanha_dir} | commit={self._core.commit or '?'} | GT por instancia em {topico_gt} "
+            f"(espera {float(self.get_parameter('espera_gt_s').value):g} s)"
         )
         if problema:
             self.get_logger().warn(
@@ -195,6 +211,10 @@ class RunRecorder(Node):
             self.get_logger().warn(str(exc))
             return
         self._core.on_pedestres(t_sim, pedestres, time.time())
+
+    def _on_instancias(self, msg: Detection2DArray) -> None:
+        chave = cena_dinamica.chave_quadro(msg.header.stamp.sec, msg.header.stamp.nanosec)
+        self._core.on_instancias(chave, cena_dinamica.instancias_da_mensagem(msg.detections))
 
     def _on_status(self, msg: String) -> None:
         try:

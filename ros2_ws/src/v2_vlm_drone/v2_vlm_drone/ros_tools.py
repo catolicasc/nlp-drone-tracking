@@ -15,7 +15,6 @@ from mavros_msgs.srv import CommandBool, SetMode
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import BatteryState, CameraInfo, Image
-from vision_msgs.msg import Detection2DArray
 
 try:  # /clock so existe quando o Isaac/PX4 publica tempo de simulacao
     from rosgraph_msgs.msg import Clock
@@ -48,7 +47,7 @@ from .frame_pose import (
 from .image_utils import png_data_url_com_caixas, png_data_url_from_image
 from .memory import V2Memory
 from .relogio_missao import RelogioMissao
-from .status_events import INSTANCIAS_CAMPO, INSTANCIAS_CHAVE_NS_CAMPO, json_sem_campos_so_gravador
+from .status_events import INSTANCIAS_CHAVE_NS_CAMPO, json_sem_campos_so_gravador
 from .tool_defs import (
     ABORT_CAMPO_ACEITO_SERVICO,
     ABORT_CAMPO_LAND_ACEITO,
@@ -99,7 +98,6 @@ def clamp(value: float, lo: float, hi: float) -> float:
 # Limiar de confianca do YOLO fixado pelo protocolo c01 (conf >= 0,5); default da tool e
 # registrado em `started`/`manifest.config.yolo_conf` e conferido pelo scorer.
 YOLO_CONF_C01 = 0.5
-_INSTANCIAS_MAX_QUADROS = 64   # quadros do GT por instancia (#93) guardados para o pareamento com a imagem analisada
 DETECTION_TOOLS = ("detect_person_in_frame", "scan_for_people", "search_for_target")
 
 # Vocabulario do aborto de seguranca (#63 item 1; documentado em docs/gravacao_runs.md)
@@ -138,9 +136,6 @@ class V2RosTools:
     _pose_hist: PoseBuffer | None = None
     _frame_pose_max_age_s: float = 1.0
     mission_id: str | None = None             # id da missao em curso (o agente/baseline o define; vai na evidencia, #92)
-    # GT por quadro (#93): lista de `instancias` por carimbo do image_raw (ns), so os ultimos `_INSTANCIAS_MAX_QUADROS`;
-    # None = o topico /drone/camera/instances nunca chegou (c01 ou Isaac sem o anotador)
-    _instancias_quadro: dict[int, list[dict[str, Any]]] | None = None
     _camera_info: dict[str, Any] | None = None  # intrinsecos EFETIVOS (ultimo /drone/camera/camera_info), #92
     _yolo_conf: float = YOLO_CONF_C01
     # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
@@ -224,7 +219,6 @@ class V2RosTools:
         node.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_best_effort)
         node.create_subscription(Image, "/drone/camera/image_raw", self._on_image, 10)
         node.create_subscription(CameraInfo, "/drone/camera/camera_info", self._on_camera_info, 10)
-        node.create_subscription(Detection2DArray, cena_dinamica.TOPICO_INSTANCIAS, self._on_instancias, 100)
         node.create_subscription(BatteryState, "/mavros/battery", self._on_battery, 10)
         if Clock is not None:
             node.create_subscription(Clock, "/clock", self._on_clock, 10)
@@ -389,35 +383,13 @@ class V2RosTools:
     def _on_camera_info(self, msg: CameraInfo) -> None:
         self._camera_info = {**intrinsecos_de_camera_info(msg), "t_recepcao_wall_s": time.time()}
 
-    def _on_instancias(self, msg: Detection2DArray) -> None:
-        """GT por quadro do Isaac (#93): guarda a lista de `instancias` sob a chave do carimbo do `image_raw` do mesmo
-        quadro (`cena_dinamica.chave_quadro`); o resultado de percepcao a busca pela chave do frame ANALISADO."""
-        if self._instancias_quadro is None:
-            self._instancias_quadro = {}
-        chave = cena_dinamica.chave_quadro(msg.header.stamp.sec, msg.header.stamp.nanosec)
-        lista = []
-        for d in msg.detections:
-            if d.results:
-                c = d.bbox.center.position
-                item = cena_dinamica.instancia_de_deteccao(
-                    d.id, d.results[0].hypothesis.class_id, c.x, c.y, d.bbox.size_x, d.bbox.size_y)
-                if item is not None:
-                    lista.append(item)
-        self._instancias_quadro[chave] = lista
-        while len(self._instancias_quadro) > _INSTANCIAS_MAX_QUADROS:
-            del self._instancias_quadro[next(iter(self._instancias_quadro))]
-
-    def _instancias_do_frame(self, image: Image) -> dict[str, Any]:
-        """Campos de `instancias` para o resultado de percepcao: o GT do MESMO quadro da imagem analisada. Topico nunca
-        recebido = {} (a confirmacao cai em `sem_gt_por_frame`); recebido mas sem a chave deste quadro = so a chave
-        (`instancias_chave_ns`), tambem `sem_gt_por_frame`: nunca se usa o "ultimo recebido" de outro quadro."""
-        if self._instancias_quadro is None:
-            return {}
-        chave = cena_dinamica.chave_quadro(image.header.stamp.sec, image.header.stamp.nanosec)
-        achada = next((k for k in cena_dinamica.chaves_candidatas(chave) if k in self._instancias_quadro), None)
-        if achada is None:
-            return {INSTANCIAS_CHAVE_NS_CAMPO: chave}
-        return {INSTANCIAS_CAMPO: self._instancias_quadro[achada], INSTANCIAS_CHAVE_NS_CAMPO: chave}
+    @staticmethod
+    def _chave_do_frame(image: Image) -> dict[str, Any]:
+        """GT por quadro (#93, #104): o agente SO carimba o quadro analisado (`instancias_chave_ns` = `header.stamp` do
+        `image_raw` em ns, `cena_dinamica.chave_quadro`). Quem assina `/drone/camera/instances` e junta as `instancias` do
+        mesmo carimbo, com espera limitada, e o gravador (`pareamento_gt`); o agente nao as le, entao a ordem de chegada
+        pela ponte nao muda o criterio e o GT nem passa por aqui (so-gravador, R8)."""
+        return {INSTANCIAS_CHAVE_NS_CAMPO: cena_dinamica.chave_quadro(image.header.stamp.sec, image.header.stamp.nanosec)}
 
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()
@@ -781,7 +753,7 @@ class V2RosTools:
             frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=round(idade, 2),
             frame_t_sim_fonte=frame["t_sim_fonte"], frame_t_origem_s=frame["t_origem"],
             frame_base_origem=frame["base_origem"],
-            **self._instancias_do_frame(image),
+            **self._chave_do_frame(image),
             **self._pose_metadata(frame["pose"], frame.get("pose_motivo", "")),
         )
 

@@ -620,18 +620,22 @@ recepção (`associacao=recepcao`, a mais próxima não posterior à recepção 
 `associacao`, `t_origem_s`, `base_origem` e `t_recepcao_mono_s` para medir latência. Sem pose confiável: `pose=null` + motivo. A re-projeção atual (`projecao_alvo`) ainda assume drone nivelado (só yaw); usar o
 quaternion completo é trabalho futuro.
 
-**GT por frame (contrato; quem grava é a issue #93).** O resultado da tool de percepção (cada observação positiva, ou o
-resultado de `detect_person_in_frame`) pode trazer `instancias = [{prim, classe, bbox}]`: as pessoas visíveis **no mesmo
-quadro**; `prim` = caminho USD, `classe` ∈ {`vitima`, `pedestre`}, `bbox` = caixa 2D justa do anotador em pixels
-`[x1, y1, x2, y2]`. Vocabulário e IoU mínimo (0,5, pré-registrado): `status_events.py` (`INSTANCIAS_CAMPO`,
-`INSTANCIA_CLASSE_*`, `IOU_INSTANCIA_MIN`).
+**GT por frame (contrato; quem grava é a issue #93, quem casa com o quadro é o gravador, #104).** Cada confirmação lida pelo
+`run_manifest` tem `instancias = [{prim, classe, bbox}]`: as pessoas visíveis **no mesmo quadro**; `prim` = caminho USD,
+`classe` ∈ {`vitima`, `pedestre`}, `bbox` = caixa 2D justa do anotador em pixels `[x1, y1, x2, y2]`. As `instancias` vêm do
+**casamento do gravador** (`gt_frames.jsonl`, ver "GT por instância"); a tool de percepção só traz a chave do quadro
+(`instancias_chave_ns`) e o `instancias` embutido em um `tool_result` é ignorado quando o gravador casou (run anterior à #104,
+sem `gt_frames.jsonl`, ainda lê o campo do resultado). Vocabulário e IoU mínimo (0,5, pré-registrado): `status_events.py`
+(`INSTANCIAS_CAMPO`, `INSTANCIA_CLASSE_*`, `IOU_INSTANCIA_MIN`).
 
 **Manifest** (`deteccao.confirmacoes[]`, campos aditivos, só quando a tool trouxe `confirmacao`; runs da c01 reconstruídas
 continuam idênticas: a identidade confirmada compara **duas reconstruções** do mesmo `status.log`, a do builder anterior à
 #92 e a atual, byte a byte; a reconstrução difere do `manifest.json` gravado na época, por metadados de reconstrução e campos
 legados recalculados): `posture`, `box`, `box_origem`, `abstain`, `classe_instancia`, `criterio_classe` e, quando classificada
 por instância, `instancia_prim` e `iou_instancia`. `deteccao.abstencoes` = nº de observações em abstenção.
-Classificação:
+`deteccao.gt_por_frame = {analisados, casados, perdidos, expirados}` (#104) = cobertura do GT por instância nos quadros
+realmente analisados (`analisados = casados + perdidos + expirados`; ausente em run anterior à #104; o agregador valida tipos
+e a soma em `--validar`). Classificação:
 
 - **com `instancias`** (`criterio_classe = instancia`): a instância de maior IoU com `box` decide; IoU ≥ 0,5 com `vitima` →
   `classe=verdadeira`; com `pedestre` → `falso_positivo` (`classe_instancia=pedestre`); nenhuma instância ≥ 0,5 →
@@ -732,16 +736,40 @@ continua sendo o de `status_events.py`).
   Medido em headless (`scripts/v2_gt_dinamico_check.sh`, subscrição RELIABLE do `image_raw`): 322 mensagens de
   instâncias para 322 imagens em 20 s; 309/321 com carimbo idêntico em ns, os outros 12 a 1 ns (arredondamento do
   tempo do quadro). Por isso o pareamento aceita ±`TOLERANCIA_CHAVE_NS` (2 ns); quadros distam ≥ 1 ms.
-- **Transporte Isaac → `ros_tools`** (`ros_tools._on_instancias`/`_instancias_do_frame`): o agente assina o tópico,
-  guarda as últimas 64 listas por **chave de quadro** (`cena_dinamica.chave_quadro` = `header.stamp` em ns) e, em cada
-  percepção, anexa ao resultado o campo `instancias` (lista `{prim, classe, bbox [x1, y1, x2, y2]}` do contrato de
-  `status_events`, só `vitima`/`pedestre`) do quadro da **imagem analisada**, mais `instancias_chave_ns`. Nunca se usa
-  "a última mensagem recebida": quadro sem mensagem fica sem o campo (`classe_instancia = sem_gt_por_frame`); tópico
-  que nunca chegou (c01) idem. Lista vazia = GT válido, ninguém visível. O `run_manifest` classifica a confirmação
-  por IoU contra essa lista (#92). Teste de ida e volta: `tests/test_instancias_quadro.py` (escritor sintético =
-  `cena_dinamica.instancias_do_quadro`, leitor = `instancia_da_caixa`).
+- **Fluxo (#104): Isaac → tópico → gravador casa por carimbo → manifest; o agente só carimba.** O agente **não assina**
+  `/drone/camera/instances` (a subscrição e o buffer de 64 quadros saíram de `ros_tools`): em cada percepção o resultado traz
+  só `instancias_chave_ns` = `cena_dinamica.chave_quadro` (`header.stamp` do `image_raw` analisado, em ns), que vai a
+  `/v2/status` e nunca ao VLM (R8). O `v2_run_recorder` assina o tópico (`cena_dinamica.instancias_da_mensagem` converte
+  `Detection2DArray` → `{prim, classe, bbox [x1, y1, x2, y2]}`, só `vitima`/`pedestre`) e o `pareamento_gt.PareadorGt`
+  (núcleo puro) casa cada quadro analisado com as instâncias do mesmo carimbo (`chaves_candidatas`: exata, depois ±1 e ±2 ns).
+  Antes, o agente consultava **uma vez** antes da inferência e a ordem de chegada pela ponte DDS decidia se o quadro era
+  pontuado por IoU ou por projeção (achado 1 da revisão da #93); agora a imagem e o GT se esperam:
+  - **`casado`**: as instâncias do carimbo chegaram (antes do `tool_result` ou até `espera_gt_s` depois; lista vazia = GT
+    válido, ninguém visível);
+  - **`expirado`**: a espera esgotou sem elas. A espera é de tempo de **simulação** medido no carimbo do próprio fluxo de GT
+    (o quadro expira quando chega uma mensagem de GT com carimbo ≥ quadro + `espera_gt_s`), sem relógio de parede nem
+    `/clock` (a `publish_clock` pode estar desligada); ao fechar o run, o que ainda esperava expira. Parâmetro do recorder
+    `-p espera_gt_s:=2.0` (**padrão 2 s**; `pareamento_gt.ESPERA_S_PADRAO`); o resultado não depende de quando o `tool_result`
+    chega (testado com todas as ordens, `tests/test_pareamento_gt.py`);
+  - **`perdido`**: não há par possível: o carimbo é mais antigo que a **retenção** do gravador (4096 mensagens ≈ 4,5 min a
+    15 Hz; GT nunca publicado e GT descartado não se distinguem) ou o quadro foi analisado sem carimbo (uma vez por análise).
+  O desfecho de cada quadro (uma linha por carimbo distinto) vai para **`gt_frames.jsonl`** da run (`run_recorder_core.
+  GT_FRAMES_ARQUIVO`/`ler_gt_frames`: `{chave_ns, estado, instancias}`), criado em todo run do recorder (vazio sem
+  percepção) e listado em `arquivos`. `build_manifest(gt_frames=...)` lê dele as `instancias` de cada confirmação (pela
+  `instancias_chave_ns` do item; quadro sem par = `sem_gt_por_frame`, projeção declarada) e calcula
+  `deteccao.gt_por_frame`; `scripts/reconstruir_manifest.py` o relê (reconstrução idêntica). A c01 (anotador desligado)
+  fica com `casados = 0` e `expirados` = quadros analisados.
+  Lista vazia = GT válido; nunca se usa "a última mensagem recebida". O `run_manifest` classifica a confirmação por IoU contra
+  a lista (#92). Teste de ida e volta: `tests/test_instancias_quadro.py` (escritor sintético =
+  `cena_dinamica.instancias_do_quadro`, leitor = `instancias_da_mensagem` + `instancia_da_caixa`); casamento e manifest:
+  `tests/test_pareamento_gt.py`, `tests/test_gt_pareado_gravador.py`.
+- **Tópico (#104)**: `cena_dinamica.topico_instancias(cfg)` = `/<sensors.camera.namespace>/<instances.topic>` do `sim.yaml`
+  efetivo (padrão `/drone/camera/instances`), a **mesma** função no escritor (`anotador_instancias.setup_instancias`) e nos
+  leitores (`v2_run_recorder`, que grava o tópico em `config.topico_instancias` e aceita `-p instances_topic:=` para
+  sobrepor; `scripts/v2_gt_dinamico_check.py`, com `--topico`). Mudar `instances.topic` não deixa mais o GT publicado sem
+  leitor (`tests/test_topico_instancias.py`). `main.py` usa as constantes de classe do contrato (`cena_dinamica.CLASSE_*`).
 - `sensors.camera.instances: {enabled, topic, hz}`; `hz > 0` decima por tempo de simulação (quadros sem par ficam sem
-  GT); desligado = o anotador nem é criado (c01).
+  GT e saem `expirado`); desligado = o anotador nem é criado (c01).
 
 ### Trajetória dos pedestres → `/people/poses` e `pedestres.csv`
 
@@ -757,8 +785,9 @@ continua sendo o de `status_events.py`).
 
 ### Isolamento do ground truth (issue #101, bloqueante da c02)
 
-O GT por instância existe **só para o gravador**. O resultado completo da tool de percepção traz `instancias`
-(`{prim, classe, bbox}` do anotador) e `instancias_chave_ns`; se o modelo os lesse, veria a classe e a caixa da vítima.
+O GT por instância existe **só para o gravador**. Desde a #104 o agente nem o recebe: o resultado da tool de percepção traz
+só `instancias_chave_ns` (o carimbo do quadro); `instancias` (`{prim, classe, bbox}` do anotador) é do gravador. O filtro
+continua valendo como defesa em profundidade (e cobre a chave); se o modelo os lesse, veria a classe e a caixa da vítima.
 Fonte única: `status_events.CAMPOS_SO_GRAVADOR = {instancias, instancias_chave_ns}` (`instancias_chave_ns` é o carimbo do
 quadro do GT, só serve ao pareamento e denuncia que há GT; nenhum outro campo do resultado é GT: `confirmacao`, `yolo` e
 `vlm` são a percepção do próprio agente). O filtro é `status_events.sem_campos_so_gravador` (puro, recursivo: dicts e
@@ -766,7 +795,7 @@ listas, inclusive `observations[]` de `scan_for_people`/`search_for_target` e `f
 
 | Destino | Conteúdo | Por quê |
 | --- | --- | --- |
-| `/v2/status` → evento `tool_result` (gravador, manifest, `status.log`) | resultado **completo**, com `instancias` | o `run_manifest` classifica a confirmação pela instância de maior IoU (`classe_instancia`) |
+| `/v2/status` → evento `tool_result` (gravador, manifest, `status.log`) | resultado **completo**, com `instancias_chave_ns` | o gravador casa a chave com o GT e o `run_manifest` classifica a confirmação pela instância de maior IoU (`classe_instancia`) |
 | histórico de mensagens do VLM (`messages`, ramo de tools nativas e ramo JSON) | cópia **sem** `CAMPOS_SO_GRAVADOR` (`V2VlmAgentNode._para_o_modelo`) | o modelo decide só pelo que percebe |
 | memória (`V2Memory.add_action`/`add_finding`, que vira prompt) | resumo do resultado **sem** `CAMPOS_SO_GRAVADOR`; findings só com a descrição da percepção | idem |
 | quadro anotado enviado ao VLM no híbrido | só as caixas numeradas do YOLO (`anotacao_caixas`) | a caixa do GT nunca é desenhada |
@@ -775,9 +804,10 @@ listas, inclusive `observations[]` de `scan_for_people`/`search_for_target` e `f
 `ros_tools.execute` devolve sempre o resultado completo; quem decide o que o modelo lê é o agente, por um único caminho
 (`_para_o_modelo`). O guard **R8** (`tests/test_arquitetura.py`) reprova qualquer `messages.append` em
 `v2_vlm_agent_node.py` que use `result` fora de `_para_o_modelo`, e `tests/test_isolamento_gt.py` roda a cadeia real
-(`execute` → `_perceive_person` com `instancias` pareadas → agente → cliente VLM falso) nas três tools, nos três modos
-e nos dois protocolos: o histórico, a memória e o quadro anotado não têm instância, prim, classe do GT nem coordenadas
-de caixa do GT, e o `tool_result` publicado tem `instancias`. Campo novo só-gravador = entrar em `CAMPOS_SO_GRAVADOR`
+(`execute` → `_perceive_person` → agente → cliente VLM falso → `RunRecorderCore` com o GT do Isaac) nas três tools, nos três
+modos e nos dois protocolos, também com uma regressão simulada em que o agente volta a trazer `instancias`: o histórico, a
+memória e o quadro anotado não têm instância, prim, classe do GT, coordenadas de caixa do GT nem a chave do quadro, o
+`tool_result` publicado tem a chave e o gravador casa o quadro (`gt_por_frame.casados = 1`). Campo novo só-gravador = entrar em `CAMPOS_SO_GRAVADOR`
 (o teste e o guard passam a cobri-lo sem outra mudança).
 
 ### Perfil `c02` (`config/sim.yaml`)

@@ -24,8 +24,21 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 from vision_msgs.msg import Detection2DArray
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ros2_ws" / "src" / "v2_vlm_drone"))
+RAIZ = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 from v2_vlm_drone import cena_dinamica as cd  # noqa: E402
+from v2_vlm_drone import ground_truth as gt  # noqa: E402
+
+
+def topico_instancias_efetivo(sobreposto: str = "") -> str:
+    """Topico do GT por instancia: `--topico` se dado; senao o do sim.yaml EFETIVO (perfil aplicado), a MESMA regra do
+    escritor no Isaac e do gravador (`cena_dinamica.topico_instancias`, #104)."""
+    if sobreposto:
+        return sobreposto
+    import yaml    # PyYAML so existe no ambiente ROS do WSL, onde o script roda; falta = erro claro, nunca topico adivinhado
+
+    cfg = yaml.safe_load((RAIZ / "config" / "sim.yaml").read_text(encoding="utf-8")) or {}
+    return cd.topico_instancias(gt.aplicar_perfil(cfg))
 
 
 def _ns(stamp) -> int:
@@ -33,8 +46,9 @@ def _ns(stamp) -> int:
 
 
 class Escuta(Node):
-    def __init__(self) -> None:
+    def __init__(self, topico_instancias: str = cd.TOPICO_INSTANCIAS) -> None:
         super().__init__("v2_gt_dinamico_check")
+        self.topico_instancias = topico_instancias
         self.imagens: list[int] = []
         self.instancias: list[tuple[int, int, str]] = []        # (carimbo, n deteccoes, frame_id)
         self.classes: Counter[str] = Counter()
@@ -47,7 +61,7 @@ class Escuta(Node):
         # carimbos contaria perda de transporte como dessincronia
         self.create_subscription(Image, "/drone/camera/image_raw", self._img,
                                  QoSProfile(depth=400, reliability=ReliabilityPolicy.RELIABLE))
-        self.create_subscription(Detection2DArray, cd.TOPICO_INSTANCIAS, self._inst, qos_profile_sensor_data)
+        self.create_subscription(Detection2DArray, topico_instancias, self._inst, qos_profile_sensor_data)
         self.create_subscription(String, cd.TOPICO_POSES, self._poses, 10)
 
     def _img(self, m: Image) -> None:
@@ -81,7 +95,7 @@ def _taxa(ts: list[float]) -> str:
 def _relatorio(n: Escuta, segundos: float) -> None:
     print(f"== janela de {segundos:g} s ==")
     print(f"image_raw: {len(n.imagens)} msgs ({_taxa(n.t_pub['image'])})")
-    print(f"{cd.TOPICO_INSTANCIAS}: {len(n.instancias)} msgs ({_taxa(n.t_pub['instances'])}), "
+    print(f"{n.topico_instancias}: {len(n.instancias)} msgs ({_taxa(n.t_pub['instances'])}), "
           f"{sum(c for _s, c, _f in n.instancias)} deteccoes em {sum(1 for _s, c, _f in n.instancias if c)} msgs nao vazias")
     if n.instancias:
         vistos = set(n.imagens)
@@ -112,10 +126,12 @@ def _relatorio(n: Escuta, segundos: float) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--segundos", type=float, default=20.0)
+    ap.add_argument("--topico", default="", help="topico das instancias (padrao: o do sim.yaml efetivo, como o Isaac e o gravador)")
     ap.add_argument("--exigir", default="instances,poses", help="topicos que precisam receber mensagens (instances,poses ou vazio)")
     a = ap.parse_args()
+    topico = topico_instancias_efetivo(a.topico)    # antes do rclpy.init: perfil invalido aborta sem deixar o ROS aberto
     rclpy.init()
-    no = Escuta()
+    no = Escuta(topico)
     fim = time.monotonic() + a.segundos
     while time.monotonic() < fim and rclpy.ok():
         rclpy.spin_once(no, timeout_sec=0.2)

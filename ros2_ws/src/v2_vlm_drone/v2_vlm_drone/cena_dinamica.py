@@ -19,14 +19,16 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from .status_events import (
     INSTANCIA_BBOX, INSTANCIA_CLASSE, INSTANCIA_CLASSE_PEDESTRE, INSTANCIA_CLASSE_VITIMA, INSTANCIA_PRIM,
     INSTANCIAS_CLASSES,
 )
 
-TOPICO_INSTANCIAS = "/drone/camera/instances"
+CAMERA_NAMESPACE_PADRAO = "drone/camera"     # `sensors.camera.namespace`
+INSTANCIAS_TOPICO_PADRAO = "instances"       # `sensors.camera.instances.topic`
+TOPICO_INSTANCIAS = f"/{CAMERA_NAMESPACE_PADRAO}/{INSTANCIAS_TOPICO_PADRAO}"   # = `topico_instancias({})`
 TOPICO_POSES = "/people/poses"
 POSES_HZ_PADRAO = 2.0
 TOLERANCIA_PERIODO = 0.9      # fracao do periodo 1/hz que ja basta para publicar (jitter de quadros)
@@ -123,10 +125,37 @@ def instancias_do_anotador(data: Any, info: dict[str, Any] | None,
     return list(out.values())
 
 
+def topico_instancias(config: Mapping[str, Any] | None) -> str:
+    """Topico do GT por instancia da configuracao EFETIVA (`sensors.camera.namespace` + `instances.topic` do sim.yaml
+    com o perfil aplicado): a UNICA regra, usada pelo escritor (`anotador_instancias.setup_instancias`) e pelos leitores
+    (`v2_run_recorder`, `scripts/v2_gt_dinamico_check.py`), para que mudar `instances.topic` nunca deixe o GT publicado
+    sem leitor (#104, achado 3 da #93). Sem as chaves = `TOPICO_INSTANCIAS`."""
+    cam = ((config or {}).get("sensors") or {}).get("camera") or {}
+    ns = str(cam.get("namespace") or CAMERA_NAMESPACE_PADRAO).strip("/")
+    nome = str((cam.get("instances") or {}).get("topic") or INSTANCIAS_TOPICO_PADRAO).strip("/")
+    return f"/{ns}/{nome}"
+
+
+def instancias_da_mensagem(deteccoes: Iterable[Any]) -> list[dict[str, Any]]:
+    """Lado LEITOR do `Detection2DArray` de `/drone/camera/instances`: `msg.detections` (duck-typed: `id`,
+    `results[0].hypothesis.class_id`, `bbox.center.position.x/y`, `bbox.size_x/y`) -> lista `instancias` do contrato de
+    `status_events` ({prim, classe, bbox}); deteccao sem `results` ou de classe fora do protocolo (`pessoa_estatica`)
+    e descartada. Lista vazia = quadro valido sem ninguem visivel. Inverso de `instancias_do_quadro`."""
+    out: list[dict[str, Any]] = []
+    for d in deteccoes:
+        if not d.results:
+            continue
+        c = d.bbox.center.position
+        item = instancia_de_deteccao(d.id, d.results[0].hypothesis.class_id, c.x, c.y, d.bbox.size_x, d.bbox.size_y)
+        if item is not None:
+            out.append(item)
+    return out
+
+
 def chave_quadro(sec: int, nanosec: int) -> int:
     """Chave de pareamento quadro <-> instancias: o `header.stamp` do `image_raw` em ns (inteiro). O escritor
-    (anotador) carimba `/drone/camera/instances` com `carimbo(t_do_quadro)` e o leitor (`ros_tools`) busca as
-    instancias pela chave do carimbo da IMAGEM analisada, nunca pela "ultima mensagem recebida"."""
+    (anotador) carimba `/drone/camera/instances` com `carimbo(t_do_quadro)`; o agente (`ros_tools`) publica a chave da
+    IMAGEM analisada e o gravador (`pareamento_gt`) casa as instancias por ela, nunca pela "ultima mensagem recebida"."""
     return int(sec) * 1_000_000_000 + int(nanosec)
 
 

@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 
 from .confirmacao_instancia import caixa_px_valida, confirmacao_conta, instancia_da_caixa
 from .ground_truth import PREFIXO_PROBLEMA_SPAWN, pessoas_alvo, problema_de_spawn
+from .pareamento_gt import contagem_gt_por_frame, instancias_por_chave
 from .projecao_alvo import RAIO_ALVO_PADRAO_M, ContextoProjecao, projetar_pe
 from .status_events import (
     CLASSE_INSTANCIA_EMPATE,
@@ -30,7 +31,9 @@ from .status_events import (
     CRITERIO_CLASSE_INSTANCIA,
     CRITERIO_CLASSE_PROJECAO,
     ERRO_TIPO_INFRA_VLM,
+    GT_POR_FRAME_CAMPO,
     INSTANCIAS_CAMPO,
+    INSTANCIAS_CHAVE_NS_CAMPO,
     IOU_INSTANCIA_MIN,
 )
 from .tool_defs import ABORT_CAMPOS_ACEITO, CONFIRMACAO_CAMPO, POSTURA_CONFIRMADORA
@@ -165,6 +168,9 @@ def _decodificar(ev: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+decodificar_resultado = _decodificar   # o gravador decodifica o `tool_result` com o MESMO parser do manifest (#104)
+
+
 def _tool_ok(ev: dict[str, Any]) -> bool:
     """True so se o resultado decodifica e traz `ok is True` (contagem do nome da tool nao basta)."""
     r = _decodificar(ev)
@@ -263,6 +269,7 @@ def extrair_confirmacoes(
     *,
     perception_mode: str = "",
     conf_min: float = CONF_MIN_C01,
+    gt_instancias: dict[int, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Uma entrada por observacao POSITIVA das tools de deteccao (nao `observations[-1]`).
 
@@ -270,6 +277,11 @@ def extrair_confirmacoes(
     `frame_t_sim`) e a evidencia anexada a ele. Resultados com `ok != true`, observacoes
     negativas/com erro e JSON invalido nunca viram confirmacao. `elegivel` diz se a evidencia
     atinge o criterio do backend previsto; os demais sao `candidatos`, nao pontuados.
+
+    `gt_instancias` ({chave do quadro em ns: instancias}, `pareamento_gt.instancias_por_chave`) e o GT por frame casado
+    pelo GRAVADOR (#104): com ele, `instancias` de cada confirmacao vem SO dele, pela `instancias_chave_ns` do item
+    (quadro sem par = None = `sem_gt_por_frame`), e o campo `instancias` do `tool_result` e ignorado. Sem ele (`None`:
+    run anterior a #104, `status.log` sem `gt_frames.jsonl`) vale o `instancias` do proprio resultado (legado).
     """
     conf: list[dict[str, Any]] = []
     for ev in eventos:
@@ -316,7 +328,7 @@ def extrair_confirmacoes(
                 "confidence": item.get("confidence"),
                 "conf_yolo": _confianca_yolo(item),
                 CONFIRMACAO_CAMPO: item.get(CONFIRMACAO_CAMPO) if isinstance(item.get(CONFIRMACAO_CAMPO), dict) else None,
-                INSTANCIAS_CAMPO: item.get(INSTANCIAS_CAMPO),   # GT por frame (#93); None = ausente
+                INSTANCIAS_CAMPO: _instancias_do_item(item, gt_instancias),   # GT por frame (#93, casado no gravador #104)
                 "backend": item.get("backend"),
                 "vlm_confirmed": item.get("vlm_confirmed"),
                 "evidencia": evid.get("meta_path") if isinstance(evid, dict) else None,
@@ -324,6 +336,15 @@ def extrair_confirmacoes(
                 "motivo_inelegivel": motivo,
             })
     return conf
+
+
+def _instancias_do_item(item: dict[str, Any], gt_instancias: dict[int, list[dict[str, Any]]] | None) -> Any:
+    """`instancias` de uma observacao: do casamento do gravador pela chave do quadro (`None` = sem par) ou, sem casamento
+    (`gt_instancias is None`, run legada), o campo do proprio resultado."""
+    if gt_instancias is None:
+        return item.get(INSTANCIAS_CAMPO)
+    chave = item.get(INSTANCIAS_CHAVE_NS_CAMPO)
+    return gt_instancias.get(chave) if isinstance(chave, int) and not isinstance(chave, bool) else None
 
 
 # ---------------------------------------------------------------- relogios
@@ -556,6 +577,7 @@ def _classificar_confirmacoes(
     yolo_conf_min: float | None,
     fp_raio_m: float,
     projecao: ContextoProjecao | None = None,
+    gt_instancias: dict[int, list[dict[str, Any]]] | None = None,
 ) -> _Confirmacoes:
     """Confirmacoes e classificacao espacial (verdadeira / falso_positivo / nao_verificavel / sem pose).
 
@@ -565,7 +587,8 @@ def _classificar_confirmacoes(
     pessoas = pessoas_do_ground_truth(ground_truth)
     animadas = int((ground_truth or {}).get("people_animated_count", 0) or 0)
     conf_min = float(yolo_conf_min) if yolo_conf_min is not None else CONF_MIN_C01
-    todas = extrair_confirmacoes(eventos, t0_wall, perception_mode=perception_mode, conf_min=conf_min)
+    todas = extrair_confirmacoes(eventos, t0_wall, perception_mode=perception_mode, conf_min=conf_min,
+                                 gt_instancias=gt_instancias)
     confirmacoes = [c for c in todas if c["elegivel"]]
     candidatos = [c for c in todas if not c["elegivel"]]
     verdadeiras = fp = nao_verif = sem_pose = 0
@@ -860,10 +883,12 @@ def _confirmacao_do_manifest(c: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _bloco_deteccao(cls: _Confirmacoes, fp_raio_m: float) -> dict[str, Any]:
-    """Bloco `deteccao` do manifest: contagens por classe, erro de posicao, evidencias e listas."""
+def _bloco_deteccao(cls: _Confirmacoes, fp_raio_m: float, gt_frames: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Bloco `deteccao` do manifest: contagens por classe, erro de posicao, evidencias e listas; `gt_por_frame` (#104)
+    so quando o gravador casou o GT (`gt_frames`)."""
     confirmacoes, candidatos = cls.confirmacoes, cls.candidatos
     return {
+        **({} if gt_frames is None else {GT_POR_FRAME_CAMPO: contagem_gt_por_frame(gt_frames)}),
         "confirmadas": len(confirmacoes),
         "verdadeiras": cls.verdadeiras,
         "falsos_positivos": cls.fp,
@@ -927,21 +952,20 @@ def build_manifest(
     yolo_conf_min: float | None = CONF_MIN_C01,
     arquivos: list[str] | None = None,
     projecao: ContextoProjecao | None = None,
+    gt_frames: list[dict[str, Any]] | None = None,  # pareamento do gravador (`gt_frames.jsonl`, #104); None = run legada
 ) -> dict[str, Any]:
     """Monta o manifest. `eventos`: dicts de /v2/status com `_t` (parede, s) e, com /clock, `_ts` (simulacao).
     `projecao` (camera + heightmap, do recorder/reconstrucao) so vale p/ confirmacao estruturada sem GT por frame (#96)."""
     started = next((e for e in eventos if e.get("event") == "started"), {})
     finished = next((e for e in reversed(eventos) if e.get("event") in ("finished", "error")), {})
     stats = next((e for e in reversed(eventos) if e.get("event") == "mission_stats"), None)
-
     passos = max((int(e.get("step", 0)) for e in eventos if e.get("event") == "vlm_step"), default=0)
     max_steps = int(started.get("max_steps") or next((e.get("max_steps") for e in eventos if e.get("event") == "vlm_step"), 0) or 0)
     perception_mode = str(started.get("perception_mode", config.get("perception_mode", "")) or "")
-
     st = stats or {}
     termino = _termino(eventos, finished, passos, max_steps)
     rel = _relogios_da_run(clock, t0_sim, t1_sim, t0_mono, t1_mono, t0_wall, t1_wall)
-    cls = _classificar_confirmacoes(eventos, t0_wall, ground_truth, perception_mode, yolo_conf_min, fp_raio_m, projecao)
+    cls = _classificar_confirmacoes(eventos, t0_wall, ground_truth, perception_mode, yolo_conf_min, fp_raio_m, projecao, None if gt_frames is None else instancias_por_chave(gt_frames))
     motivos_invalida = _motivos_de_invalidez(
         invalida_motivo=invalida_motivo, gt_problema=gt_problema, ground_truth=ground_truth, pessoas=cls.pessoas,
         eventos=eventos, started=started, finished=finished, stats=stats, perception_mode=perception_mode,
@@ -1018,6 +1042,6 @@ def build_manifest(
             "setpoints_recusados": 0,
             "setpoints_clampados": int(st.get("setpoints_clamped", 0) or 0),
         },
-        "deteccao": _bloco_deteccao(cls, fp_raio_m),
+        "deteccao": _bloco_deteccao(cls, fp_raio_m, gt_frames),
         "arquivos": arquivos or ["pose.csv", "range_down.csv", "status.log"],
     }

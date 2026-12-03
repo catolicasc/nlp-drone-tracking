@@ -1,0 +1,178 @@
+"""Pareamento quadro <-> GT por instancia no GRAVADOR (issue #104, achado 1 da revisao da #93) — puro, so stdlib.
+
+O agente carimba o quadro que analisou (`instancias_chave_ns` = `header.stamp` do `image_raw` em ns) e deixa de assinar
+`/drone/camera/instances`; o gravador assina o topico e usa este modulo para juntar cada quadro analisado com as
+`instancias` do MESMO carimbo (`cena_dinamica.chaves_candidatas`: exata, depois +-1/+-2 ns). Assim a ordem de chegada
+pela ponte DDS (imagem antes ou depois do GT) nao muda o criterio com que o quadro e pontuado.
+
+Espera limitada em tempo de SIMULACAO, medida no carimbo do proprio fluxo de GT (a mesma base da chave do quadro, sem
+parede nem /clock): o quadro registrado sem par fica pendente ate (a) chegar a mensagem com o carimbo dele (`casado`),
+(b) o fluxo de GT avancar `espera_s` alem do carimbo do quadro sem que a mensagem aparecesse (`expirado`), ou (c) o run
+fechar (`expirado`). Quadro registrado quando o fluxo ja passou da espera nao fica pendente: a resposta e imediata e e a
+mesma que teria depois (o resultado nao depende de quando o `tool_result` chega).
+
+`perdido` = nao ha par possivel: o carimbo e mais antigo que a retencao do gravador (o GT pode ter existido e saido do
+buffer antes de o `tool_result` chegar; GT nunca publicado e GT descartado nao se distinguem), ou o quadro foi analisado
+sem carimbo. Contagem por QUADRO (carimbo distinto) + um `perdido` por analise sem carimbo: `analisados = casados +
+perdidos + expirados`. Lista de instancias vazia e GT valido (ninguem visivel), nunca ausencia.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+from .cena_dinamica import chaves_candidatas
+from .status_events import (
+    GT_ESTADO_CASADO, GT_ESTADO_EXPIRADO, GT_ESTADO_PERDIDO, GT_ESTADOS, GT_FRAMES_ANALISADOS, GT_FRAMES_CASADOS,
+    GT_FRAMES_EXPIRADOS, GT_FRAMES_PERDIDOS, INSTANCIAS_CHAVE_NS_CAMPO,
+)
+
+ESPERA_S_PADRAO = 2.0              # espera (s de SIMULACAO) pelas instancias de um quadro ja registrado
+RETENCAO_QUADROS_PADRAO = 4096     # mensagens de GT retidas: ~4,5 min a 15 Hz, bem mais que a latencia de um passo do VLM
+REGRESSAO_RELOGIO_S = 10.0         # carimbo que recua mais que isto = o Isaac reiniciou (tempo de simulacao zerou)
+_NS = 1_000_000_000
+
+
+@dataclass(frozen=True)
+class QuadroGt:
+    """Desfecho do pareamento de um quadro analisado: `chave_ns` None = analisado sem carimbo (sempre `perdido`);
+    `instancias` so no estado `casado` (lista vazia = GT valido, ninguem visivel)."""
+    chave_ns: int | None
+    estado: str
+    instancias: list[dict[str, Any]] | None = None
+
+
+def chaves_dos_resultados(resultado: dict[str, Any]) -> list[int | None]:
+    """Quadros que um resultado de tool de percepcao (decodificado) analisou: a chave de cada observacao da varredura/
+    busca (`observations[]`) ou a do proprio resultado (`detect_person_in_frame`). Observacao com erro (`ok` falso) nao
+    analisou quadro; analise sem `instancias_chave_ns` (agente sem carimbo) entra como None (vira `perdido`). Resultado
+    com `ok` != True nao analisou nada."""
+    if not isinstance(resultado, dict) or resultado.get("ok") is not True:
+        return []
+    obs = resultado.get("observations")
+    itens = [o for o in obs if isinstance(o, dict) and o.get("ok", True) is not False] if isinstance(obs, list) else [resultado]
+    chaves: list[int | None] = []
+    for it in itens:
+        chave = it.get(INSTANCIAS_CHAVE_NS_CAMPO)
+        if isinstance(chave, int) and not isinstance(chave, bool):
+            chaves.append(chave)
+        elif it is resultado or "frame_t_wall" in it:     # percepcao rodou (tem quadro) mas sem carimbo utilizavel
+            chaves.append(None)
+    return chaves
+
+
+class PareadorGt:
+    """Buffer de GT por carimbo + pendencias de quadros analisados. Sem relogio proprio (nada de parede): toda decisao
+    de tempo sai dos carimbos das mensagens de GT. Estado do run (`pendentes`, `resultados`) e zerado em `iniciar_run`;
+    o buffer de GT atravessa runs (quadros logo antes do `started` ainda podem ser analisados), mas e zerado se o
+    carimbo recua mais que `REGRESSAO_RELOGIO_S` (Isaac reiniciado: o tempo de simulacao recomecou)."""
+
+    def __init__(self, espera_s: float = ESPERA_S_PADRAO, retencao_quadros: int = RETENCAO_QUADROS_PADRAO) -> None:
+        if espera_s < 0 or retencao_quadros < 1:
+            raise ValueError(f"espera_s >= 0 e retencao_quadros >= 1 (veio {espera_s}, {retencao_quadros})")
+        self.espera_ns = round(float(espera_s) * _NS)
+        self.retencao = int(retencao_quadros)
+        self._buffer: dict[int, list[dict[str, Any]]] = {}
+        self._mais_novo: int | None = None          # maior carimbo recebido
+        self._descartado_ate: int | None = None     # maior carimbo que saiu do buffer por retencao
+        self.mensagens = 0                          # GT recebido (todo o tempo de vida, diagnostico)
+        self._pendentes: set[int] = set()
+        self._resultados: dict[int, QuadroGt] = {}
+        self._sem_chave = 0
+
+    # ------------------------------------------------------------ entradas
+    def iniciar_run(self) -> None:
+        """Run novo: zera pendencias e desfechos; o buffer de GT fica."""
+        self._pendentes = set()
+        self._resultados = {}
+        self._sem_chave = 0
+
+    def on_instancias(self, chave_ns: int, instancias: list[dict[str, Any]]) -> None:
+        """Uma mensagem de GT (`cena_dinamica.instancias_da_mensagem` do `header.stamp` = `chave_ns`): guarda, casa a
+        pendencia do mesmo carimbo e expira as pendencias que o fluxo ja deixou para tras."""
+        chave = int(chave_ns)
+        self.mensagens += 1
+        if self._mais_novo is not None and chave < self._mais_novo - round(REGRESSAO_RELOGIO_S * _NS):
+            self._buffer.clear()          # o tempo de simulacao recomecou: chaves antigas nao valem mais
+            self._mais_novo = self._descartado_ate = None
+        self._buffer[chave] = list(instancias)
+        self._mais_novo = chave if self._mais_novo is None else max(self._mais_novo, chave)
+        while len(self._buffer) > self.retencao:
+            velho = next(iter(self._buffer))      # o mais antigo recebido (o fluxo e crescente no carimbo)
+            del self._buffer[velho]
+            self._descartado_ate = velho if self._descartado_ate is None else max(self._descartado_ate, velho)
+        for cand in chaves_candidatas(chave):
+            if cand in self._pendentes:
+                self._resolver(cand, QuadroGt(cand, GT_ESTADO_CASADO, list(instancias)))
+        self._expirar()
+
+    def registrar_quadro(self, chave_ns: int | None) -> QuadroGt | None:
+        """Um quadro analisado pelo agente (`instancias_chave_ns` do `tool_result`; None = sem carimbo). Devolve o
+        desfecho se ja e definitivo (`casado`, `perdido` ou `expirado`) ou None se ficou pendente. Quadro repetido
+        (mesma chave analisada de novo) mantem o primeiro desfecho."""
+        if chave_ns is None:
+            self._sem_chave += 1
+            return QuadroGt(None, GT_ESTADO_PERDIDO)
+        chave = int(chave_ns)
+        if chave in self._resultados:
+            return self._resultados[chave]
+        if chave in self._pendentes:
+            return None
+        achada = next((c for c in chaves_candidatas(chave) if c in self._buffer), None)
+        if achada is not None:
+            return self._resolver(chave, QuadroGt(chave, GT_ESTADO_CASADO, list(self._buffer[achada])))
+        if self._mais_novo is not None and self._mais_novo >= chave + self.espera_ns:
+            if self._descartado_ate is not None and chave <= self._descartado_ate:
+                return self._resolver(chave, QuadroGt(chave, GT_ESTADO_PERDIDO))
+            return self._resolver(chave, QuadroGt(chave, GT_ESTADO_EXPIRADO))
+        self._pendentes.add(chave)
+        return None
+
+    def fechar_run(self) -> list[QuadroGt]:
+        """Fim do run: o que ainda esperava expira (nao ha mais o que esperar). Devolve todos os desfechos, na ordem em
+        que foram resolvidos, e depois os quadros sem carimbo (`perdido`, `chave_ns` None)."""
+        for chave in sorted(self._pendentes):
+            self._resolver(chave, QuadroGt(chave, GT_ESTADO_EXPIRADO))
+        return [*self._resultados.values(), *(QuadroGt(None, GT_ESTADO_PERDIDO) for _ in range(self._sem_chave))]
+
+    # ------------------------------------------------------------ internos
+    def _resolver(self, chave: int, quadro: QuadroGt) -> QuadroGt:
+        self._pendentes.discard(chave)
+        self._resultados[chave] = quadro
+        return quadro
+
+    def _expirar(self) -> None:
+        if self._mais_novo is None:
+            return
+        for chave in [c for c in self._pendentes if self._mais_novo >= c + self.espera_ns]:
+            self._resolver(chave, QuadroGt(chave, GT_ESTADO_EXPIRADO))
+
+    @property
+    def pendentes(self) -> int:
+        return len(self._pendentes)
+
+
+# ------------------------------------------------------------------ o que o gravador persiste e o manifest le
+def contagem_gt_por_frame(quadros: Iterable[dict[str, Any] | QuadroGt]) -> dict[str, int]:
+    """`deteccao.gt_por_frame` = {analisados, casados, perdidos, expirados} a partir dos desfechos (objetos ou as
+    linhas lidas de `gt_frames.jsonl`). Estado desconhecido e erro: nunca vira contagem silenciosa."""
+    n = {GT_FRAMES_CASADOS: 0, GT_FRAMES_PERDIDOS: 0, GT_FRAMES_EXPIRADOS: 0}
+    chave_de = {GT_ESTADO_CASADO: GT_FRAMES_CASADOS, GT_ESTADO_PERDIDO: GT_FRAMES_PERDIDOS, GT_ESTADO_EXPIRADO: GT_FRAMES_EXPIRADOS}
+    for q in quadros:
+        estado = q.estado if isinstance(q, QuadroGt) else q.get("estado")
+        if estado not in GT_ESTADOS:
+            raise ValueError(f"estado de quadro de GT desconhecido: {estado!r} (esperado um de {sorted(GT_ESTADOS)})")
+        n[chave_de[estado]] += 1
+    return {GT_FRAMES_ANALISADOS: sum(n.values()), **n}
+
+
+def instancias_por_chave(quadros: Iterable[dict[str, Any] | QuadroGt]) -> dict[int, list[dict[str, Any]]]:
+    """{chave_ns: instancias} dos quadros `casado` (o que o `run_manifest` consulta por `instancias_chave_ns`); quadro
+    sem GT casado fica fora (a confirmacao cai em `sem_gt_por_frame`)."""
+    out: dict[int, list[dict[str, Any]]] = {}
+    for q in quadros:
+        d = q if isinstance(q, dict) else {"chave_ns": q.chave_ns, "estado": q.estado, "instancias": q.instancias}
+        if d.get("estado") == GT_ESTADO_CASADO and isinstance(d.get("chave_ns"), int) and isinstance(d.get("instancias"), list):
+            out[d["chave_ns"]] = d["instancias"]
+    return out
