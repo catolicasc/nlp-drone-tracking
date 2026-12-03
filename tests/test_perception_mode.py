@@ -505,25 +505,51 @@ def test_deteccao_recusa_imagem_desatualizada():
     assert json.loads(t.execute("detect_person_in_frame", {}))["found"] is True
 
 
-@pytest.mark.parametrize("rtl,land,ok,acao", [
-    (True, None, True, "AUTO.RTL"),
-    (False, True, True, "AUTO.LAND (fallback)"),
-    (False, False, False, "nenhuma"),
+@pytest.mark.parametrize("rtl,rtl_conf,land,land_conf,ok,acao", [
+    (True, True, None, None, True, "AUTO.RTL"),
+    (True, False, True, True, True, "AUTO.LAND (fallback)"),      # RTL aceito sem confirmacao => LAND
+    (True, False, True, False, False, "AUTO.LAND (fallback)"),    # LAND aceito mas nao observado: ok=false
+    (False, False, True, True, True, "AUTO.LAND (fallback)"),
+    (False, False, False, False, False, "nenhuma"),
 ])
-def test_safe_abort_so_e_ok_se_rtl_ou_land_foi_aceito(rtl, land, ok, acao):
+def test_safe_abort_so_e_ok_com_modo_observado_no_px4(rtl, rtl_conf, land, land_conf, ok, acao):
     t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
     pedidos = []
+    aceita = {"AUTO.RTL": rtl, "AUTO.LAND": land}
+    confirma = {"AUTO.RTL": rtl_conf, "AUTO.LAND": land_conf}
 
     def set_mode(mode):
         pedidos.append(mode)
-        return (rtl if mode == "AUTO.RTL" else land), "mode_sent=True" if (rtl if mode == "AUTO.RTL" else land) else "recusado"
+        if confirma[mode]:
+            t._state.mode = mode
+        return aceita[mode], "mode_sent=True" if aceita[mode] else "recusado"
 
     t._set_mode = set_mode
     r = json.loads(t.safe_abort({"reason": "teste"}))
     assert r["ok"] is ok and r["action"].startswith(acao)
     assert t.task_done is True and t.task_result["terminal_tool"] == "safe_abort"
     assert t.task_result["abort_recusado"] is (not ok) and r["rtl_aceito"] is rtl
-    assert pedidos == (["AUTO.RTL"] if rtl else ["AUTO.RTL", "AUTO.LAND"])
+    assert r["rtl_confirmado_px4"] is rtl_conf
+    assert pedidos == (["AUTO.RTL"] if rtl_conf else ["AUTO.RTL", "AUTO.LAND"])
+
+
+def test_safe_abort_tenta_land_quando_o_servico_rtl_lanca_excecao():
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    pedidos = []
+
+    def set_mode(mode):
+        pedidos.append(mode)
+        if mode == "AUTO.RTL":
+            raise RuntimeError("servico MAVROS caiu")
+        t._state.mode = mode
+        return True, "mode_sent=True"
+
+    t._set_mode = set_mode
+    r = json.loads(t.safe_abort({"reason": "teste"}))   # a tool real, sem simular _set_mode_confirmado
+    assert pedidos == ["AUTO.RTL", "AUTO.LAND"]
+    assert r["ok"] is True and r["action"] == "AUTO.LAND (fallback)" and r["confirmado_px4"] is True
+    assert r["rtl_aceito"] is False and "servico MAVROS caiu" in r["rtl_erro_servico"]
+    assert t._stream_setpoints is False
 
 
 def test_land_separa_comando_aceito_de_modo_confirmado_pelo_px4():

@@ -55,6 +55,14 @@ def clamp(value: float, lo: float, hi: float) -> float:
 YOLO_CONF_C01 = 0.5
 DETECTION_TOOLS = ("detect_person_in_frame", "scan_for_people", "search_for_target")
 
+# Vocabulario do aborto de seguranca (#63 item 1; documentado em docs/gravacao_runs.md)
+MODO_RTL = "AUTO.RTL"
+MODO_LAND = "AUTO.LAND"
+ABORT_ACAO_RTL = MODO_RTL
+ABORT_ACAO_LAND = "AUTO.LAND (fallback)"
+ABORT_ACAO_NENHUMA = "nenhuma: RTL e LAND nao confirmados"
+
+
 
 class V2RosTools:
     # Defaults de classe: estado de tempo/frame que doubles de teste (via __new__) nao inicializam.
@@ -359,8 +367,16 @@ class V2RosTools:
         return bool(ok and sent), text
 
     def _set_mode_confirmado(self, mode: str) -> dict[str, Any]:
-        """Pede o modo e, separadamente, espera o PX4 CONFIRMAR em /mavros/state (aceito != confirmado)."""
-        aceito, resposta = self._set_mode(mode)
+        """Pede o modo e, separadamente, espera o PX4 CONFIRMAR em /mavros/state (aceito != confirmado).
+
+        Excecao do servico (rclpy/MAVROS) NAO sobe: vira `aceito=false` com `erro_servico`, para que o aborto
+        de seguranca ainda tente o proximo modo (#63 item 1)."""
+        erro_servico = None
+        try:
+            aceito, resposta = self._set_mode(mode)
+        except Exception as exc:  # noqa: BLE001 - falha do servico e dado do aborto, registrada em erro_servico
+            aceito, resposta = False, f"{type(exc).__name__}: {exc}"
+            erro_servico = resposta
         confirmado = False
         if aceito:
             limite = time.monotonic() + max(self._confirm_timeout_s, 0.0)
@@ -371,7 +387,7 @@ class V2RosTools:
                 if time.monotonic() >= limite:
                     break
                 time.sleep(0.1)
-        return {"aceito": bool(aceito), "confirmado_px4": confirmado, "resposta": resposta}
+        return {"aceito": bool(aceito), "confirmado_px4": confirmado, "resposta": resposta, "erro_servico": erro_servico}
 
     def _arm(self) -> tuple[bool, str]:
         req = CommandBool.Request()
@@ -1202,14 +1218,20 @@ class V2RosTools:
         reason = str(args.get("reason", "condição de segurança acionada"))
         self._memory.add_action(f"SAFE_ABORT: {reason}")
         self._stream_setpoints = False
-        rtl = self._set_mode_confirmado("AUTO.RTL")
-        land = None if rtl["aceito"] else self._set_mode_confirmado("AUTO.LAND")
-        ok = bool(rtl["aceito"] or (land and land["aceito"]))
-        usado = rtl if rtl["aceito"] else (land or rtl)
+        rtl = self._set_mode_confirmado(MODO_RTL)
+        # RTL recusado, com excecao do servico ou aceito SEM o PX4 confirmar o modo => LAND de emergencia
+        land = None if rtl["confirmado_px4"] else self._set_mode_confirmado(MODO_LAND)
+        ok = bool(rtl["confirmado_px4"] or (land and land["confirmado_px4"]))  # ok = modo OBSERVADO no PX4
+        if rtl["confirmado_px4"]:
+            acao, usado = ABORT_ACAO_RTL, rtl
+        elif land is not None and land["aceito"]:
+            acao, usado = ABORT_ACAO_LAND, land
+        else:
+            acao, usado = ABORT_ACAO_NENHUMA, rtl
         self._wait(1.0)
         self._task_done = True
         self._task_result = {
-            "summary": f"Missão abortada com segurança: {reason}" if ok else f"Aborto RECUSADO (RTL e LAND): {reason}",
+            "summary": f"Missão abortada com segurança: {reason}" if ok else f"Aborto NÃO confirmado (RTL e LAND): {reason}",
             "success": False,
             "aborted": True,
             "abort_reason": reason,
@@ -1219,12 +1241,16 @@ class V2RosTools:
         return json.dumps(
             {
                 "ok": ok,
-                "action": "AUTO.RTL" if rtl["aceito"] else ("AUTO.LAND (fallback)" if ok else "nenhuma: RTL e LAND recusados"),
+                "action": acao,
                 "reason": reason,
+                "aceito_pelo_servico": bool(usado["aceito"]),
+                "confirmado_px4": bool(usado["confirmado_px4"]),
                 "rtl_aceito": rtl["aceito"],
                 "rtl_confirmado_px4": rtl["confirmado_px4"],
+                "rtl_erro_servico": rtl["erro_servico"],
                 "land_aceito": None if land is None else land["aceito"],
                 "land_confirmado_px4": None if land is None else land["confirmado_px4"],
+                "land_erro_servico": None if land is None else land["erro_servico"],
                 "response": usado["resposta"][-300:],
                 "diagnostics": self._diagnostics(),
                 **self._task_result,
