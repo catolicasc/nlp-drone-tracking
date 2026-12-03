@@ -125,6 +125,22 @@ def test_reconstruir_duas_vezes_preserva_o_clock_sem_telemetria(run):
     assert "clock_sim: sem_telemetria" in m2["motivo_invalida"] and m2["valida"] is False
 
 
+def test_manifest_legado_com_clock_telemetria_ausente_continua_sem_telemetria(run):
+    """#73 item 6: `config.clock.telemetria_ausente` (090f3d2) vale como `reconstruido_sem_telemetria`."""
+    (run / "manifest.json").unlink()
+    m1 = rec.reconstruir(run, condicao="vlm_only")
+    legado = json.loads(json.dumps(m1))
+    clock = legado["config"]["clock"]
+    clock["telemetria_ausente"] = clock.pop(rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA)
+    clock.pop("problema", None)
+    rec.gravar(run, legado)
+    m2 = rec.reconstruir(run)
+    c2 = m2["config"]["clock"]
+    assert c2[rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA] is True and c2["problema"] == rm.PROBLEMA_CLOCK_SEM_TELEMETRIA
+    assert m2["config"]["reconstrucao"]["clock_de"] == "sem_telemetria"
+    assert m2["valida"] is False and "clock_sim: sem_telemetria" in m2["motivo_invalida"]
+
+
 def test_clock_iniciado_depois_de_started_nao_vira_base_de_parede_valida(run):
     """So o terminal tem `_ts` (t1_sim): havia /clock, mas sem t0_sim a missao nao tem base simulada confiavel."""
     (run / "manifest.json").unlink()

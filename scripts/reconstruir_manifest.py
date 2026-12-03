@@ -141,7 +141,9 @@ def reconstruir(
     config = dict(antigo.get("config") or {})
     clock = config.get("clock") if isinstance(config.get("clock"), dict) else None
     origem_clock = "manifest_anterior" if clock else "sem_telemetria"
-    if clock and not clock.get(CLOCK_RECONSTRUIDO_SEM_TELEMETRIA):
+    # `telemetria_ausente` e o nome legado (090f3d2) de `reconstruido_sem_telemetria` (#73 item 6)
+    sem_telemetria_antes = bool(clock and (clock.get(CLOCK_RECONSTRUIDO_SEM_TELEMETRIA) or clock.get("telemetria_ausente")))
+    if clock and not sem_telemetria_antes:
         clock = {k: clock.get(k) for k in CLOCK_CAMPOS}
     else:  # sem a telemetria original (ou manifest ja reconstruido sem ela: #68) o /clock fica indeterminado
         origem_clock = "sem_telemetria"
