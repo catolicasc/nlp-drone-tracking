@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone import run_manifest as rm  # noqa: E402
+from v2_vlm_drone.ground_truth import PREFIXO_PROBLEMA_SPAWN  # noqa: E402
 
 T0 = 1_000_000.0
 
@@ -452,6 +453,16 @@ def test_gt_com_spawn_incompleto_invalida_a_run_mesmo_sem_gt_problema():
     assert m["valida"] is False and "0 compostos de 10" in m["motivo_invalida"] and m["resultado"]["sucesso"] is False
 
 
+def test_spawn_com_varios_diagnosticos_gera_um_motivo_por_diagnostico_nao_um_por_pedaco():
+    """#75: o motivo do spawn nao contem o separador de motivos; os leitores que partem `motivo_invalida` contam certo."""
+    diag = ["pedestres_ira: 0 compostos de 10 pedidos", "vitimas: 1 de 3", "props: faltou rochas"]
+    gt_i = {**GT, "spawn": {"incompleto": True, "diagnostico": diag}}
+    m = _build(eventos_sucesso(), gt=gt_i)
+    motivos = m["motivo_invalida"].split(rm.SEPARADOR_MOTIVOS)
+    assert len(motivos) == 1 and motivos[0].startswith(rm.PREFIXO_MOTIVO_GT + PREFIXO_PROBLEMA_SPAWN)
+    assert all(d in motivos[0] for d in diag) and rm.gt_motivo_recalculavel(motivos[0][len(rm.PREFIXO_MOTIVO_GT):])
+
+
 # ---------------------------------------------------------------- #50 C5: distancia sem arredondar antes do criterio
 def test_distancia_de_15_0004_m_nao_conta_como_dentro_do_raio():
     """Caso do revisor: a pose serializada com 3 casas (15,0004 -> 15,000) e o round de saida contavam como <= 15."""
@@ -699,10 +710,31 @@ def test_termino_com_aborto_declarado_sem_tool_result_legivel_e_recusado():
     assert _build(ev)["resultado"]["termino"] == rm.TERMINO_ABORT_RECUSADO
 
 
+def _eventos_por_ramo_do_termino() -> dict[str, list[dict]]:
+    """Um cenario por ramo de `_termino`, indexado pelo termino ESPERADO (cada ramo tem de aparecer)."""
+    base = eventos_sucesso()[:3]
+    sem_decolar = eventos_sucesso()[:2] + [_tool(5, "takeoff", {"ok": False, "error": "MAVROS nao conectado"}),
+                                           {"event": "finished", "success": False, "_t": T0 + 6}]
+    return {
+        rm.TERMINO_COMPLETE_TASK: eventos_sucesso(),
+        rm.TERMINO_LAND_SEGURANCA: _aborto(ok=True, rtl_aceito=True, rtl_confirmado_px4=True),
+        rm.TERMINO_ABORT_NAO_CONFIRMADO: _aborto(ok=False, rtl_aceito=True, rtl_confirmado_px4=False),
+        rm.TERMINO_ABORT_RECUSADO: _aborto(ok=False),
+        rm.TERMINO_FALHA_DECOLAGEM: sem_decolar,
+        rm.TERMINO_TIMEOUT_PASSOS: base + [{"event": "vlm_step", "step": 25, "max_steps": 25, "_t": T0 + 40},
+                                           {"event": "finished", "success": False, "_t": T0 + 41}],
+        rm.TERMINO_TIMEOUT_TEMPO: base + [{"event": "finished", "success": False, "timeout": "tempo", "_t": T0 + 41}],
+        rm.TERMINO_SEM_TOOL_CALL: base + [{"event": "no_tool_call", "_t": T0 + 20},
+                                          {"event": "finished", "success": False, "_t": T0 + 41}],
+        rm.TERMINO_ERRO: base + [{"event": "error", "success": False, "error": "VLM HTTP 500", "_t": T0 + 20}],
+    }
+
+
 def test_o_vocabulario_do_termino_cobre_o_que_o_builder_emite():
-    assert {rm.TERMINO_LAND_SEGURANCA, rm.TERMINO_ABORT_NAO_CONFIRMADO, rm.TERMINO_ABORT_RECUSADO} <= rm.TERMINOS
-    emitidos = {_build(eventos_sucesso())["resultado"]["termino"], _build(_aborto(ok=False))["resultado"]["termino"]}
-    assert emitidos <= rm.TERMINOS
+    casos = _eventos_por_ramo_do_termino()
+    emitido = {esperado: _build(ev)["resultado"]["termino"] for esperado, ev in casos.items()}
+    assert emitido == {t: t for t in casos}  # cada cenario cai no ramo previsto
+    assert set(emitido.values()) == rm.TERMINOS  # nenhum termino fora do vocabulario, nenhum do vocabulario sem ramo
 
 
 def test_avaliar_clock_considera_t1_sim_como_evidencia_de_clock():
@@ -712,6 +744,16 @@ def test_avaliar_clock_considera_t1_sim_como_evidencia_de_clock():
     sem_tel = {"mensagens": 0, rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True}
     assert rm.avaliar_clock(sem_tel, None, 5.0) == ("indeterminado", rm.PROBLEMA_CLOCK_SEM_TELEMETRIA)
     assert rm.avaliar_clock(sem_tel, 0.0, 5.0) == ("indeterminado", rm.PROBLEMA_CLOCK_SEM_TELEMETRIA)
+
+
+def test_avaliar_clock_le_as_chaves_declaradas_em_clock_campos():
+    """#75: o scorer le `config.clock` pelas MESMAS constantes que o recorder escreve (e o json do manifest guarda)."""
+    assert rm.CLOCK_CAMPOS == ("mensagens", "regressoes", "congelado_s", "pausa_max_s")  # formato gravado nos manifests da c01
+    msg = {rm.CLOCK_MENSAGENS: 5}
+    assert rm.avaliar_clock({**msg, rm.CLOCK_REGRESSOES: 1}, 0.0, 9.0)[1] == rm.PROBLEMA_CLOCK_REGRESSIVO
+    assert rm.avaliar_clock({**msg, rm.CLOCK_CONGELADO: 10.0}, 0.0, 9.0)[1] == rm.PROBLEMA_CLOCK_CONGELADO
+    assert rm.avaliar_clock({**msg, rm.CLOCK_PAUSA_MAX: 10.0}, 0.0, 9.0)[1] == rm.PROBLEMA_CLOCK_PAUSA
+    assert rm.avaliar_clock(rm.CLOCK_SEM_MENSAGENS, None, None) == ("parede", "")
 
 
 def test_todo_problema_de_clock_emitido_esta_em_problemas_clock():

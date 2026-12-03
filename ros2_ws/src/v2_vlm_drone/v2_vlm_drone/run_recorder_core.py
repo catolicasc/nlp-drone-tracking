@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .ground_truth import proveniencia
-from .run_manifest import CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, proximo_run
+from .run_manifest import CLOCK_CAMPOS, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, proximo_run
 
 CarregarGt = Callable[[], "tuple[dict[str, Any] | None, Path | None, str]"]
 
@@ -22,8 +22,6 @@ CarregarGt = Callable[[], "tuple[dict[str, Any] | None, Path | None, str]"]
 # parser (reconstruir_manifest.py importa estas funcoes; nenhum outro modulo reimplementa o formato).
 POSE_CSV_CAMPOS = ("t_s", "t_sim_s", "x", "y", "z")            # cabecalho de pose.csv (= chaves de `pose_rows`)
 RANGE_CSV_CAMPOS = ("t_s", "range_m")                          # cabecalho de range_down.csv (`range_rows` usa "range")
-CLOCK_CAMPOS = ("mensagens", "regressoes", "congelado_s", "pausa_max_s")   # qualidade do /clock no manifest
-CLOCK_SEM_MENSAGENS = {"mensagens": 0, "regressoes": 0, "congelado_s": None, "pausa_max_s": 0.0}
 CARIMBO_PAREDE = "_t"          # carimbos que `on_status` acrescenta a cada evento do status.log
 CARIMBO_MONOTONICO = "_m"
 CARIMBO_SIM = "_ts"

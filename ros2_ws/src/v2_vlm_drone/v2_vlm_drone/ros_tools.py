@@ -30,7 +30,6 @@ from .tool_defs import (
     ABORT_CAMPO_ACEITO_SERVICO,
     ABORT_CAMPO_LAND_ACEITO,
     ABORT_CAMPO_RTL_ACEITO,
-    ERRO_DETECTOR_INDISPONIVEL,
     ERRO_IMAGEM_DESATUALIZADA,
     ERRO_IMAGEM_INVALIDA,
     ERRO_SEM_IMAGEM,
@@ -38,7 +37,7 @@ from .tool_defs import (
 )
 from .vlm_client import VlmClient, VlmEncerraMissao
 from .waits import esperar
-from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector
+from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector
 
 
 def yaw_to_quaternion(yaw: float) -> Quaternion:
@@ -573,11 +572,11 @@ class V2RosTools:
             detector = self._get_yolo()
         except DetectorIndisponivel as exc:
             # falha na INICIALIZACAO: a inferencia nao comecou -> nenhum detector executou (C12)
-            return {"ok": False, "error": str(exc), "erro_percepcao": ERRO_DETECTOR_INDISPONIVEL}
+            return classificar_falha_detector(exc)
         try:
             return detector.detect(image)
         except ImagemInvalida as exc:
-            return {"ok": False, "error": str(exc), "erro_percepcao": ERRO_IMAGEM_INVALIDA}
+            return classificar_falha_detector(exc)
         except (RuntimeError, ValueError) as exc:
             # falha DEPOIS de iniciar a inferencia (predict): sem `erro_percepcao`, o backend continua `yolo`
             return {"ok": False, "error": str(exc)}

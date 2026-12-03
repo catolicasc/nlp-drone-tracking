@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .ground_truth import pessoas_alvo, problema_de_spawn
+from .ground_truth import PREFIXO_PROBLEMA_SPAWN, pessoas_alvo, problema_de_spawn
 from .status_events import ERRO_TIPO_INFRA_VLM
 from .tool_defs import ABORT_CAMPOS_ACEITO
 from .vlm_client import eh_desfecho_infra
@@ -37,6 +37,13 @@ MOTIVO_INFRA_VLM = "infra: vlm indisponivel"
 # podem ser verificados -> relogio `indeterminado`, problema `sem_telemetria`. A chave (bool, `config.clock.<chave>`) marca
 # o dict `clock` do builder e e PRESERVADA ao reconstruir um manifest ja reconstruido. Nao confundir com
 # `vlm.telemetria_ausente` (sem `mission_stats`).
+# Chaves de `config.clock` (qualidade do /clock): o recorder as escreve, `avaliar_clock` as le e a reconstrucao as repassa.
+CLOCK_MENSAGENS = "mensagens"
+CLOCK_REGRESSOES = "regressoes"
+CLOCK_CONGELADO = "congelado_s"
+CLOCK_PAUSA_MAX = "pausa_max_s"
+CLOCK_CAMPOS = (CLOCK_MENSAGENS, CLOCK_REGRESSOES, CLOCK_CONGELADO, CLOCK_PAUSA_MAX)
+CLOCK_SEM_MENSAGENS = {CLOCK_MENSAGENS: 0, CLOCK_REGRESSOES: 0, CLOCK_CONGELADO: None, CLOCK_PAUSA_MAX: 0.0}
 CLOCK_RECONSTRUIDO_SEM_TELEMETRIA = "reconstruido_sem_telemetria"
 PROBLEMA_CLOCK_SEM_TELEMETRIA = "sem_telemetria"
 # Vocabulario de `config.clock.problema` (`""` = /clock confiavel ou ausente); o agregador espelha (teste cruzado).
@@ -57,8 +64,7 @@ PREFIXO_MOTIVO_GT = "ground_truth: "
 # (ex. `sessao desatualizada`) vem do recorder, que decide ANTES do builder (`gt_problema`), e o disco nao os guarda.
 GT_MOTIVO_AUSENTE = "ausente"
 GT_MOTIVO_SEM_PESSOAS = "sem pessoas pontuaveis"
-GT_PREFIXO_SPAWN = "spawn "
-GT_MOTIVOS_RECALCULAVEIS = (GT_MOTIVO_AUSENTE, GT_MOTIVO_SEM_PESSOAS, GT_PREFIXO_SPAWN)
+GT_MOTIVOS_RECALCULAVEIS = (GT_MOTIVO_AUSENTE, GT_MOTIVO_SEM_PESSOAS, PREFIXO_PROBLEMA_SPAWN)
 
 
 def gt_motivo_recalculavel(texto: str) -> bool:
@@ -71,9 +77,15 @@ TERMINO_ABORT_NAO_CONFIRMADO = "abort_nao_confirmado"  # pelo menos um comando A
 TERMINO_ABORT_RECUSADO = "abort_recusado"          # nenhum aceito (recusado ou excecao do servico) ou resultado ilegivel
 # Vocabulario completo de `resultado.termino` (o agregador espelha; teste cruzado). `land_seguranca` passou de "aceito" a
 # "confirmado" na #63 (2026-12-03); `abort_nao_confirmado` nasceu na #68.
+TERMINO_COMPLETE_TASK = "complete_task"
+TERMINO_FALHA_DECOLAGEM = "falha_decolagem"
+TERMINO_TIMEOUT_PASSOS = "timeout_passos"
+TERMINO_TIMEOUT_TEMPO = "timeout_tempo"
+TERMINO_SEM_TOOL_CALL = "sem_tool_call"
+TERMINO_ERRO = "erro"
 TERMINOS = frozenset({
-    "complete_task", TERMINO_LAND_SEGURANCA, TERMINO_ABORT_NAO_CONFIRMADO, TERMINO_ABORT_RECUSADO, "falha_decolagem",
-    "timeout_passos", "timeout_tempo", "sem_tool_call", "erro",
+    TERMINO_COMPLETE_TASK, TERMINO_LAND_SEGURANCA, TERMINO_ABORT_NAO_CONFIRMADO, TERMINO_ABORT_RECUSADO,
+    TERMINO_FALHA_DECOLAGEM, TERMINO_TIMEOUT_PASSOS, TERMINO_TIMEOUT_TEMPO, TERMINO_SEM_TOOL_CALL, TERMINO_ERRO,
 })
 
 
@@ -295,22 +307,22 @@ def avaliar_clock(
     regressao nem congelamento; `indeterminado` (+ problema) se houve /clock mas nao e confiavel."""
     clock = clock or {}
     # `t1_sim` conta como evidencia: /clock iniciado DEPOIS de `started` (t0_sim ausente) nao e "nunca houve /clock" (#68)
-    visto = int(clock.get("mensagens", 0) or 0) > 0 or t0_sim is not None or t1_sim is not None
+    visto = int(clock.get(CLOCK_MENSAGENS, 0) or 0) > 0 or t0_sim is not None or t1_sim is not None
     if not visto:
         return "parede", ""
     if clock.get(CLOCK_RECONSTRUIDO_SEM_TELEMETRIA):
         return "indeterminado", PROBLEMA_CLOCK_SEM_TELEMETRIA
-    if int(clock.get("regressoes", 0) or 0) > 0:
+    if int(clock.get(CLOCK_REGRESSOES, 0) or 0) > 0:
         return "indeterminado", PROBLEMA_CLOCK_REGRESSIVO
     if t0_sim is None or t1_sim is None or t1_sim <= t0_sim:
         return "indeterminado", PROBLEMA_CLOCK_SEM_AVANCO
     # limite INCLUSIVO e em valores brutos (#50/#55 C10): 10,000 s e 10,004 s invalidam, 9,996 s nao
-    congelado = clock.get("congelado_s")
+    congelado = clock.get(CLOCK_CONGELADO)
     if isinstance(congelado, (int, float)) and congelado >= CLOCK_CONGELADO_S:
         return "indeterminado", PROBLEMA_CLOCK_CONGELADO
     # pausa NO MEIO da run (issue #50, C10): o /clock parou por mais que o limite e depois voltou; o tempo simulado
     # da missao nao e confiavel mesmo que o fim esteja vivo
-    pausa = clock.get("pausa_max_s")
+    pausa = clock.get(CLOCK_PAUSA_MAX)
     if isinstance(pausa, (int, float)) and pausa >= CLOCK_CONGELADO_S:
         return "indeterminado", PROBLEMA_CLOCK_PAUSA
     return "simulacao(/clock)", ""
@@ -392,23 +404,23 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
     abort_ok = any(e.get("tool") == "safe_abort" and _tool_ok(e) for e in resultados) and terminal in (None, "safe_abort")
     complete_ok = any(e.get("tool") == "complete_task" and _tool_ok(e) for e in resultados) and terminal in (None, "complete_task")
     if finished.get("event") == "error":
-        return "erro"
+        return TERMINO_ERRO
     if abort_ok:
         return TERMINO_LAND_SEGURANCA
     if finished.get("aborted") or finished.get("abort_recusado") or any(e.get("tool") == "safe_abort" for e in resultados):
         # safe_abort chamado/declarado, mas nenhum modo confirmado: aceito sem confirmacao x recusado (#68)
         return TERMINO_ABORT_NAO_CONFIRMADO if _abort_aceito(resultados) else TERMINO_ABORT_RECUSADO
     if takeoffs and not decolou:
-        return "falha_decolagem"
+        return TERMINO_FALHA_DECOLAGEM
     if complete_ok:
-        return "complete_task"
+        return TERMINO_COMPLETE_TASK
     if finished.get("timeout") == "tempo":
-        return "timeout_tempo"
+        return TERMINO_TIMEOUT_TEMPO
     if max_steps and passos >= max_steps:
-        return "timeout_passos"
+        return TERMINO_TIMEOUT_PASSOS
     if any(e.get("event") == "no_tool_call" for e in eventos):
-        return "sem_tool_call"
-    return "timeout_tempo"
+        return TERMINO_SEM_TOOL_CALL
+    return TERMINO_TIMEOUT_TEMPO
 
 
 # ---------------------------------------------------------------- manifest

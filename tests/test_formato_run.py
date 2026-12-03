@@ -55,8 +55,8 @@ def test_round_trip_escreve_com_o_core_e_le_com_o_core(tmp_path):
     assert eventos == core.eventos and [e["event"] for e in eventos] == ["started", "mission_stats", "finished"]
     assert all(c in e for e in eventos for c in (rc.CARIMBO_PAREDE, rc.CARIMBO_MONOTONICO, rc.CARIMBO_SIM))
     m = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
-    assert tuple(k for k in m["config"]["clock"] if k in rc.CLOCK_CAMPOS) == rc.CLOCK_CAMPOS
-    assert set(rc.CLOCK_SEM_MENSAGENS) == set(rc.CLOCK_CAMPOS)
+    assert tuple(k for k in m["config"]["clock"] if k in rm.CLOCK_CAMPOS) == rm.CLOCK_CAMPOS
+    assert set(rm.CLOCK_SEM_MENSAGENS) == set(rm.CLOCK_CAMPOS)
 
 
 def test_reconstrucao_da_run_gravada_pelo_core_reproduz_a_pontuacao(tmp_path):
