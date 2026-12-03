@@ -172,10 +172,14 @@ def build_manifest(
             contagem[str(e.get("tool"))] = contagem.get(str(e.get("tool")), 0) + 1
 
     # termino
+    takeoffs = [_json_result(e) for e in eventos if e.get("event") == "tool_result" and e.get("tool") == "takeoff"]
+    decolou = any(r.get("ok") for r in takeoffs)
     if finished.get("event") == "error":
         termino = "erro"
     elif contagem.get("safe_abort") or finished.get("aborted"):
         termino = "land_seguranca"
+    elif takeoffs and not decolou:
+        termino = "falha_decolagem"
     elif contagem.get("complete_task"):
         termino = "complete_task"
     elif max_steps and passos >= max_steps:

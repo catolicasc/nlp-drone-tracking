@@ -35,7 +35,7 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 - **Falso positivo** = confirmação a > 15 m de qualquer pessoa do ground
   truth. Sem ground truth, `sem_ground_truth` conta e o sucesso cai no
   critério do agente (marcado em `criterio`).
-- **`termino`**: `complete_task` | `land_seguranca` (safe_abort) |
+- **`termino`**: `complete_task` | `land_seguranca` (safe_abort) | `falha_decolagem` |
   `timeout_passos` | `sem_tool_call` | `timeout_tempo` | `erro`.
 - **Tempo**: parede sempre; se `/clock` publica, `t_missao_s` e
   `t_primeira_deteccao_s` passam a tempo de simulação e `config.sim_rate`
@@ -67,3 +67,24 @@ operador por execução e registrado em `started`/`manifest.config.perception_mo
 
 Implementação: `V2RosTools._perceive_person` (`ros_tools.py`); testes em
 `tests/test_perception_mode.py`. Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
+
+## Baseline `varredura_fixa` (issue #3)
+
+`scripts/baseline_varredura.py` (launcher `scripts/v2_baseline.sh`) é a
+condição não-agente do protocolo c01: decola, percorre uma grade fixa
+(padrão 8 yaws × 45° em 3 alturas = 24 pontos), roda o YOLO em cada ponto,
+para na primeira detecção, pousa (`land force=true`) e termina com
+`complete_task`. Não há VLM nem decisão em laço.
+
+Reusa as mesmas tools do agente (`V2RosTools` em `perception_mode=yolo_only`):
+mesmos limites de voo, mesma recusa sem autopiloto, mesmo YOLO, mesmos
+eventos em `/v2/status`. O gravador funciona sem adaptação:
+
+```bash
+./scripts/v2_recorder.sh c01_percepcao_hibrida 7 varredura_fixa   # terminal 1
+./scripts/v2_baseline.sh --alturas 3 6 9 --yaw-step 45             # terminal 2
+```
+
+Grade em `v2_vlm_drone/baseline.py` (testes em `tests/test_baseline.py`).
+Validado sem MAVROS: falha limpa na decolagem com `termino=falha_decolagem`
+gravado pelo recorder.

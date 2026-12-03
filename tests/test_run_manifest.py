@@ -105,6 +105,19 @@ def test_termino_safe_abort_e_timeout_e_erro():
     assert m["resultado"]["termino"] == "erro" and m["resultado"]["resumo_agente"] == "VLM HTTP 500"
 
 
+def test_falha_de_decolagem_vira_termino_proprio():
+    ev = eventos_sucesso()[:2] + [
+        _tool(5, "takeoff", {"ok": False, "error": "MAVROS nao conectado"}),
+        {"event": "finished", "success": False, "summary": "decolagem falhou", "_t": T0 + 6},
+    ]
+    m = _build(ev)
+    assert m["resultado"]["termino"] == "falha_decolagem" and m["resultado"]["sucesso"] is False
+    # takeoff que falha e depois funciona nao e falha de decolagem
+    ev2 = eventos_sucesso()
+    ev2.insert(2, _tool(3, "takeoff", {"ok": False, "error": "tentativa 1"}))
+    assert _build(ev2)["resultado"]["termino"] == "complete_task"
+
+
 def test_tempo_de_simulacao_quando_ha_clock():
     m = _build(eventos_sucesso(), t0_sim=100.0, t1_sim=110.6)
     assert m["resultado"]["t_missao_s"] == pytest.approx(10.6)
