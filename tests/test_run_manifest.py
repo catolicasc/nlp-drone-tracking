@@ -595,3 +595,46 @@ def test_prefixo_do_agregador_espelha_o_motivo_de_infra_vlm_e_o_grupo_reexecutar
     out = _agregar(camp, "--validar")
     linha = next((l for l in out.stdout.splitlines() if "re-executar" in l), "")
     assert "run_001_7" in linha and "run_002_7" in linha, out.stdout + out.stderr
+
+
+# ---------------------------------------------------------------- #61 (guardiao 4): motivo do TTD simulado nulo, fonte unica
+@pytest.mark.parametrize("primeira,usa_sim,t_det,esperado", [
+    (None, True, None, None),                                                    # sem deteccao
+    ({"t_sim": 1.0}, False, None, None),                                         # base nao e a simulacao
+    ({"t_sim": 1.0}, True, 0.5, None),                                           # ha TTD
+    ({"t_sim": None}, True, None, rm.MOTIVO_FRAME_SEM_T_SIM),
+    ({"t_wall": 1.0}, True, None, rm.MOTIVO_FRAME_SEM_T_SIM),                    # sem a chave t_sim
+    ({"t_sim": 1.0}, True, None, rm.MOTIVO_T0_SIM_AUSENTE),
+])
+def test_motivo_ttd_sim_nulo(primeira, usa_sim, t_det, esperado):
+    assert rm.motivo_ttd_sim_nulo(primeira, usa_sim, t_det) == esperado
+    assert esperado is None or esperado in rm.MOTIVOS_TTD_SIM_NULO
+
+
+@pytest.mark.parametrize("motivo", sorted(rm.MOTIVOS_TTD_SIM_NULO))
+def test_manifest_com_cada_motivo_ttd_sim_nulo_valida_no_agregador(tmp_path, motivo):
+    """Amarra o escritor ao leitor: o vocabulario do agregador (`--validar`) aceita cada valor do escritor."""
+    clock = {**CLOCK_SIM_OK, "pausa_max_s": 6.0}
+    m = _build(_com_deteccao_ts(obs(3, True, 4.0, 3.0, t_sim=None), 19.8), clock=clock, t0_sim=0.0, t1_sim=53.0)
+    if motivo == rm.MOTIVO_FRAME_SEM_T_SIM:                                      # caminho real do escritor
+        assert m["resultado"]["t_primeira_deteccao_sim_motivo_nulo"] == motivo
+    else:                                                                        # `t0_sim_ausente` nao e alcancavel com /clock confiavel
+        m["resultado"]["t_primeira_deteccao_sim_motivo_nulo"] = motivo
+    assert m["resultado"]["t_primeira_deteccao_sim_s"] is None
+    camp = tmp_path / "c00_piloto"
+    (camp / "run_001_7").mkdir(parents=True)
+    (camp / "run_001_7" / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "motivo_nulo" not in out.stdout + out.stderr
+
+
+def test_agregador_rejeita_motivo_ttd_sim_nulo_fora_do_vocabulario_do_escritor(tmp_path):
+    m = _build(_com_deteccao_ts(obs(3, True, 4.0, 3.0, t_sim=None), 19.8),
+               clock={**CLOCK_SIM_OK, "pausa_max_s": 6.0}, t0_sim=0.0, t1_sim=53.0)
+    m["resultado"]["t_primeira_deteccao_sim_motivo_nulo"] = "motivo_inventado"
+    camp = tmp_path / "c00_piloto"
+    (camp / "run_001_7").mkdir(parents=True)
+    (camp / "run_001_7" / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    assert "motivo_nulo" in out.stdout + out.stderr and "motivo_inventado" in out.stdout + out.stderr
