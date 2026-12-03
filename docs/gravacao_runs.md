@@ -447,32 +447,45 @@ Run com `relogio=parede` é válida (o fallback é legítimo), mas **não compar
 `config.relogio: "sim"`, `t_missao_sim_s` ≈ `sim_rate × t_missao_parede_s` e que o app e o
 `[rate]` do log concordam com `sim_rate`. Testes puros: `tests/test_clock_sim.py`.
 
-## Re-pontuação por projeção (issue #84, decisão do pesquisador em #46)
+## Re-pontuação por projeção (issues #84 e #85, decisão do pesquisador em #46)
 
 O critério do manifest mede a distância do **drone** à vítima (≤ 15 m); perto da origem, qualquer confirmação
-conta como verdadeira. A re-pontuação suplementar mede a do **alvo**, offline, sem repetir missões:
+conta como verdadeira. A re-pontuação suplementar mede a do **alvo**, offline, sem repetir missões. A métrica é a
+**fração de caixas pontuáveis a ≤ 3 m de uma vítima** — não a identificação da vítima (a caixa pode envolver um pedestre
+em pé vizinho; o pé tem viés geométrico):
 
 ```bash
-# WSL (PyYAML); lê runs/<campanha>/run_*/manifest.json, ground_truth.json e search_evidence/; NUNCA escreve no manifest
+# WSL (PyYAML); lê runs/<campanha>/run_*/{manifest.json,ground_truth.json,status.log} e search_evidence/; NUNCA escreve no manifest
 python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0 [--saida <dir>] [--evidencias <search_evidence>]
 ```
 
 | Etapa | Fonte | Núcleo |
 | --- | --- | --- |
-| Intrínsecos e montagem | `sensors.camera` do `config/sim.yaml` (`width`, `height`, `focal_length_mm`, aberturas, `position`, `pitch_down_deg`) | `projecao_alvo.camera_de_sim_cfg` (recebe o dicionário) |
+| Intrínsecos e montagem | `sensors.camera` do `config/sim.yaml` (`width`, `height`, `focal_length_mm`, aberturas, `position`, `pitch_down_deg`, `orientation_mode`, `clipping_range_m`) | `projecao_alvo.camera_de_sim_cfg` (recebe o dicionário; rejeita `orientation_mode` ≠ `forward_down`; alcance = `clipping_range_m[1]`) |
 | Pose do drone no quadro | `pose` (x, y, z, yaw) e `pose_medida` de `search_evidence/<busca>/target_step_NNN.json` (ou `person_found.json`) | `raio_do_pixel` (pose da câmera = drone + deslocamento girado pelo yaw + pitch; sem rolagem/arfagem) |
-| Pé do alvo | caixa do YOLO de maior confiança, pixel centro-inferior | `pe_da_caixa`, `selecionar_caixa` |
-| Terreno | `apps/isaac_app/standalone/assets/terrains/<terrain>/heightmap.json` | `intersecta_heightmap` (marcha de 0,25 m até 200 m + bisseção; interpolação bilinear copiada de `scenario_people.terrain_z`, com teste de paridade) |
+| Associação e pé do alvo | por braço (`projecao_alvo.REGRAS_ASSOCIACAO`): `yolo.best` nos braços YOLO; caixa única sem conflito com a descrição no híbrido; sem caixa no `vlm_only` | `selecionar_caixa`, `conflito_veredito_caixa`, `altura_estimada_m`, `pe_da_caixa` |
+| Terreno | `apps/isaac_app/standalone/assets/terrains/<terrain>/heightmap.json` | `intersecta_heightmap` (raio cortado nas linhas da grade; primeira raiz exata da quadrática de cada célula; lacuna do mapa reinicia a busca; interpolação bilinear copiada de `scenario_people.terrain_z`, com teste de paridade) |
 | Classe | vítimas e `pedestrians_spawn` do `ground_truth.json` da run | `classificar_ponto` |
 
-Saídas, ao lado da campanha (ou em `--saida`): `repontuacao_projecao.csv` (uma linha por confirmação: caixa, pose,
-ponto projetado, distância à câmera, à vítima e ao spawn, `classe_projetada`, `ambiguo`, `classe_melhor_caixa`,
-`pe_truncado`) e `resumo_projecao.csv` (por condição e `todas`: n, cobertura, SR projetada com IC de Wilson,
-`sr_pior_caso`, erro médio/mediano/máximo de posição, ambíguos por tipo). O pareamento confirmação ↔ evidência é por
-índice (`deteccao.confirmacoes[i]` ↔ `deteccao.evidencias[i]`); os caminhos do manifest (de outra montagem) são
-resolvidos pelo sufixo `search_evidence/<busca>/<arquivo>`. Definição e limites: `.zcode/skills/experimentos/references/metricas.md`;
-tabela no artigo: `agregar_runs.py --projecao` (skill `analise-resultados`). Testes: `tests/test_projecao_alvo.py`,
-`tests/test_repontuar_projecao.py`.
+Saídas, ao lado da campanha (ou em `--saida`): `repontuacao_projecao.csv` (uma linha por confirmação: caixa, bordas
+tocadas, `pe_truncado`, altura estimada, ponto projetado, distância à câmera, à vítima e ao spawn, deslocamento do pé
+por 0,40 m de altura residual, `classe_projetada`, `ambiguo`, `motivo_associacao`, `classe_melhor_caixa`, `pareamento`,
+e a proveniência da run: hashes do YAML aplicado e do manifest, intrínsecos, montagem, `terreno`, `cena_hash`,
+`heightmap_sha256`) e `resumo_projecao.csv` (por condição e `todas`: n, cobertura, fração `frac_proxima` com IC de Wilson,
+`frac_pior_caso`, `frac_melhor_caixa`, `frac_sem_truncados`, erro médio/mediano/máximo de posição, ambíguos por tipo
+`sem_caixa`/`caixas_multiplas`/`associacao_desconhecida`, truncados).
+
+Pareamento confirmação ↔ evidência (#85 item 2): **por confirmação**, não por índice de lista. A referência vem do
+`status.log` da run (`run_manifest.extrair_confirmacoes`, a mesma extração do manifest) e é conferida contra o manifest
+(tool, backend, confiança, lista compactada `deteccao.evidencias`), o `mission_id` e o `frame_t_wall` do JSON da
+evidência (e o `mission_id` da evidência, se existir). Os caminhos do manifest (de outra montagem) são resolvidos pelo
+sufixo `search_evidence/<busca>/<arquivo>` **restrito** a `--evidencias` (sem `..`, unidade ou caminho absoluto); o
+mesmo arquivo usado por duas confirmações é colisão. Cada divergência torna `sem_projecao` só a confirmação afetada.
+Para a c02, gravar `mission_id` e o carimbo do frame no próprio JSON da evidência elimina a dependência do `status.log`.
+
+Definição e limites: `.zcode/skills/experimentos/references/metricas.md`; tabela no artigo: `agregar_runs.py --projecao
+<repontuacao_projecao.csv>` (skill `analise-resultados`; recomputa o resumo só das runs filtradas). Testes:
+`tests/test_projecao_alvo.py`, `tests/test_repontuar_projecao.py`.
 
 ## Limitações conhecidas
 
