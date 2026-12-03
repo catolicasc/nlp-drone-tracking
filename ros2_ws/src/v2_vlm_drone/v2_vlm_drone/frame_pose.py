@@ -10,7 +10,18 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque
+from typing import Any, Deque
+
+
+@dataclass(frozen=True)
+class FrameRegistro:
+    """Registro IMUTAVEL publicado pelo callback de imagem (issue #55, C5): imagem + os tres carimbos de recepcao.
+    O callback troca a referencia inteira de uma vez; quem le pega a referencia UMA vez e deriva tudo dela
+    (pose, relogios, idade), de modo que um frame novo recebido no meio da percepcao nao se mistura com o anterior."""
+    image: Any
+    t_mono: float           # recepcao, relogio monotonico (o mesmo do PoseBuffer)
+    t_wall: float           # recepcao, relogio de parede (time.time)
+    t_sim: float | None     # recepcao, tempo simulado (/clock vivo) ou None
 
 
 @dataclass(frozen=True)

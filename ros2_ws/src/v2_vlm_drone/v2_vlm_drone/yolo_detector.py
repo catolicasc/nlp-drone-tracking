@@ -48,7 +48,7 @@ class YoloPersonDetector:
         try:
             bgr = image_msg_to_bgr_numpy(msg)
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"falha ao converter imagem: {exc}"}
+            return {"ok": False, "error": f"falha ao converter imagem: {exc}", "erro_percepcao": "imagem_invalida"}
 
         kwargs = {"device": self._device} if self._device else {}
         results = self._model.predict(bgr, conf=self._conf, verbose=False, **kwargs)
