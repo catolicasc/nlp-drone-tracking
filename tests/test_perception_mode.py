@@ -158,8 +158,12 @@ def test_detect_person_in_frame_respeita_modo():
 @pytest.mark.parametrize("resposta,found,valido", [
     ('{"found": true, "confidence": "high", "description": "x"}', True, True),
     ('{"found": false}', False, True),
-    ('{"found": "false"}', False, True),          # string "false" NAO vira verdadeiro
-    ('{"found": "true"}', True, True),
+    ('{"found": "false"}', False, False),         # so booleano JSON: string nao e confirmacao nem negacao valida
+    ('{"found": "true"}', False, False),
+    ('{"found": "yes"}', False, False),           # C7: "yes"/"sim"/"1"/1 nao confirmam
+    ('{"found": "sim"}', False, False),
+    ('{"found": 1}', False, False),
+    ('{"found": null}', False, False),
     ('{"found": "talvez"}', False, False),       # ambiguo nao confirma
     ('```json\n{"found": true}\n```', True, True),
     ('Claro! {"found": true, "description": "pessoa"} espero ter ajudado', True, True),
@@ -471,6 +475,8 @@ def test_deteccao_recusa_imagem_desatualizada():
     r = json.loads(t.execute("detect_person_in_frame", {}))
     assert r["ok"] is False and "imagem desatualizada" in r["error"] and r["found"] is False
     assert t.calls["yolo"] == 0 and t._vlm.chamadas == []
+    # C12: nada rodou, entao `backend` nao e o previsto (yolo/vlm) e a causa vem em `erro_percepcao`
+    assert r["backend"] is None and r["erro_percepcao"] == "imagem_desatualizada" and r["perception_mode"] == "yolo_only"
     t._image_recv_wall = _t.monotonic()
     assert json.loads(t.execute("detect_person_in_frame", {}))["found"] is True
 
@@ -508,3 +514,63 @@ def test_land_separa_comando_aceito_de_modo_confirmado_pelo_px4():
     assert json.loads(t.land({}))["ok"] is False
     t2 = make_tools("yolo_only", yolo_found=False, vlm_found=False)
     assert json.loads(t2.land({}))["ok"] is False  # pouso normal sem alvo confirmado continua bloqueado
+
+
+# ---------------------------------------------------------------- #50 C5: pose associada ao frame
+def test_pose_do_frame_ignora_a_pose_recebida_depois_da_imagem():
+    """Caso do revisor: a pose recebida DEPOIS da imagem (o drone andou) era associada ao frame."""
+    from v2_vlm_drone.frame_pose import PoseBuffer
+
+    import time as _t
+
+    t = make_real_tools("yolo_only")
+    t._have_pose = True
+    t._pose_hist = PoseBuffer()
+    agora = _t.monotonic()
+    t._image_recv_wall = agora
+    t._pose_hist.add(agora - 0.3, 1.0, 2.0, 3.0, 0.0)
+    t._pose_hist.add(agora + 0.3, 99.0, 99.0, 3.0, 0.0)      # chegou depois da imagem
+    r = t._perceive_person("x")
+    assert r["pose_medida"] is True and (r["pose"]["x"], r["pose"]["y"]) == (1.0, 2.0)
+    assert r["pose"]["idade_s"] == pytest.approx(0.3, abs=1e-3)   # atraso da pose em relacao ao frame
+
+
+def test_pose_do_frame_so_posterior_ou_antiga_demais_vira_sem_pose_com_motivo():
+    from v2_vlm_drone.frame_pose import PoseBuffer
+
+    import time as _t
+
+    t = make_real_tools("yolo_only")
+    t._have_pose = True
+    t._pose_hist = PoseBuffer()
+    agora = _t.monotonic()
+    t._image_recv_wall = agora
+    t._pose_hist.add(agora + 0.4, 5.0, 5.0, 5.0, 0.0)
+    r = t._perceive_person("x")
+    assert r["pose"] is None and r["pose_medida"] is False and "sem pose anterior" in r["pose_motivo"]
+    t._pose_hist = PoseBuffer()
+    t._pose_hist.add(agora - 10.0, 5.0, 5.0, 5.0, 0.0)        # 10 s antes do frame
+    r = t._perceive_person("x")
+    assert r["pose"] is None and "pose anterior ao frame ha 10.00s" in r["pose_motivo"]
+
+
+def test_pose_serializada_sem_arredondar_x_y_z():
+    """15,0004 m nao pode virar 15,000 na serializacao: o criterio compara em precisao integral."""
+    from geometry_msgs.msg import PoseStamped
+
+    t = make_tools("yolo_only", yolo_found=True, vlm_found=False)
+    t._pose = PoseStamped()
+    t._pose.pose.position.x, t._pose.pose.position.y, t._pose.pose.position.z = 15.0004123, -0.00004, 3.1234567
+    t._pose.pose.orientation.w = 1.0
+    t._have_pose = True
+    r = t._perceive_person("x")
+    assert (r["pose"]["x"], r["pose"]["y"], r["pose"]["z"]) == (15.0004123, -0.00004, 3.1234567)
+
+
+# ---------------------------------------------------------------- #50 C7: so booleano JSON confirma
+def test_vlm_found_yes_nao_confirma_na_tool():
+    t = make_tools("vlm_only", yolo_found=False, vlm_found=False)
+    t._vlm_person_confirmation = lambda description="", image=None: {
+        "ok": True, **V2RosTools._parse_person_detection('{"found": "yes", "confidence": "high"}')}
+    r = t._perceive_person("x")
+    assert r["found"] is False and r["vlm_confirmed"] is False

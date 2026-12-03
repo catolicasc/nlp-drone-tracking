@@ -53,6 +53,35 @@ if str(_V2_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_V2_PKG_DIR))
 from v2_vlm_drone import ground_truth as _gt  # noqa: E402
 
+# Sessao corrente do ground truth (issue #47, achado 1 do Codex na #41): o identificador e publicado em
+# `sessao_atual.json` (completo=false) AQUI, no primeiro instante do processo, ANTES do bootstrap do IRA
+# e do `_setup_world`. O recorder so aceita GT completo DESSA sessao; marcador pendente ou falha de
+# escrita = GT indisponivel (run invalida). `completo=true` so depois do snapshot final do GT.
+_GT_SESSION = _gt.nova_sessao()
+_GT_SESSION_T0 = time.time()
+
+
+def _publicar_sessao(completo: bool) -> bool:
+    world = (_bootstrap_config.get("world", {}) or {})
+    path = _gt.caminho_sessao(os.environ.get("V2_GROUND_TRUTH_DIR"), world.get("ground_truth_dir"), _bootstrap_root)
+    ok, aviso = _gt.publicar_sessao_ou_invalidar(path, _GT_SESSION, completo=completo, iniciado_em=_GT_SESSION_T0)
+    if ok:
+        print(f"[ground_truth] sessao {_GT_SESSION[:8]} publicada ({'completa' if completo else 'em andamento'}) -> {path}",
+              flush=True)
+    else:
+        print(f"[ground_truth] ERRO: {aviso}; as runs desta sessao ficarao invalidas.", flush=True)
+    return ok
+
+
+_publicar_sessao(False)
+
+# Erro de configuracao ANTES de subir o Isaac (issue #49): no cenario B `people.seed` e obrigatoria (sem ela o
+# IRA sorteia a seed pelo relogio e a cena nao e reproduzivel numa campanha). A sessao fica `completo=false`.
+_cfg_err = _gt.erro_de_configuracao(_bootstrap_config.get("people"), _bootstrap_config.get("world"))
+if _cfg_err:
+    print(f"[config] ERRO DE CONFIGURACAO: {_cfg_err}", flush=True)
+    raise SystemExit(2)
+
 # Só é True se o setup do IRA de fato concluiu (ver _setup_ira_people); o
 # _setup_people usa isso para decidir entre pessoas IRA e spawn estático.
 _IRA_PEOPLE_LOADED = False
@@ -139,8 +168,31 @@ def _terrain_heightmap(config: dict) -> dict | None:
     return sp.load_heightmap(paths[0].parent / "heightmap.json")
 
 
+def _read_prim(prim_path: str) -> sp.PrimReading:
+    """O que o stage diz de um prim de pessoa DEPOIS do spawn: existe, tem geometria composta
+    (UsdSkel.Root ou Mesh descendente: um Xform vazio de camada sem defaultPrim nao conta) e a posicao
+    no MUNDO (`ComputeLocalToWorldTransform`), nao a planejada (issue #48)."""
+    from pxr import UsdSkel
+
+    prim = _get_stage().GetPrimAtPath(prim_path)
+    if not prim or not prim.IsValid():
+        return sp.PrimReading(prim_path)
+    geom = next((str(p.GetPath()) for p in Usd.PrimRange(prim) if p.IsA(UsdSkel.Root) or p.IsA(UsdGeom.Mesh)), None)
+    t = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+    return sp.PrimReading(prim_path, True, geom, (float(t[0]), float(t[1]), float(t[2])))
+
+
+def _read_world_position(prim_path: str):
+    r = _read_prim(prim_path)
+    return r.mundo if r.existe else None
+
+
 # Plano dos pedestres IRA (preenchido em _setup_ira_people; vai para o ground truth e o diag).
 _IRA_PLAN: sp.PedestrianPlan | None = None
+# Registros `pedestrians_spawn` (pedido x efetivo, por instancia) lidos logo depois do setup do IRA.
+_IRA_PED_RECORDS: list[dict] = []
+# Pedestres IRA PEDIDOS x COMPOSTOS no stage depois do setup (issue #47, achado 4).
+_IRA_CENSUS: sp.PedestrianCensus | None = None
 
 
 def _add_default_ground_plane(size: float = 250.0) -> None:
@@ -345,15 +397,20 @@ class OracleVisionApp:
         except Exception:
             return None
 
+    def _heightmap(self) -> dict | None:
+        if self._hm_cache is None:
+            self._hm_cache = (_terrain_heightmap(self.config),)
+        return self._hm_cache[0]
+
     def _setup_people(self) -> None:
-        self._victims: list[sp.VictimSpec] = []
-        self._static_people_positions: list[tuple[float, float, float]] = []
+        self._victims: list[sp.VictimSpec] = []          # PLANO de vitimas (todas as planejadas)
+        self._victim_records: list[dict] = []            # so as COMPOSTAS (caminho real + posicao no mundo)
+        self._static_people_positions: list[dict] = []   # idem para as pessoas estaticas do plano
+        self._spawn_failures: list[str] = []             # prims pedidos que nao compuseram geometria
+        self._hm_cache: tuple[dict | None] | None = None
         self._victims_requested = 0
         self._static_people_requested = 0
-        self._gt_session = _gt.nova_sessao()
-        people_seed = (self.config.get("people", {}) or {}).get("seed")
-        if people_seed is not None:
-            random.seed(int(people_seed))  # pessoas estaticas reproduziveis por seed
+        self._gt_session = _GT_SESSION
         # Marcador `completo=false` no INICIO do boot: invalida qualquer snapshot de um boot
         # anterior com a mesma configuracao e deixa claro se este boot parou no meio.
         self._write_ground_truth(completo=False)
@@ -362,7 +419,9 @@ class OracleVisionApp:
             self._setup_people_impl()
             ok = True
         finally:
-            self._write_ground_truth(completo=ok)
+            gravado = self._write_ground_truth(completo=ok)
+            if ok and gravado:  # so agora a sessao fica `completo`: o recorder passa a aceitar este boot
+                _publicar_sessao(True)
 
     def _setup_people_impl(self) -> None:
         self._setup_victims()
@@ -411,12 +470,16 @@ class OracleVisionApp:
         O plano (posicoes, assets, pose) e do modulo puro scenario_people.
         """
         people_cfg = self.config.get("people", {}) or {}
-        hm = _terrain_heightmap(self.config)
+        hm = self._heightmap()
         if hm is None and (people_cfg.get("victims") or {}).get("count"):
             print("[victims] sem heightmap.json no terreno; z fixo em people.z")
-        avoid = [(s_.x, s_.y, s_.z) for s_ in (_IRA_PLAN.spawns if _IRA_PLAN else [])]
+        # Afasta as vitimas dos pedestres pelas posicoes EFETIVAS (pos-NavMesh, lidas do stage), nao pelas pedidas.
+        avoid = sp.effective_pedestrian_points(_IRA_PED_RECORDS)
         self._victims_requested = int((people_cfg.get("victims") or {}).get("count", 0) or 0)
-        victims = sp.plan_victims(people_cfg, hm, avoid=avoid)
+        avisos: list[str] = []
+        victims = sp.plan_victims(people_cfg, hm, avoid=avoid, avisos=avisos)
+        for a in avisos:
+            print(f"[victims] AVISO: {a}")
         if not victims:
             return
         assets_root = get_assets_root_path()
@@ -426,14 +489,21 @@ class OracleVisionApp:
         specs = [PersonSpawnSpec(prim_path=v.prim, asset_rel_path=v.asset_rel_path, position=v.position,
                                  rotate_xyz_deg=v.rotate_xyz_deg) for v in victims]
         n = spawn_people(assets_root, specs)
-        # Posicoes dos prims EFETIVAMENTE criados (referencia invalida nao entra no ground truth).
-        self._victims = [v for v in victims if _is_prim_path_valid(v.prim)]
-        if len(self._victims) != self._victims_requested or n != len(victims):
-            print(f"[victims] AVISO: {len(self._victims)} prims validos de {self._victims_requested} pedidas (spawn_people={n})")
+        # So conta vitima cuja referencia COMPOS geometria (UsdSkel.Root/Mesh): `IsValid()` do Xform nao basta
+        # (camada sem defaultPrim deixa o Xform valido e vazio). Grava o caminho real e a posicao no mundo
+        # lida do stage; os indices originais (`victim_i`) sobrevivem a um spawn parcial.
+        self._victims = list(victims)
+        self._victim_records, falhas = sp.composed_people(
+            [(v.prim, v.position) for v in victims], {v.prim: _read_prim(v.prim) for v in victims}
+        )
+        self._spawn_failures.extend(f"vitima {f}" for f in falhas)
+        if len(self._victim_records) != self._victims_requested or n != len(victims):
+            print(f"[victims] AVISO: {len(self._victim_records)} vitimas compostas de {self._victims_requested} "
+                  f"pedidas (spawn_people={n}): {'; '.join(falhas) or 'plano com menos pontos que o pedido'}")
         zs = ", ".join(f"{v.zone}({v.x:.0f},{v.y:.0f},{v.z:.1f}) {v.asset_name.removesuffix('.usd')}" for v in victims)
         print(f"[victims] {n}/{len(victims)} vítimas estáticas ({victims[0].pose}): {zs}")
 
-    def _write_ground_truth(self, completo: bool = True) -> None:
+    def _write_ground_truth(self, completo: bool = True) -> bool:
         """runs/ground_truth/ground_truth_<cenario>_<seed>.json: posicoes reais das pessoas.
 
         Lido pelo v2_run_recorder (criterio c01: confirmacao a <= 15 m de uma pessoa real).
@@ -442,12 +512,14 @@ class OracleVisionApp:
         (issue #32). O scenario_people acrescenta, por vitima, classe/asset/pose/yaw/zona e os
         pontos de spawn dos pedestres IRA (`pedestrians_spawn`; eles andam, ver #36).
         Falha de escrita NAO e silenciosa para a campanha: o arquivo ausente/incompleto faz o
-        recorder marcar a run como invalida.
+        recorder marcar a run como invalida. Retorna True se o arquivo foi gravado.
         """
         people_cfg = self.config.get("people", {}) or {}
         world_cfg = self.config.get("world", {}) or {}
         seed, _ = _gt.seed_efetiva(people_cfg)
         try:
+            # posicao EFETIVA do drone (spawn_on_terrain), calculada no mesmo lugar do spawn (issue #48)
+            drone = sp.drone_spawn((self.config.get("drones") or [{}])[0], self._heightmap())
             path = _gt.caminho_gt(
                 os.environ.get("V2_GROUND_TRUTH_DIR"), world_cfg.get("ground_truth_dir"),
                 self.project_root, world_cfg.get("terrain"), seed,
@@ -455,30 +527,37 @@ class OracleVisionApp:
             payload = _gt.montar_payload(
                 people_cfg=people_cfg,
                 world_cfg=world_cfg,
-                drone_spawn=list((self.config.get("drones") or [{}])[0].get("position", [0.0, 0.0, 0.0])),
+                cena_hash=_gt.cena_hash(people_cfg, self._heightmap()),
+                drone_spawn=list(drone.position),
+                drone_configurado=list(drone.configured),
                 session_id=self._gt_session,
-                vitimas=[v.position for v in self._victims],
+                vitimas=self._victim_records,
                 pessoas_estaticas=self._static_people_positions,
+                falhas_spawn=self._spawn_failures,
                 vitimas_pedidas=self._victims_requested,
                 pessoas_pedidas=self._static_people_requested,
                 ira_carregado=bool(_IRA_PEOPLE_LOADED),
+                pedestres_pedidos=_IRA_CENSUS.pedidos if _IRA_CENSUS else None,
+                pedestres_efetivos=_IRA_CENSUS.efetivos if _IRA_CENSUS else None,
                 completo=completo,
             )
-            sp.enrich_ground_truth(payload, self._victims, _IRA_PLAN.spawns if _IRA_PLAN else [])
+            sp.enrich_ground_truth(payload, self._victims, _IRA_PED_RECORDS)
             _gt.escrever_atomico(path, payload)
             estado = "final" if completo else "inicio-do-boot"
             print(
                 f"[ground_truth] ({estado}) {len(payload['victims'])} vitimas + "
                 f"{len(payload['people_static'])} pessoas estaticas + {payload['people_animated_count']} animadas "
-                f"({len(payload['pedestrians_spawn'])} spawns) | seed={payload['seed']} ({payload['seed_origem']}) "
+                f"({len(payload['pedestrians_spawn'])} registros) | drone_spawn={payload['drone_spawn']} | seed={payload['seed']} ({payload['seed_origem']}) "
                 f"sessao={payload['session_id'][:8]} -> {path}"
             )
             for linha in payload["spawn"]["diagnostico"]:
                 if completo or "boot em andamento" not in linha:
                     print(f"[ground_truth] AVISO: {linha}")
+            return True
         except Exception as exc:  # noqa: BLE001 - nao derruba o simulador, mas a campanha NAO pode ignorar
             print(f"[ground_truth] ERRO: falha ao gravar o ground truth ({exc!r}); "
                   "as runs desta sessao ficarao invalidas (ground truth ausente).")
+            return False
 
     def _spawn_random_people(
         self,
@@ -508,26 +587,11 @@ class OracleVisionApp:
             f"min_distance={min_d_requested:.2f}m count={int(n_people)}"
         )
 
-        def sample_positions(min_d: float) -> list[tuple[float, float, float]]:
-            positions: list[tuple[float, float, float]] = []
-            max_attempts = max(4000, n_people * 800)
-            attempts = 0
-            while len(positions) < n_people and attempts < max_attempts:
-                attempts += 1
-                x = random.uniform(cx - half, cx + half)
-                y = random.uniform(cy - half, cy + half)
-                if min_d > 0.0 and any(math.hypot(x - px, y - py) < min_d for px, py, _ in positions):
-                    continue
-                positions.append((float(x), float(y), float(z)))
-            return positions
-
-        min_d = float(min_d_requested)
-        positions = sample_positions(min_d)
-        while len(positions) < n_people and min_d > 0.0:
-            min_d = max(0.0, min_d * 0.9)
-            positions = sample_positions(min_d)
-        if len(positions) < n_people:
-            positions = sample_positions(0.0)
+        # RNG LOCAL por seed (people.seed): reproduzivel e imune ao uso do RNG global por outro codigo do
+        # processo (issue #49). Sem seed o GT sai `sem_seed` e o recorder recusa.
+        people_seed = (self.config.get("people", {}) or {}).get("seed")
+        rng = random.Random(int(people_seed)) if people_seed is not None else random.Random()
+        positions, min_d = sp.plan_static_people(n_people, min_d_requested, half, (cx, cy), z, rng)
 
         specs = [
             PersonSpawnSpec(
@@ -538,9 +602,14 @@ class OracleVisionApp:
             for i, p in enumerate(positions, start=1)
         ]
         n = spawn_people(assets_root, specs)
-        self._static_people_positions = [s_.position for s_ in specs if _is_prim_path_valid(s_.prim_path)]
+        # Idem vitimas: so personagens com geometria composta contam, com caminho real e posicao no mundo.
+        self._static_people_positions, falhas = sp.composed_people(
+            [(s_.prim_path, s_.position) for s_ in specs], {s_.prim_path: _read_prim(s_.prim_path) for s_ in specs}
+        )
+        self._spawn_failures.extend(f"pessoa {f}" for f in falhas)
         if len(self._static_people_positions) != int(n_people) or n != int(n_people):
-            print(f"[people] AVISO: {len(self._static_people_positions)} prims validos de {n_people} pedidas (spawn_people={n})")
+            print(f"[people] AVISO: {len(self._static_people_positions)} pessoas compostas de {n_people} pedidas "
+                  f"(spawn_people={n}): {'; '.join(falhas)}")
         if min_d_requested > 0.0 and min_d < min_d_requested:
             print(f"{n} pessoas adicionadas. (min_distance relaxada: {min_d_requested:.2f} -> {min_d:.2f} m)")
         else:
@@ -555,21 +624,15 @@ class OracleVisionApp:
         drones_cfg = self.config.get("drones", []) or []
         drone_pos = (0.0, 0.0, 0.0)
         if drones_cfg:
-            pos = drones_cfg[0].get("position", drone_pos)
-            try:
-                drone_pos = (float(pos[0]), float(pos[1]), float(pos[2]))
-            except Exception:
-                pass
-            # spawn_on_terrain: z = altura do terreno (heightmap) + folga, para o
-            # drone nao cair ~1 m no boot do PX4 (nasce "em voo", entra em
-            # AUTO.LAND por failsafe e depois recusa armar em OFFBOARD).
-            if bool(drones_cfg[0].get("spawn_on_terrain", True)):
-                hm = _terrain_heightmap(self.config)
-                if hm is not None:
-                    ground = sp.terrain_z(hm, drone_pos[0], drone_pos[1], 0.0)
-                    clearance = float(drones_cfg[0].get("spawn_clearance_m", 0.12))
-                    drone_pos = (drone_pos[0], drone_pos[1], ground + clearance)
-                    print(f"[drone] spawn sobre o terreno: z={drone_pos[2]:.2f} m (solo {ground:.2f} + {clearance:g})")
+            # spawn_on_terrain: z = altura do terreno (heightmap) + folga, para o drone nao cair ~1 m no boot
+            # do PX4 (nasce "em voo", entra em AUTO.LAND por failsafe e depois recusa armar em OFFBOARD).
+            # `sp.drone_spawn` e o UNICO lugar que calcula a posicao: o ground truth grava a mesma (issue #48).
+            ds = sp.drone_spawn(drones_cfg[0], self._heightmap())
+            drone_pos = ds.position
+            if ds.aviso:
+                print(f"[drone] AVISO: {ds.aviso}")
+            if ds.on_terrain:
+                print(f"[drone] spawn sobre o terreno: z={drone_pos[2]:.2f} m (solo {ds.ground:.2f} + {ds.clearance:g})")
 
         spec = PegasusQuadrotorSpec.from_config(self.config, drone_pos)
         px4_path = os.getenv("PX4_PATH")
@@ -719,7 +782,8 @@ class OracleVisionApp:
             if not root or not root.IsValid():
                 print("[diag] /World/Characters ausente")
                 return
-            moved, total, at_origin, sem_agente, rows = 0, 0, 0, 0, []
+            moved, total, at_origin, sem_agente = 0, 0, 0, 0
+            leituras = []   # (caminho, nome, (x, y, z), velocidade, tarefa, fonte)
             for prim in Usd.PrimRange(root):
                 if not prim.IsA(UsdSkel.Root):
                     continue
@@ -738,13 +802,21 @@ class OracleVisionApp:
                     m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0.0)
                     x, y, z = m.ExtractTranslation()
                     spd, task, fonte = float("nan"), "-", "usd"
-                spawn = next((q for q in (_IRA_PLAN.spawns if _IRA_PLAN else []) if q.indice == total), None)
-                d = math.hypot(x - spawn.x, y - spawn.y) if spawn else float("nan")
+                leituras.append((str(prim.GetPath()), prim.GetName(), (x, y, z), spd, task, fonte))
+            # Cada instancia contra o SEU ponto inicial efetivo, por caminho (`pedestrians_<i>`), nunca pela ordem
+            # da travessia: se o 1o rig faltar, os ordinais deslocam e o diag compararia com spawns de outros agentes.
+            iniciais = {r["indice"]: (r["efetivo"]["x"], r["efetivo"]["y"], r["efetivo"]["z"])
+                        for r in _IRA_PED_RECORDS if r.get("efetivo")}
+            mov = {m_.prim: m_ for m_ in sp.pedestrian_motion([(p_, pos_) for p_, _n, pos_, *_r in leituras], iniciais)}
+            rows = []
+            for caminho, nome, (x, y, z), spd, task, fonte in leituras:
+                m_ = mov.get(caminho)
+                d = m_.deslocamento_m if (m_ and m_.deslocamento_m is not None) else float("nan")
                 if math.hypot(x, y) < 0.5:
                     at_origin += 1
-                if spawn and d > 1.0:
+                if d == d and d > 1.0:
                     moved += 1
-                rows.append(f"{prim.GetName()}:({x:.1f},{y:.1f},{z:.1f}) d={d:.1f} v={spd:.2f} {task} [{fonte}]")
+                rows.append(f"{nome}[{m_.indice if m_ else '?'}]:({x:.1f},{y:.1f},{z:.1f}) d={d:.1f} v={spd:.2f} {task} [{fonte}]")
             print(f"[diag] pedestres: total={total} moveram>1m={moved} na_origem={at_origin} sem_agente={sem_agente} | "
                   + "; ".join(rows), flush=True)
         except Exception as exc:  # noqa: BLE001
@@ -912,6 +984,8 @@ def _setup_ira_people(config: dict, project_root) -> bool:
     global _IRA_PLAN
     plan = sp.plan_pedestrians(people_cfg, _terrain_heightmap(config))
     _IRA_PLAN = plan
+    for a in plan.avisos:
+        print(f"[ira] AVISO: {a}")
     sp.apply_pedestrian_plan(data, plan, str(base_stage))
     if plan.spawns:
         print(f"[ira] {len(plan.spawns)}/{plan.count} posicoes de spawn em {plan.zones_used} zona(s): "
@@ -920,13 +994,16 @@ def _setup_ira_people(config: dict, project_root) -> bool:
             print("[ira] AVISO: zonas pequenas demais para todas as pessoas; as restantes nascem em ponto aleatorio da NavMesh")
     else:
         print("[ira] AVISO: people.spawn_zones ausente; o IRA sorteia na NavMesh (risco: todos na origem)")
-    # Assets reservados as vitimas (roupa branca/terno) saem do sorteio dos
-    # pedestres; o loader le a chave /ext/... (e o toml publica /exts/...).
+    # Assets reservados as vitimas (roupa branca/terno) saem do sorteio dos pedestres, por NOME EXATO
+    # (`/<pasta>/<arquivo>.usd`; o IRA testa `agulha in url`); o loader le a chave /ext/... (o toml
+    # publica /exts/...). Substring solta ("Medical") excluiria qualquer URL que a contenha (#47).
     for key in ("/exts/isaacsim.replicator.agent/character_asset_exclude",
                 "/ext/isaacsim.replicator.agent/character_asset_exclude"):
-        settings.set(key, list(plan.asset_exclude))
-    print(f"[ira] assets excluidos dos pedestres: {', '.join(plan.asset_exclude)}")
-    group = next(iter(data["isaacsim.replicator.agent"]["character"]["groups"].values()))
+        settings.set(key, list(plan.ira_exclude))
+    print(f"[ira] assets excluidos dos pedestres (nome exato): {', '.join(plan.asset_exclude)}")
+    groups = data["isaacsim.replicator.agent"]["character"]["groups"]
+    group_name = next(iter(groups))
+    group = groups[group_name]
 
     IRA.set_config(RootConfig.model_validate(data))
     if IRA.get_config_file() is None:
@@ -948,8 +1025,32 @@ def _setup_ira_people(config: dict, project_root) -> bool:
         print(f"[ira] setup_simulation falhou: {task.exception()!r}; uso pessoas estáticas")
         return False
 
-    print(f"[ira] {group['num']} pessoas animadas (wander) carregadas")
-    global _IRA_PEOPLE_LOADED
+    # O setup do IRA termina sem excecao mesmo com menos personagens que o pedido (grupo sem asset
+    # sobrando, rig invalido: character_loader.py pula e segue). Conta por identidade `<grupo>_<i>` com
+    # UsdSkel.Root sob o prim; o GT grava pedidos x efetivos e marca `spawn.incompleto`.
+    from pxr import UsdSkel
+
+    stage = _get_stage()
+
+    def _tem_personagem(caminho: str) -> bool:
+        prim = stage.GetPrimAtPath(caminho)
+        return bool(prim) and prim.IsValid() and any(p.IsA(UsdSkel.Root) for p in Usd.PrimRange(prim))
+
+    global _IRA_CENSUS, _IRA_PEOPLE_LOADED, _IRA_PED_RECORDS
+    _IRA_CENSUS = sp.census_pedestrians(int(group["num"]), _tem_personagem, group=group_name)
+    # Posicao EFETIVA de cada instancia (depois do ajuste do IRA a NavMesh; o `set_prim_pos` do loader grava no
+    # USD e o movimento so comeca no PLAY, no Fabric): por caminho `pedestrians_<i>`, com o ponto pedido ao lado.
+    _IRA_PED_RECORDS = sp.pedestrian_spawn_records(plan.spawns, _IRA_CENSUS, _read_world_position)
+    _desloc = [r["deslocamento_m"] for r in _IRA_PED_RECORDS if r.get("deslocamento_m") is not None]
+    if _desloc:
+        print(f"[ira] posicoes efetivas lidas do stage: {len(_desloc)} pedestres; deslocamento medio ao ajustar a NavMesh "
+              f"{sum(_desloc) / len(_desloc):.2f} m (max {max(_desloc):.2f} m)")
+    print(f"[ira] {_IRA_CENSUS.efetivos}/{_IRA_CENSUS.pedidos} pedestres animados (wander) compostos no stage")
+    if _IRA_CENSUS.incompleto:
+        print(f"[ira] AVISO: faltam os pedestres {_IRA_CENSUS.faltantes} (spawn incompleto no ground truth)")
+    if _IRA_CENSUS.efetivos == 0:
+        print("[ira] nenhum pedestre composto; uso pessoas estaticas (spawn degradado)")
+        return False
     _IRA_PEOPLE_LOADED = True
     return True
 

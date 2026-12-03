@@ -63,6 +63,7 @@ class RunRecorderCore:
         self._clk_msgs = 0
         self._clk_regress = 0
         self._clk_ultimo_avanco_mono: float | None = None
+        self._clk_pausa_max_s = 0.0   # maior intervalo sem avanco do /clock DENTRO da run (C10)
         self._last_pose_t = 0.0
         self._status_log = None
         self._pose_f = None
@@ -83,6 +84,9 @@ class RunRecorderCore:
             if self.sim_now is not None and sim_s < self.sim_now - 1e-9:
                 self._clk_regress += 1
         if self.sim_now is None or sim_s > self.sim_now + 1e-9:
+            if self.run_dir is not None and self._clk_ultimo_avanco_mono is not None:
+                # pausa no meio da run: o clock parou e voltou; so o fim congelado nao basta
+                self._clk_pausa_max_s = max(self._clk_pausa_max_s, t_mono - self._clk_ultimo_avanco_mono)
             self._clk_ultimo_avanco_mono = t_mono
         self.sim_now = sim_s
 
@@ -133,6 +137,11 @@ class RunRecorderCore:
             # evento atrasado/misturado de OUTRA missao (ex.: finished de A com B aberto): nunca fecha B
             self._diagnostico("evento_de_outra_missao", ev)
             return
+        elif mid is None and self.mission_id is not None and kind in ("finished", "error"):
+            # terminal SEM mission_id com o run aberto IDENTIFICADO (C9): nao se sabe de que missao e; aceitar
+            # fecharia B com o terminal de outra missao. Orfao diagnosticado; o run segue aberto.
+            self._diagnostico("terminal_sem_mission_id", ev)
+            return
         self._anexar(ev)
         if kind in ("finished", "error"):
             self._fechar_run(ev)
@@ -181,6 +190,9 @@ class RunRecorderCore:
         self.t0_sim = self.sim_now
         self._clk_msgs = 0
         self._clk_regress = 0
+        self._clk_pausa_max_s = 0.0
+        if self.sim_now is not None:  # as pausas da run contam a partir do `started`, nao de antes dele
+            self._clk_ultimo_avanco_mono = self.t0_mono
         # Ground truth carregado e VALIDADO agora (seed/terreno/completude), nunca no construtor:
         # um boot novo do Isaac entre dois runs troca o snapshot (issue #32, C3).
         self._gt, self._gt_path, self._gt_problema = self._carregar_gt()
@@ -211,7 +223,8 @@ class RunRecorderCore:
         congelado = None
         if self.sim_now is not None and self._clk_ultimo_avanco_mono is not None:
             congelado = round(max(t1_mono - self._clk_ultimo_avanco_mono, 0.0), 2)
-        clock = {"mensagens": self._clk_msgs, "regressoes": self._clk_regress, "congelado_s": congelado}
+        clock = {"mensagens": self._clk_msgs, "regressoes": self._clk_regress, "congelado_s": congelado,
+                 "pausa_max_s": round(self._clk_pausa_max_s, 2)}
         self._fechar_arquivos()
         arquivos = ["pose.csv", "range_down.csv", "status.log"]
         if self._gt is not None:

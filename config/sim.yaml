@@ -185,10 +185,19 @@ people:
     - {name: clareira, x: [-12.0, 3.0], y: [-12.0, 12.0]}
     - {name: estrada, x: [-40.0, -8.0], y: [-40.0, -36.0]}
     - {name: borda_da_mata, x: [-40.0, 0.0], y: [-47.0, -43.0]}
-  # Assets que o IRA NÃO sorteia para pedestres (substring da URL do asset):
-  # os de roupa branca/terno ficam reservados às vítimas, para que a aparência
-  # distinga alvo de pedestre. Ausente = padrão do scenario_people.py.
-  asset_exclude: [Medical, medical, Business, business, biped_demo_meters.usd, Biped_Setup.usd]
+  # Assets que o IRA NÃO sorteia para pedestres, por NOME EXATO (<pasta>/<arquivo>.usd
+  # relativo a Isaac/People/Characters/; issue #47): os de roupa branca/terno ficam
+  # reservados às vítimas, para que a aparência distinga alvo de pedestre. Substring
+  # solta ("Medical") é erro de configuração: excluiria qualquer URL que a contenha.
+  # Ausente = os assets de people.victims.assets + os rigs de demonstração do IRA.
+  asset_exclude:
+    - F_Medical_01/F_Medical_01.usd
+    - M_Medical_01/M_Medical_01.usd
+    - F_Business_02/F_Business_02.usd
+    - original_female_adult_medical_01/female_adult_medical_01.usd
+    - original_male_adult_medical_01/male_adult_medical_01.usd
+    - biped_demo_meters.usd
+    - Biped_Setup.usd
   # Template de config do IRA (num e environment são sobrepostos pelo app)
   ira_config: config/ira_people.yaml
   z: 0.0

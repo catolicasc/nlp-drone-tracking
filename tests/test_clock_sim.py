@@ -86,7 +86,7 @@ def test_relogio_sim_registra_tempos_e_taxa_na_mesma_base():
 
 
 def test_relogio_parede_fallback_declarado_sem_clock():
-    m = _build(_com_t_sim())  # nenhum /clock
+    m = _build(_com_t_sim(), sem_clock=True)  # nenhum /clock
     assert m["config"]["relogio"] == "parede" and m["config"]["tempo_base"] == "parede"
     r = m["resultado"]
     assert r["t_missao_sim_s"] is None and r["t_primeira_deteccao_sim_s"] is None
@@ -112,8 +112,10 @@ def test_orcamento_conta_em_tempo_simulado_quando_ha_clock():
     assert m["resultado"]["sucesso"] is True and "fora_do_orcamento" not in m["resultado"]["criterio"]
     assert m["config"]["sim_rate"] == pytest.approx(0.2)
     # a mesma run sem /clock vale em parede e estoura o orcamento de 600 s
-    sem = _build(ev, **kw)
-    assert sem["config"]["relogio"] == "parede" and "fora_do_orcamento" in sem["resultado"]["criterio"]
+    # (C10) sem /clock o orcamento de 600 s nao pode ser pontuado como simulado: criterio de tempo nao verificavel
+    sem = _build(ev, sem_clock=True, **kw)
+    assert sem["config"]["relogio"] == "parede" and "tempo_nao_verificavel" in sem["resultado"]["criterio"]
+    assert sem["resultado"]["criterio_tempo"] == "nao_verificavel" and sem["resultado"]["sucesso"] is False
 
 
 def test_t_primeira_deteccao_sim_ausente_se_o_frame_nao_tem_t_sim():

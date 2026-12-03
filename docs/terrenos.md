@@ -206,9 +206,11 @@ Isaac em `tests/test_scenario_people.py`; o `main.py` só aplica o plano ao stag
 - NavMeshVolume do cenário ampliado de 40×40 m (só a clareira) para
   x[-56,36] y[-52,20] z[-3.5,10.5] (`make_ira_env.py`, entrada `nav` em `SPECIAL`);
   a encosta (>20°) fica fora e é onde ficam as vítimas.
-- Aparência: `people.asset_exclude` tira do sorteio do IRA os assets de roupa
-  branca/terno (reservados às vítimas); pedestres ficam com uniformes de
-  polícia e obras.
+- Aparência: `people.asset_exclude` tira do sorteio do IRA, **por nome exato**
+  (`<pasta>/<arquivo>.usd`, issue #47), os assets de roupa branca/terno
+  (reservados às vítimas); pedestres ficam com uniformes de polícia e obras.
+  Substring solta (`Medical`) é erro de configuração: o IRA testa `agulha in url`
+  e excluiria qualquer URL que a contenha.
 - "Pedestres parados" era **falso alarme de medição**: o runtime
   `omni.anim.behavior.core` move os personagens no Fabric, não no USD, então o
   xform USD mostra sempre a pose de spawn. O diagnóstico (`PEOPLE_DIAG_S=25`,

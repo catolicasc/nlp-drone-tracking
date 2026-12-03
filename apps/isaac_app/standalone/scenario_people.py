@@ -13,7 +13,8 @@ Conceitos (issues #39/#40 do repo pai):
   NavMesh) com z do heightmap; sem posicoes explicitas o IRA 1.7.10 poe todos
   na origem quando a consulta aleatoria a NavMesh falha. Uniformes (policia,
   obras): ``people.asset_exclude`` tira do sorteio do IRA os assets reservados
-  as vitimas.
+  as vitimas, por NOME EXATO (``<pasta>/<arquivo>.usd`` relativo a
+  ``Isaac/People/Characters/``), nunca por substring da URL (issue #47).
 * **Vitimas**: personagens estaticos, deitados (rotacao 90 graus em X), em
   ``people.victims.zones`` (encosta, leque de lama, estrada...), com assets
   distintos (roupa branca/terno) em rodizio. Nao se mexem: sao o alvo.
@@ -26,25 +27,77 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 GROUND_TRUTH_SCHEMA = 2
 
-# Substrings (case-sensitive, casadas na URL do asset) que o IRA NAO sorteia
-# para pedestres. Cobre F_/M_Medical_01, original_*_medical_01, F_Business_02
-# e os rigs de demonstracao que o proprio IRA ja exclui por padrao.
-DEFAULT_PEDESTRIAN_ASSET_EXCLUDE: tuple[str, ...] = (
-    "Medical", "medical", "Business", "business", "biped_demo_meters.usd", "Biped_Setup.usd",
-)
+CHARACTERS_PREFIX = "People/Characters/"
 
 DEFAULT_VICTIM_ASSETS: tuple[str, ...] = (
     "People/Characters/F_Medical_01/F_Medical_01.usd",
     "People/Characters/M_Medical_01/M_Medical_01.usd",
     "People/Characters/F_Business_02/F_Business_02.usd",
 )
+
+# Rigs de demonstracao que o proprio IRA ja exclui por padrao (extension.toml): so o nome do arquivo.
+DEMO_RIG_ASSETS: tuple[str, ...] = ("biped_demo_meters.usd", "Biped_Setup.usd")
+
+_USD_EXT = (".usd", ".usda", ".usdc")
+
+
+def normalize_asset_name(entry: Any) -> str:
+    """Nome exato de um asset de personagem: ``<pasta>/<arquivo>.usd`` (ou so ``<arquivo>.usd``) relativo
+    a ``Isaac/People/Characters/``. Aceita o prefixo ``People/Characters/``. Substring solta
+    (``Medical``) e erro de configuracao: ela excluiria qualquer URL que a contenha."""
+    e = str(entry).strip().replace("\\", "/")
+    if e.startswith("Isaac/"):
+        e = e[len("Isaac/"):]
+    if e.startswith(CHARACTERS_PREFIX):
+        e = e[len(CHARACTERS_PREFIX):]
+    partes = e.split("/")
+    if (not e or any(p in ("", ".", "..") for p in partes) or len(partes) > 2 or not e.lower().endswith(_USD_EXT)
+            or any(c in e for c in "*?[]")):
+        raise ValueError(
+            f"people.asset_exclude: {entry!r} nao e o nome exato de um asset (use '<pasta>/<arquivo>.usd' "
+            f"relativo a Isaac/People/Characters/, ex.: F_Medical_01/F_Medical_01.usd)"
+        )
+    return e
+
+
+def victim_assets(people_cfg: dict) -> list[str]:
+    """Assets (relativos a Isaac/) das vitimas: `victims.assets` > `victims.asset_rel_path` > padrao."""
+    vic = people_cfg.get("victims") or {}
+    assets = [str(a) for a in (vic.get("assets") or [])]
+    if not assets:
+        single = vic.get("asset_rel_path")
+        assets = [str(single)] if single else list(DEFAULT_VICTIM_ASSETS)
+    return assets
+
+
+def default_asset_exclude(people_cfg: dict | None = None) -> tuple[str, ...]:
+    """Padrao: os assets reservados as vitimas configuradas (ou os padrao) + os rigs de demonstracao."""
+    return tuple(dict.fromkeys([*(normalize_asset_name(a) for a in victim_assets(people_cfg or {})),
+                                *DEMO_RIG_ASSETS]))
+
+
+def ira_exclude_needles(names: Sequence[str]) -> list[str]:
+    """Agulhas para `/ext/isaacsim.replicator.agent/character_asset_exclude`: o IRA testa `agulha in url`.
+    O '/' inicial ancora o nome no limite de um componente do caminho (``/Medical_01.usd`` nao casa com
+    ``F_Medical_01.usd``; ``Medical`` solto casaria com qualquer diretorio ou arquivo)."""
+    return ["/" + normalize_asset_name(n) for n in names]
+
+
+def ira_excludes(url: str, needles: Sequence[str]) -> bool:
+    """Reproduz o filtro do IRA 1.7.10 (`character_loader.py`: `any(e in url for e in exclude_list)`)."""
+    return any(n in url for n in needles)
+
+
+# Mantido por compatibilidade: padrao sem configuracao de vitimas.
+DEFAULT_PEDESTRIAN_ASSET_EXCLUDE: tuple[str, ...] = default_asset_exclude({})
 
 
 # ------------------------------------------------------------------ heightmap
@@ -61,20 +114,25 @@ def load_heightmap(path: Path | str) -> dict | None:
     return hm
 
 
-def terrain_z(hm: dict | None, x: float, y: float, default: float = 0.0) -> float:
-    """Altura do solo em (x, y) por interpolacao bilinear; `default` fora da grade ou em buraco (None)."""
+def terrain_z(hm: dict | None, x: float, y: float, default: float | None = 0.0) -> float | None:
+    """Altura do solo em (x, y) por interpolacao bilinear.
+
+    Sem heightmap devolve `default` (o modo explicito sem mapa: `people.z`). COM heightmap, celula invalida
+    (buraco = None, ou fora da grade) devolve `None`: a amostra e invalida e NAO cai em `default`
+    (issue #49: `default_z=0.0` passava pelo filtro de z e punha uma vitima a z=0 sobre um buraco).
+    """
     if not hm:
         return default
     fx = (x - hm["x0"]) / hm["step"]
     fy = (y - hm["y0"]) / hm["step"]
     i, j = int(math.floor(fx)), int(math.floor(fy))
     if i < 0 or j < 0 or i + 1 >= hm["nx"] or j + 1 >= hm["ny"]:
-        return default
+        return None
     z = hm["z"]
     nx = hm["nx"]
     q = (z[j * nx + i], z[j * nx + i + 1], z[(j + 1) * nx + i], z[(j + 1) * nx + i + 1])
     if any(v is None for v in q):
-        return default
+        return None
     tx, ty = fx - i, fy - j
     return (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty
 
@@ -114,19 +172,23 @@ def sample_zone_points(
     z_min: float | None = None,
     z_max: float | None = None,
     avoid: Sequence[tuple[float, float, float]] | None = None,
+    avisos: list[str] | None = None,
 ) -> list[ZonePoint]:
     """Ate n pontos nas zonas (caixas x/y em metros), z do heightmap, com distancia minima.
 
     As zonas sao percorridas em rodizio (cada zona recebe gente) e, se o rodizio
     nao fechar (zona pequena, filtro de z), ao acaso. Os filtros z_min/z_max so
-    valem com heightmap (descartam buracos e o topo do bloco). Deterministico
-    para o mesmo rng.
+    valem com heightmap (descartam o topo do bloco). Com heightmap, ponto sobre celula sem altura
+    valida (buraco ou fora da grade) e REJEITADO, nunca resolvido por `default_z` (que so vale sem
+    heightmap). Deterministico para o mesmo rng. `avisos` recebe uma linha por zona com rejeicoes por
+    heightmap invalido e uma se faltaram pontos.
     """
     zs = _valid_zones(zones)
     if n <= 0 or not zs:
         return []
     pts: list[ZonePoint] = []
     taken: list[tuple[float, float]] = [(p[0], p[1]) for p in (avoid or [])]
+    sem_altura: dict[str, int] = {}
     attempts = 0
     max_attempts = n * 500
     while len(pts) < n and attempts < max_attempts:
@@ -137,13 +199,56 @@ def sample_zone_points(
         if any(math.hypot(x - px, y - py) < min_distance_m for px, py in taken):
             continue
         z = terrain_z(hm, x, y, default_z)
+        if z is None:  # heightmap sem altura valida neste ponto
+            sem_altura[zone["name"]] = sem_altura.get(zone["name"], 0) + 1
+            continue
         if hm is not None and z_min is not None and z < z_min:
             continue
         if hm is not None and z_max is not None and z > z_max:
             continue
         pts.append(ZonePoint(x, y, z, zone["name"]))
         taken.append((x, y))
+    if avisos is not None:
+        for nome, k in sem_altura.items():
+            avisos.append(f"zona '{nome}': {k} amostra(s) rejeitada(s) por celula sem altura valida no heightmap "
+                          "(buraco ou fora da grade)")
+        if len(pts) < n:
+            avisos.append(f"{len(pts)} ponto(s) de {n} pedidos nas zonas")
     return pts
+
+
+def plan_static_people(
+    n: int, min_distance_m: float, half_extent_m: float, center_xy: tuple[float, float], z: float,
+    rng: random.Random,
+) -> tuple[list[tuple[float, float, float]], float]:
+    """Posicoes das pessoas ESTATICAS (cenario plano) numa caixa centrada, com `rng` LOCAL (`random.Random(seed)`):
+    nunca o RNG global, que qualquer outro codigo do processo consome (issue #49). Relaxa `min_distance_m`
+    (x0,9) ate caber; ultimo recurso sem distancia. Retorna (posicoes, distancia minima efetivamente usada)."""
+    half = max(1.0, float(half_extent_m))
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    z = float(z)
+
+    def sample(min_d: float) -> list[tuple[float, float, float]]:
+        positions: list[tuple[float, float, float]] = []
+        max_attempts = max(4000, n * 800)
+        attempts = 0
+        while len(positions) < n and attempts < max_attempts:
+            attempts += 1
+            x = rng.uniform(cx - half, cx + half)
+            y = rng.uniform(cy - half, cy + half)
+            if min_d > 0.0 and any(math.hypot(x - px, y - py) < min_d for px, py, _ in positions):
+                continue
+            positions.append((float(x), float(y), z))
+        return positions
+
+    min_d = max(0.0, float(min_distance_m))
+    positions = sample(min_d)
+    while len(positions) < n and min_d > 0.0:
+        min_d = max(0.0, min_d * 0.9)
+        positions = sample(min_d)
+    if len(positions) < n:
+        positions, min_d = sample(0.0), 0.0
+    return positions, min_d
 
 
 # ------------------------------------------------------------------ pedestres
@@ -162,8 +267,10 @@ class PedestrianPlan:
     count: int
     seed: int | None
     spawns: list[PedestrianSpawn] = field(default_factory=list)
-    asset_exclude: tuple[str, ...] = DEFAULT_PEDESTRIAN_ASSET_EXCLUDE
+    asset_exclude: tuple[str, ...] = DEFAULT_PEDESTRIAN_ASSET_EXCLUDE   # nomes exatos (pasta/arquivo.usd)
     zones_used: int = 0
+    avisos: list[str] = field(default_factory=list)
+    ira_exclude: tuple[str, ...] = ()   # agulhas `in url` para o setting do IRA (ira_exclude_needles)
 
     @property
     def complete(self) -> bool:
@@ -176,15 +283,17 @@ def plan_pedestrians(people_cfg: dict, hm: dict | None) -> PedestrianPlan:
     seed = people_cfg.get("seed")
     seed = int(seed) if seed is not None else None
     excl = people_cfg.get("asset_exclude")
-    exclude = tuple(str(e) for e in excl) if excl is not None else DEFAULT_PEDESTRIAN_ASSET_EXCLUDE
+    exclude = (tuple(dict.fromkeys(normalize_asset_name(e) for e in excl)) if excl is not None
+               else default_asset_exclude(people_cfg))
     plan = PedestrianPlan(count=count, seed=seed, asset_exclude=exclude)
+    plan.ira_exclude = tuple(ira_exclude_needles(exclude))
     zones = _valid_zones(people_cfg.get("spawn_zones"))
     if count <= 0 or not zones:
         return plan
     rng = random.Random(seed if seed is not None else 7)
     pts = sample_zone_points(zones, count, rng, hm,
                              min_distance_m=float(people_cfg.get("min_distance_m", 2.0)),
-                             default_z=float(people_cfg.get("z", 0.0)))
+                             default_z=float(people_cfg.get("z", 0.0)), avisos=plan.avisos)
     yaws = [rng.uniform(0.0, 360.0) for _ in pts]
     plan.spawns = [PedestrianSpawn(i, round(p.x, 2), round(p.y, 2), round(p.z, 2), round(yaw, 1), p.zone)
                    for i, (p, yaw) in enumerate(zip(pts, yaws), start=1)]
@@ -204,6 +313,213 @@ def apply_pedestrian_plan(ira_cfg: dict, plan: PedestrianPlan, base_stage: str) 
         group["spawn_positions"] = [(s.x, s.y, s.z) for s in plan.spawns]
         group["spawn_orientations"] = [s.yaw_deg for s in plan.spawns]
     return ira_cfg
+
+
+# ------------------------------------------------- pedestres efetivamente compostos
+IRA_CHARACTERS_ROOT = "/World/Characters"
+IRA_GROUP_NAME = "pedestrians"
+
+
+def pedestrian_prim_path(index0: int, group: str = IRA_GROUP_NAME, root: str = IRA_CHARACTERS_ROOT) -> str:
+    """Prim da instancia `index0` (0-based) do IRA 1.7.10: `<root>/<grupo>/<grupo>_<i>`
+    (`CharacterLoader.get_character_instance_prim_path`). O spawn planejado `indice` (1-based) e a
+    instancia `indice - 1`."""
+    return f"{root}/{group}/{group}_{int(index0)}"
+
+
+@dataclass
+class PedestrianCensus:
+    """Pedestres IRA PEDIDOS x COMPOSTOS no stage (o setup do IRA termina "bem" com menos personagens)."""
+    pedidos: int
+    caminhos: dict[int, str] = field(default_factory=dict)   # indice 1-based -> prim com UsdSkel.Root
+
+    @property
+    def efetivos(self) -> int:
+        return len(self.caminhos)
+
+    @property
+    def faltantes(self) -> list[int]:
+        return [i for i in range(1, self.pedidos + 1) if i not in self.caminhos]
+
+    @property
+    def incompleto(self) -> bool:
+        return self.efetivos < self.pedidos
+
+
+def census_pedestrians(pedidos: int, tem_personagem: Callable[[str], bool], *, group: str = IRA_GROUP_NAME,
+                       root: str = IRA_CHARACTERS_ROOT) -> PedestrianCensus:
+    """Conta por IDENTIDADE (`pedestrians_i`) as instancias cujo prim tem um `UsdSkel.Root` (rig valido).
+    `tem_personagem(prim_path)` e a consulta ao stage (main.py); aqui so a regra, testavel sem Isaac."""
+    censo = PedestrianCensus(pedidos=max(int(pedidos), 0))
+    for i0 in range(censo.pedidos):
+        caminho = pedestrian_prim_path(i0, group, root)
+        if tem_personagem(caminho):
+            censo.caminhos[i0 + 1] = caminho
+    return censo
+
+
+def pedestrian_index_from_path(prim_path: str, group: str = IRA_GROUP_NAME) -> int | None:
+    """Indice do spawn planejado (1-based) a que um prim pertence, pela IDENTIDADE da instancia
+    (`.../<grupo>/<grupo>_<i>/...`, `i` 0-based); None se o caminho nao e de um pedestre do grupo."""
+    m = re.search(rf"/{re.escape(group)}_(\d+)(?:/|$)", str(prim_path))
+    return int(m.group(1)) + 1 if m else None
+
+
+def _xyz(p: Any) -> tuple[float, float, float] | None:
+    try:
+        v = (float(p[0]), float(p[1]), float(p[2]))
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    return v if all(math.isfinite(c) for c in v) else None
+
+
+def pedestrian_spawn_records(
+    spawns: Sequence["PedestrianSpawn"],
+    census: PedestrianCensus | None,
+    read_position: Callable[[str], Any],
+) -> list[dict[str, Any]]:
+    """`pedestrians_spawn` do GT: por pedestre, o ponto PEDIDO (`pedido`, null se o IRA sorteou na NavMesh)
+    e o EFETIVO (`efetivo`, lido do stage por caminho da instancia depois do ajuste do IRA a NavMesh e
+    antes de o movimento comecar). `composto` = a instancia existe com rig (censo). `x, y, z` = o
+    efetivo; so ha registro com posicao para instancia composta (nao composta: `x/y/z/efetivo = null`).
+    `read_position(prim)` e a leitura do stage (main.py)."""
+    por_indice = {s.indice: s for s in spawns}
+    n = max(max(por_indice, default=0), census.pedidos if census is not None else 0)
+    out: list[dict[str, Any]] = []
+    for i in range(1, n + 1):
+        s = por_indice.get(i)
+        prim = pedestrian_prim_path(i - 1)
+        composto = bool(census is not None and i in census.caminhos)
+        ef = _xyz(read_position(prim)) if composto else None
+        if s is None and not composto:
+            continue
+        pedido = None if s is None else {"x": s.x, "y": s.y, "z": s.z}
+        out.append({
+            "indice": i, "prim": prim, "zone": s.zone if s else None, "yaw_deg": s.yaw_deg if s else None,
+            "classe": "pedestre",
+            "x": None if ef is None else round(ef[0], 3),
+            "y": None if ef is None else round(ef[1], 3),
+            "z": None if ef is None else round(ef[2], 3),
+            "pedido": pedido,
+            "efetivo": None if ef is None else {"x": round(ef[0], 3), "y": round(ef[1], 3), "z": round(ef[2], 3)},
+            "composto": composto,
+            "deslocamento_m": None if (ef is None or s is None) else round(math.hypot(ef[0] - s.x, ef[1] - s.y), 2),
+        })
+    return out
+
+
+def effective_pedestrian_points(records: Sequence[dict[str, Any]]) -> list[tuple[float, float, float]]:
+    """Pontos EFETIVOS (instancias compostas) para afastar as vitimas; pedestres nao compostos nao existem no stage."""
+    pts = []
+    for r in records:
+        ef = r.get("efetivo")
+        if isinstance(ef, dict) and r.get("composto"):
+            p = _xyz((ef.get("x"), ef.get("y"), ef.get("z")))
+            if p:
+                pts.append(p)
+    return pts
+
+
+@dataclass(frozen=True)
+class PedestrianMotion:
+    prim: str
+    indice: int | None            # spawn a que a instancia pertence (por identidade); None = caminho desconhecido
+    x: float
+    y: float
+    inicial: tuple[float, float, float] | None
+    deslocamento_m: float | None  # None se a instancia nao tem ponto inicial conhecido
+
+
+def pedestrian_motion(
+    current: Sequence[tuple[str, Any]],
+    initial: Mapping[int, Any],
+    group: str = IRA_GROUP_NAME,
+) -> list[PedestrianMotion]:
+    """Compara cada pedestre (por CAMINHO) com o seu proprio ponto inicial, nunca por ordinal da travessia:
+    se o 1o rig faltar, os demais continuam comparados com o SEU spawn. `current` = [(prim, (x, y, z))];
+    `initial` = {indice 1-based: (x, y, z)} (os efetivos de `pedestrian_spawn_records`)."""
+    rows: list[PedestrianMotion] = []
+    for prim, pos in current:
+        cur = _xyz(pos)
+        if cur is None:
+            continue
+        idx = pedestrian_index_from_path(prim, group)
+        ini = _xyz(initial.get(idx)) if idx is not None and idx in initial else None
+        d = None if ini is None else math.hypot(cur[0] - ini[0], cur[1] - ini[1])
+        rows.append(PedestrianMotion(str(prim), idx, cur[0], cur[1], ini, d))
+    return rows
+
+
+# ------------------------------------------------- personagens compostos (vitimas e estaticas)
+@dataclass(frozen=True)
+class PrimReading:
+    """O que o stage diz de um prim de pessoa DEPOIS do spawn (main.py monta com pxr; aqui so a regra)."""
+    prim: str
+    existe: bool = False
+    geometria: str | None = None                        # caminho do 1o UsdSkel.Root/Mesh descendente
+    mundo: tuple[float, float, float] | None = None     # ComputeLocalToWorldTransform(...).ExtractTranslation()
+
+    @property
+    def composto(self) -> bool:
+        """Referencia que compos geometria: um Xform vazio (camada sem defaultPrim) NAO e uma pessoa."""
+        return bool(self.existe and self.geometria and _xyz(self.mundo) is not None)
+
+    def motivo_falha(self) -> str:
+        if not self.existe:
+            return "prim inexistente no stage"
+        if not self.geometria:
+            return "prim valido mas sem UsdSkel.Root/Mesh (referencia nao compos geometria)"
+        return "posicao no mundo ilegivel"
+
+
+def composed_people(
+    planned: Sequence[tuple[str, tuple[float, float, float]]],
+    readings: Mapping[str, PrimReading],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Registros so das pessoas COMPOSTAS, com o caminho original do prim (`victim_3` continua `victim_3` num
+    spawn parcial), a posicao no MUNDO lida do stage (`x,y,z`) e o ponto planejado (`plano`). Devolve
+    (registros, falhas) com uma linha por prim que nao compos geometria."""
+    registros: list[dict[str, Any]] = []
+    falhas: list[str] = []
+    for prim, plano in planned:
+        r = readings.get(prim)
+        if r is None:
+            falhas.append(f"{prim}: sem leitura do stage")
+        elif not r.composto:
+            falhas.append(f"{prim}: {r.motivo_falha()}")
+        else:
+            w = _xyz(r.mundo)
+            registros.append({"prim": prim, "x": w[0], "y": w[1], "z": w[2], "geometria": r.geometria,
+                              "plano": [float(plano[0]), float(plano[1]), float(plano[2])]})
+    return registros, falhas
+
+
+# ------------------------------------------------------------------ drone
+@dataclass(frozen=True)
+class DroneSpawn:
+    position: tuple[float, float, float]     # posicao EFETIVA aplicada ao drone
+    configured: tuple[float, float, float]
+    ground: float | None = None              # altura do terreno sob o drone (None = sem ajuste)
+    clearance: float = 0.0
+    on_terrain: bool = False
+    aviso: str = ""
+
+
+def drone_spawn(drone_cfg: dict | None, hm: dict | None) -> DroneSpawn:
+    """Posicao em que o drone NASCE: `drones[0].position` e, com `spawn_on_terrain` (padrao) e heightmap,
+    z = altura do terreno + `spawn_clearance_m`. UNICO lugar que calcula isso: o spawn do Pegasus e o
+    `drone_spawn` do ground truth usam o mesmo valor."""
+    cfg = drone_cfg or {}
+    cfgd = _xyz(cfg.get("position", (0.0, 0.0, 0.0))) or (0.0, 0.0, 0.0)
+    if bool(cfg.get("spawn_on_terrain", True)) and hm:
+        ground = terrain_z(hm, cfgd[0], cfgd[1], 0.0)
+        clearance = float(cfg.get("spawn_clearance_m", 0.12))
+        aviso = ""
+        if ground is None:  # heightmap sem altura valida sob o drone: cai no plano de chao z=0 (DefaultGroundPlane)
+            ground = 0.0
+            aviso = f"heightmap sem altura valida em ({cfgd[0]:g}, {cfgd[1]:g}); spawn do drone sobre o plano z=0"
+        return DroneSpawn((cfgd[0], cfgd[1], ground + clearance), cfgd, ground, clearance, True, aviso)
+    return DroneSpawn(cfgd, cfgd)
 
 
 # -------------------------------------------------------------------- vitimas
@@ -233,7 +549,8 @@ class VictimSpec:
 
 
 def plan_victims(people_cfg: dict, hm: dict | None,
-                 avoid: Sequence[tuple[float, float, float]] | None = None) -> list[VictimSpec]:
+                 avoid: Sequence[tuple[float, float, float]] | None = None,
+                 avisos: list[str] | None = None) -> list[VictimSpec]:
     """Vitimas estaticas de people.victims: zonas da catastrofe, z do heightmap, assets em rodizio."""
     vic = people_cfg.get("victims") or {}
     count = int(vic.get("count", 0) or 0)
@@ -241,10 +558,7 @@ def plan_victims(people_cfg: dict, hm: dict | None,
     if count <= 0 or not zones:
         return []
     rng = random.Random(int(vic.get("seed", 7)))
-    assets = [str(a) for a in (vic.get("assets") or [])]
-    if not assets:
-        single = vic.get("asset_rel_path")
-        assets = [str(single)] if single else list(DEFAULT_VICTIM_ASSETS)
+    assets = victim_assets(people_cfg)
     pose = str(vic.get("pose", "deitada")).strip().lower()
     if pose not in ("deitada", "em_pe"):
         raise ValueError(f"people.victims.pose invalida: {pose!r} (use deitada | em_pe)")
@@ -254,7 +568,7 @@ def plan_victims(people_cfg: dict, hm: dict | None,
         min_distance_m=float(vic.get("min_distance_m", 3.0)),
         default_z=float(people_cfg.get("z", 0.0)),
         z_min=float(vic.get("min_z_m", -1.0)), z_max=float(vic.get("max_z_m", 6.0)),
-        avoid=avoid,
+        avoid=avoid, avisos=avisos,
     )
     return [
         VictimSpec(prim=f"/World/Victims/victim_{i}", asset_rel_path=assets[(i - 1) % len(assets)],
@@ -270,22 +584,28 @@ def victim_record(v: VictimSpec) -> dict[str, Any]:
 
 
 def pedestrian_records(spawns: Sequence[PedestrianSpawn]) -> list[dict[str, Any]]:
-    """`pedestrians_spawn` do ground truth: onde cada pedestre IRA nasceu (eles andam; ver #36)."""
-    return [{**asdict(p), "classe": "pedestre"} for p in spawns]
+    """Registro minimo (so o ponto PEDIDO, sem leitura do stage) por pedestre; o app usa
+    `pedestrian_spawn_records`, que acrescenta o ponto efetivo."""
+    return [{**asdict(p), "classe": "pedestre", "pedido": {"x": p.x, "y": p.y, "z": p.z}, "efetivo": None,
+             "composto": None} for p in spawns]
 
 
 def enrich_ground_truth(payload: dict[str, Any], victims: Sequence[VictimSpec],
-                        spawns: Sequence[PedestrianSpawn]) -> dict[str, Any]:
+                        pedestrians: Sequence[Any]) -> dict[str, Any]:
     """Completa o payload de v2_vlm_drone.ground_truth.montar_payload (proveniencia) com os
-    metadados do cenario. `payload["victims"]` tem de estar na ordem de `victims` (mesma lista
-    de prims validos que gerou as posicoes); so campos aditivos, o leitor ignora os que nao conhece.
+    metadados do cenario. `victims` = o PLANO (todas as vitimas planejadas); cada registro do payload
+    casa com o plano pelo CAMINHO do prim (`victim_3` continua `victim_3` num spawn parcial: so as
+    compostas estao no payload). Prim do payload fora do plano = payload corrompido (ValueError).
+    `pedestrians` = registros de `pedestrian_spawn_records` (ou `PedestrianSpawn`, so o ponto pedido).
+    So campos aditivos; o leitor ignora os que nao conhece.
     """
-    recs = list(payload.get("victims") or [])
-    if len(recs) != len(victims):
-        raise ValueError(f"ground truth com {len(recs)} vitimas, plano com {len(victims)}")
-    for rec, v in zip(recs, victims):
-        if rec.get("prim") != v.prim:
-            raise ValueError(f"ordem das vitimas divergente: {rec.get('prim')} != {v.prim}")
+    por_prim = {v.prim: v for v in victims}
+    for rec in payload.get("victims") or []:
+        v = por_prim.get(rec.get("prim"))
+        if v is None:
+            raise ValueError(f"vitima {rec.get('prim')} do ground truth nao esta no plano ({sorted(por_prim)})")
         rec.update(victim_record(v))
-    payload["pedestrians_spawn"] = pedestrian_records(spawns)
+    payload["pedestrians_spawn"] = [
+        r if isinstance(r, dict) else pedestrian_records([r])[0] for r in pedestrians
+    ]
     return payload

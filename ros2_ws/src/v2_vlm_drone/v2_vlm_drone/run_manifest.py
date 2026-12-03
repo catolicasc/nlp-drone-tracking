@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .ground_truth import pessoas_alvo, problema_de_spawn
+
 SCHEMA = 1
 TOOLS_DETECCAO = ("search_for_target", "scan_for_people", "detect_person_in_frame")
 # Protocolo c01: YOLO conf >= 0,5 e orcamento de 600 s de simulacao.
@@ -96,17 +98,10 @@ def distancia_trajetoria(pose_rows: list[dict[str, float]]) -> float:
 
 
 def pessoas_do_ground_truth(gt: dict[str, Any] | None) -> list[tuple[float, float, float]]:
-    """Posicoes (x, y, z) de vitimas e pessoas ESTATICAS do ground truth (pedestres IRA nao tem posicao)."""
-    if not gt:
-        return []
-    out: list[tuple[float, float, float]] = []
-    for chave in ("victims", "people_static"):
-        for p in gt.get(chave) or []:
-            try:
-                out.append((float(p["x"]), float(p["y"]), float(p.get("z", 0.0))))
-            except (KeyError, TypeError, ValueError):
-                continue
-    return out
+    """Posicoes (x, y, z) que PONTUAM (issue #47, achado 3): no cenario B (terreno configurado) so as
+    vitimas; no A (plano) vitimas + pessoas estaticas. Pedestres IRA e substitutos do fallback nao
+    entram (nao tem posicao confiavel / nao sao o alvo)."""
+    return pessoas_alvo(gt)
 
 
 def _pose_xy(pose: Any) -> tuple[float, float] | None:
@@ -247,6 +242,11 @@ def avaliar_clock(
     congelado = clock.get("congelado_s")
     if isinstance(congelado, (int, float)) and congelado > CLOCK_CONGELADO_S:
         return "indeterminado", "congelado"
+    # pausa NO MEIO da run (issue #50, C10): o /clock parou por mais que o limite e depois voltou; o tempo simulado
+    # da missao nao e confiavel mesmo que o fim esteja vivo
+    pausa = clock.get("pausa_max_s")
+    if isinstance(pausa, (int, float)) and pausa > CLOCK_CONGELADO_S:
+        return "indeterminado", "pausa_no_meio"
     return "simulacao(/clock)", ""
 
 
@@ -349,6 +349,8 @@ def build_manifest(
     dur_parede = (t1_mono - t0_mono) if (t0_mono is not None and t1_mono is not None) else (t1_wall - t0_wall)
     t_missao_parede = round(dur_parede, 2)
     t_missao_sim = round(t1_sim - t0_sim, 2) if usa_sim else None
+    # duracao BRUTA para o criterio do orcamento: 600,004 s nao vira 600,00 antes da comparacao (C10)
+    t_bruto = (t1_sim - t0_sim) if usa_sim else (None if base_t == "indeterminado" else dur_parede)
     sim_rate = round((t1_sim - t0_sim) / max(dur_parede, 1e-6), 3) if usa_sim else None
     t_missao = t_missao_sim if usa_sim else (None if base_t == "indeterminado" else t_missao_parede)
     relogio = relogio_do_manifest(base_t)
@@ -390,8 +392,12 @@ def build_manifest(
         motivos_invalida.append(f"ground_truth: {gt_problema}")
     elif ground_truth is None:
         motivos_invalida.append("ground_truth: ausente")
-    elif not pessoas:
-        motivos_invalida.append("ground_truth: sem pessoas estaticas (vitimas/people_static vazios)")
+    else:
+        problema_spawn = problema_de_spawn(ground_truth)  # defesa em profundidade (leitor ja recusa)
+        if problema_spawn:
+            motivos_invalida.append(f"ground_truth: {problema_spawn}")
+        elif not pessoas:
+            motivos_invalida.append("ground_truth: sem pessoas pontuaveis (vitimas; no cenario plano tambem people_static)")
     motivos_invalida.extend(validar_sequencia(eventos))
     if finished.get("infra"):
         motivos_invalida.append(f"infra: {finished['infra']}")
@@ -401,8 +407,13 @@ def build_manifest(
         conf_efetiva = started.get("yolo_conf")
         if not isinstance(conf_efetiva, (int, float)):
             motivos_invalida.append("yolo_conf: nao registrado em started (limiar efetivo desconhecido)")
+        elif isinstance(conf_efetiva, bool) or not math.isfinite(float(conf_efetiva)):
+            # NaN < 0,5 e falso: sem esta checagem o limiar invalido passaria como "acima do piso" (C7)
+            motivos_invalida.append(f"yolo_conf: limiar efetivo nao finito ({conf_efetiva!r}) em started")
         elif conf_efetiva < yolo_conf_min:
             motivos_invalida.append(f"yolo_conf: limiar efetivo {conf_efetiva:g} < {yolo_conf_min:g} do protocolo")
+    if yolo_conf_min is not None and not math.isfinite(float(yolo_conf_min)):
+        motivos_invalida.append(f"yolo_conf: piso do protocolo nao finito ({yolo_conf_min!r})")
 
     # Isolamento das condicoes (C6): em yolo_only/baseline nenhuma chamada de VISAO pode ter ido ao VLM;
     # o planejador textual do agente continua existindo e e contado a parte (`chamadas_planejamento`).
@@ -413,18 +424,27 @@ def build_manifest(
         motivos_invalida.append("isolamento: baseline sem VLM com chamadas ao VLM")
 
     sucesso_agente = bool(finished.get("success", False))
-    dentro_orcamento = t_missao is not None and t_missao <= orcamento_s
+    # Criterio de TEMPO (C10): o orcamento do c01 e em segundos SIMULADOS. `parede` (nunca houve /clock) nao pode ser
+    # pontuado como simulado: `nao_verificavel`; `indeterminado` idem; so a base `simulacao(/clock)` decide.
+    if base_t == "simulacao(/clock)" and t_bruto is not None:
+        criterio_tempo = "ok" if t_bruto <= orcamento_s else "fora_do_orcamento"
+    else:
+        criterio_tempo = "nao_verificavel"
+    dentro_orcamento = criterio_tempo == "ok"
     # criterio do protocolo c01: confirmacao ELEGIVEL a <= fp_raio_m de pessoa estatica real E
     # complete_task EXECUTADO (ok=true) dentro do orcamento; o autorrelato do agente nunca decide.
-    sucesso = bool(not motivos_invalida and termino == "complete_task" and verdadeiras >= 1 and dentro_orcamento)
+    sucesso_sem_tempo = bool(not motivos_invalida and termino == "complete_task" and verdadeiras >= 1)
+    sucesso = bool(sucesso_sem_tempo and dentro_orcamento)
     criterio = (
         f"confirmacao_elegivel_a_<={fp_raio_m:g}m_de_pessoa_estatica_e_complete_task_ok_"
         f"em_{max_steps or 'N'}_passos_e_{orcamento_s:g}s_{base_t.split('(')[0]}"
     )
     if animadas > 0:
         criterio += "|cenario_com_pedestres(nao_verificavel)"
-    if t_missao is not None and not dentro_orcamento:
+    if criterio_tempo == "fora_do_orcamento":
         criterio += "|fora_do_orcamento"
+    elif criterio_tempo == "nao_verificavel":
+        criterio += "|tempo_nao_verificavel"
     if motivos_invalida:
         criterio += "|run_invalida"
 
@@ -481,6 +501,8 @@ def build_manifest(
         "resultado": {
             "sucesso": sucesso,
             "sucesso_agente": sucesso_agente,
+            "criterio_tempo": criterio_tempo,
+            "sucesso_sem_tempo": sucesso_sem_tempo,
             "criterio": criterio,
             "passos": passos,
             "t_primeira_deteccao_s": _t_det(primeira) if primeira else None,

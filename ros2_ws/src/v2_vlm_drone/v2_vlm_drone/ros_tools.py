@@ -22,10 +22,12 @@ except ImportError:  # pragma: no cover
     Clock = None
 
 from .evidence import save_search_evidence
+from .frame_pose import PoseBuffer
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
 from .tool_defs import VISUAL_VLM_TOOLS
 from .vlm_client import VlmClient
+from .waits import esperar
 from .yolo_detector import YoloPersonDetector
 
 
@@ -67,6 +69,9 @@ class V2RosTools:
     # (t0 monotonico, t0 de simulacao ou None) da busca em curso; ver `_mark_search`
     _search_mark: tuple[float, float | None] | None = None
     _have_pose = False
+    # historico de poses medidas por instante de recepcao: a pose de um frame e a mais proxima NAO posterior a ele (C5)
+    _pose_hist: PoseBuffer | None = None
+    _frame_pose_max_age_s: float = 1.0
     _yolo_conf: float = YOLO_CONF_C01
     # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
     _state_recv_mono: float = 0.0
@@ -112,6 +117,7 @@ class V2RosTools:
         self._have_state = False
         self._pose = PoseStamped()
         self._have_pose = False
+        self._pose_hist = PoseBuffer()
         self._last_image: Image | None = None
         self._last_statustext = ""
         self._statustext_history: list[str] = []
@@ -277,6 +283,8 @@ class V2RosTools:
         self._have_pose = True
         self._pose_recv_wall = time.monotonic()
         yaw = yaw_from_quaternion(msg.pose.orientation)
+        if self._pose_hist is not None:
+            self._pose_hist.add(self._pose_recv_wall, msg.pose.position.x, msg.pose.position.y, msg.pose.position.z, yaw)
         self._memory.set_home(
             x=float(msg.pose.position.x),
             y=float(msg.pose.position.y),
@@ -314,7 +322,11 @@ class V2RosTools:
         self._setpoint_pub.publish(sp)
 
     def _wait(self, sec: float) -> None:
-        time.sleep(max(sec, 0.0))
+        """Espera de voo (acomodacao, hold, hover...): segundos SIMULADOS quando `/clock` esta vivo (a taxa sim/parede < 1
+        faria `sleep` de parede valer menos tempo fisico), com teto de parede; parede sem `/clock` (adendo do #45).
+        Timeouts de servico MAVROS (`_call_service`) seguem em parede: sao latencia de RPC."""
+        esperar(sec, sim_now=lambda: self._sim_now, sim_vivo=self._sim_clock_live,
+                sleep=time.sleep, mono=time.monotonic)
 
     def _call_service(self, client: Any, req: Any, timeout_sec: float = 10.0) -> tuple[bool, str]:
         if not client.wait_for_service(timeout_sec=1.0):
@@ -440,31 +452,54 @@ class V2RosTools:
         return self._yolo
 
     def _pose_snapshot(self) -> dict[str, Any] | None:
-        """Pose MEDIDA (/mavros/local_position/pose) ou None. Nunca o setpoint comandado."""
+        """Pose MEDIDA (/mavros/local_position/pose) mais recente, ou None. Nunca o setpoint comandado.
+        x/y/z SEM arredondar: o criterio de 15 m do protocolo compara em precisao integral (15,0004 m != 15)."""
         if not self._have_pose:
             return None
         x, y, z, yaw = self._current_pose()
         if not all(math.isfinite(v) for v in (x, y, z)):
             return None
         return {
-            "x": round(x, 3), "y": round(y, 3), "z": round(z, 3),
+            "x": float(x), "y": float(y), "z": float(z),
             "yaw_deg": round(math.degrees(yaw), 1),
             "idade_s": round(max(time.monotonic() - self._pose_recv_wall, 0.0), 2) if self._pose_recv_wall else None,
         }
 
-    def _pose_metadata(self, pose: dict[str, Any] | None) -> dict[str, Any]:
-        """`pose` so quando medida; sem pose `pose=None` e `pose_medida=False` (setpoint != posicao)."""
+    def _pose_do_frame(self, t_frame: float | None) -> tuple[dict[str, Any] | None, str]:
+        """Pose MEDIDA associada ao FRAME: a mais proxima NAO POSTERIOR ao instante em que a imagem foi recebida
+        (nunca uma pose recebida depois dela). Sem historico ou sem instante da imagem, cai na mais recente.
+        Retorna (pose, motivo_sem_pose)."""
+        if self._pose_hist is None or not len(self._pose_hist) or not t_frame:
+            return self._pose_snapshot(), ""
+        amostra, motivo = self._pose_hist.no_frame(t_frame, self._frame_pose_max_age_s)
+        if amostra is None:
+            return None, motivo
+        if not all(math.isfinite(v) for v in (amostra.x, amostra.y, amostra.z)):
+            return None, "pose nao finita"
         return {
+            "x": amostra.x, "y": amostra.y, "z": amostra.z,
+            "yaw_deg": round(math.degrees(amostra.yaw), 1),
+            "idade_s": round(max(t_frame - amostra.t, 0.0), 3),   # atraso da pose em relacao ao frame
+        }, ""
+
+    def _pose_metadata(self, pose: dict[str, Any] | None, motivo: str = "") -> dict[str, Any]:
+        """`pose` so quando medida; sem pose `pose=None` e `pose_medida=False` (setpoint != posicao)."""
+        meta = {
             "pose": pose,
             "pose_medida": pose is not None,
             "setpoint_yaw_deg": round(math.degrees(self._cmd_yaw), 1),
         }
+        if pose is None and motivo:
+            meta["pose_motivo"] = motivo
+        return meta
 
     def _capture_frame(self) -> dict[str, Any]:
         """Imagem + pose + relogios no MESMO instante; a deteccao usa estes, nao o estado de depois da inferencia."""
+        pose, pose_motivo = self._pose_do_frame(self._image_recv_wall or None)
         return {
             "image": self._last_image,
-            "pose": self._pose_snapshot(),
+            "pose": pose,
+            "pose_motivo": pose_motivo,
             "t_wall": time.time(),
             "t_sim": self._sim_now if self._sim_clock_live() else None,
             "image_age_s": round(time.monotonic() - self._image_recv_wall, 2) if self._image_recv_wall else None,
@@ -547,14 +582,16 @@ class V2RosTools:
         idade = frame["image_age_s"]
         if image is not None and idade is not None and idade > self._image_max_age_s:
             # nunca reaproveitar o ultimo frame de uma camera que parou
+            # NADA rodou: `backend=None` (= cadeia executada vazia), nunca o backend previsto (C12);
+            # `erro_percepcao` diz por que a percepcao nao chegou a executar
             return self._contrato(
-                ok=False, backend=("vlm" if mode == "vlm_only" else "yolo"), image_age_s=idade,
+                ok=False, backend=None, erro_percepcao="imagem_desatualizada", image_age_s=idade,
                 error=f"imagem desatualizada ({idade:.1f}s > {self._image_max_age_s:.1f}s) em /drone/camera/image_raw",
             )
         self._analyzed_image = image  # a evidencia salva e a MESMA imagem que foi analisada
         out = self._contrato(
             frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=frame["image_age_s"],
-            **self._pose_metadata(frame["pose"]),
+            **self._pose_metadata(frame["pose"], frame.get("pose_motivo", "")),
         )
 
         if mode == "vlm_only":
@@ -682,16 +719,9 @@ class V2RosTools:
 
     @staticmethod
     def _as_bool(value: Any) -> bool | None:
-        """Booleano estrito: `"false"`/`"no"` NAO viram verdadeiro; ambiguo => None (nao confirma)."""
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str):
-            low = value.strip().lower()
-            if low in ("true", "yes", "sim", "1"):
-                return True
-            if low in ("false", "no", "nao", "não", "0"):
-                return False
-        return None
+        """Booleano estrito (issue #50, C7): so o `true`/`false` do JSON. `"yes"`, `"sim"`, `"1"`, `1` e ate `"true"`
+        (string) NAO confirmam: ambiguo => None (found=False, parse_ok=False)."""
+        return value if isinstance(value, bool) else None
 
     @staticmethod
     def _parse_person_detection(answer: str) -> dict[str, Any]:

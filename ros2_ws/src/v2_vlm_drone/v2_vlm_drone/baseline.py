@@ -33,14 +33,19 @@ def grade_varredura(alturas: list[float], yaw_step_deg: float, *, min_alt_m: flo
     tambem a de decolagem.
     """
     step = float(yaw_step_deg)
-    if not (0.0 < step <= 360.0):
+    if not (0.01 <= step <= 360.0):  # NaN tambem cai aqui; passo minusculo geraria milhoes de pontos
         raise ValueError(f"yaw_step_deg invalido: {yaw_step_deg}")
-    # multiplos do passo ESTRITAMENTE menores que 360 (um passo que nao divide o circulo, como 110,
-    # gera 0/110/220/330; `round(360/step)` perdia o 330)
+    # multiplos do passo ESTRITAMENTE menores que 360 DEPOIS do arredondamento (um passo que nao divide o
+    # circulo, como 110, gera 0/110/220/330; com 179,9999999 o 2o multiplo vale 359,9999998 e arredonda para
+    # 360,0 = o mesmo ponto do 0: descartado)
     yaws: list[float] = []
     k = 0
-    while k * step < 360.0 - 1e-9:
-        yaws.append(round(k * step, 6))
+    while True:
+        yaw = round(k * step, 6)
+        if yaw >= 360.0:
+            break
+        if not yaws or yaw > yaws[-1]:
+            yaws.append(yaw)
         k += 1
     pontos: list[PontoGrade] = []
     for z in alturas_validas(alturas, min_alt_m, max_alt_m):
