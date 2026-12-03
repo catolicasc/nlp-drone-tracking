@@ -132,7 +132,8 @@ v2_print_ros_network() {
 
 # Informa (sem falhar) se o Isaac esta publicando /clock: com /clock o agente/recorder contam orcamentos
 # e TTD em tempo de SIMULACAO (manifest relogio=sim); sem ele, em parede (relogio=parede).
-# NAO usamos use_sim_time:=true: os timers/sleeps do rclpy parariam com o clock do Isaac.
+# NAO usamos use_sim_time:=true nos nos do projeto: os timers/sleeps do rclpy parariam com o clock do Isaac.
+# Excecao medida (#106): so o MAVROS pode rodar com MAVROS_USE_SIM_TIME=true (scripts/run_mavros_px4.sh).
 v2_print_clock_status() {
   if timeout 4 ros2 topic echo --once /clock >/dev/null 2>&1; then
     echo "    Relógio:    /clock ativo -> tempo de SIMULAÇÃO (orçamentos e TTD em segundos simulados)"

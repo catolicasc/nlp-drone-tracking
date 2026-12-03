@@ -1,0 +1,34 @@
+{
+  "issue": 111,
+  "variante_decisoria": "geometria_plano",
+  "limiar_acuracia": 0.9,
+  "n_min_por_classe": 30,
+  "status": "reprovada",
+  "politica": "qualquer_pessoa",
+  "motivo": "abaixo de 90%: acuracia, recall(lying), recall(standing)",
+  "n": 651,
+  "n_por_classe": {
+    "lying": 275,
+    "standing": 376
+  },
+  "acuracia": 0.695852534562212,
+  "recall": {
+    "lying": 0.5527272727272727,
+    "standing": 0.800531914893617
+  },
+  "taxa_abstencao": 0.30261136712749614,
+  "confusao": {
+    "lying": {
+      "lying": 152,
+      "standing": 0,
+      "unknown": 123
+    },
+    "standing": {
+      "lying": 1,
+      "standing": 301,
+      "unknown": 74
+    }
+  },
+  "cobertura_detector": null,
+  "comando": "python3 scripts/validar_postura.py --conjunto runs/c02_smoke_gt/postura.jsonl"
+}

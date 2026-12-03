@@ -1,0 +1,37 @@
+== janela de 330 s ==
+image_raw: 4752 msgs (14.40 Hz de parede)
+/drone/camera/instances: 4752 msgs (14.40 Hz de parede), 2320 deteccoes em 1537 msgs nao vazias
+  carimbo identico (ns) ao de um image_raw: 4751/4751 na janela das imagens
+  1os carimbos image_raw   (s): 20.648 20.680 20.712 20.744 20.776 20.808 20.840 20.872 20.904 20.936 20.968 21.000
+  1os carimbos instances   (s): 20.616 20.648 20.680 20.712 20.744 20.776 20.808 20.840 20.872 20.904 20.936 20.968
+  frame_id: ['drone_camera']  classes: {'pedestre': 1359, 'vitima': 961}  prims distintos: 15
+  amostra: /World/Characters/pedestrians/pedestrians_6 classe=pedestre vis=1.00 bbox=(536,0) 33x1px
+  amostra: /World/Characters/pedestrians/pedestrians_6 classe=pedestre vis=1.00 bbox=(534,6) 44x12px
+  amostra: /World/Characters/pedestrians/pedestrians_6 classe=pedestre vis=1.00 bbox=(524,11) 68x22px
+  amostra: /World/Characters/pedestrians/pedestrians_6 classe=pedestre vis=1.00 bbox=(524,16) 68x33px
+  amostra: /World/Characters/pedestrians/pedestrians_6 classe=pedestre vis=1.00 bbox=(524,22) 67x45px
+/people/poses: 316 msgs (0.96 Hz de parede), 0 com formato invalido
+  t_sim 19.39..171.16 s; passo mediano 0.48 s
+  pedestres distintos: 10; deslocamento maximo (m): pedestrians_0=19.3, pedestrians_1=22.6, pedestrians_2=30.2, pedestrians_3=22.6, pedestrians_4=31.3, pedestrians_5=34.0, pedestrians_6=22.8, pedestrians_7=37.8, pedestrians_8=33.5, pedestrians_9=25.6
+== verificacao de GT por quadro (#105) ==
+ground truth: ground_truth_cenario_deslizamento_1.json; drone_spawn=(0.0, 0.0, 0.17); pose da camera: mavros; image_raw (960, 540)
+quadros com instancias: 4752; com deteccao: 1537; com vitima E pedestre juntos: 354; classes: {'pedestre': 1359, 'vitima': 961}
+  base de tempo imagens: 4752
+  base de tempo clock_msgs: 4752
+  base de tempo mavros_msgs: 4529
+  base de tempo mavros_base: {'parede': 4529}
+  base de tempo clock_menos_imagem_s: {'n': 4752, 'mediana': 0.0, 'p90': 0.0, 'max': 0.03200000000000003, 'mediana_assinada': 0.0, 'identicos_1us': 4751, 'n_total': 4752}
+  base de tempo clock_menos_poses_s: {'n': 316, 'mediana': 0.0049999999999954525, 'p90': 0.012000000000000455, 'max': 0.01300000000000523, 'mediana_assinada': -0.0040000000000048885}
+  base de tempo mavros_base_dominante: parede
+  base de tempo associacao_agente: {'origem': 0, 'indisponivel': 4752, 'n': 4752, 'taxa_origem': 0.0, 'motivos': {'base temporal distinta': 4752}}
+  base de tempo pose_ultimo_carimbo_menos_clock_s: None
+  base de tempo mavros_taxa_hz_parede: 13.82144791795332
+associacao da pose por quadro: {'sem_pose': 34, 'recepcao': 4718}; |dt| pose-quadro: n=4718, mediana 0.012 s, p90 0.028, max 0.145
+erro do centro da caixa (pedestre): n=790, mediana 26.2 px, p90 38.7, max 79.2; relativo a altura da caixa: n=790, mediana 0.23 , p90 0.37, max 0.92; vies du=-25.561334259103035 dv=-3.822563878174094; profundidade n=790, mediana 11.6 m, p90 17.6, max 17.8
+erro do centro da caixa (vitima): n=810, mediana 24.9 px, p90 51.5, max 110.0; relativo a altura da caixa: n=810, mediana 2.42 , p90 4.71, max 8.47; vies du=-23.976046584067603 dv=5.7735562847437905; profundidade n=810, mediana 27.1 m, p90 32.8, max 33.2
+IoU aproximado (caixa justa x prisma ideal 0,5x1.75 m, pedestre): n=790, mediana 0.18 , p90 0.33, max 0.48
+varredura de deslocamento temporal das poses dos pedestres (mediana do erro px por deslocamento):
+  -0.6s=33.4  -0.5s=31.3  -0.4s=29.9  -0.3s=29.6  -0.2s=29.4  -0.1s=28.6  +0.0s=26.2  +0.1s=24.7  +0.2s=24.4  +0.3s=23.9  +0.4s=24.0  +0.5s=24.9  +0.6s=26.2
+  melhor deslocamento: {'deslocamento_s': 0.3, 'mediana_px': 23.87324005992393}
+classes exigidas ['vitima', 'pedestre']: OK
+overlays em runs/c02_smoke_gt/overlay/px4_giro_mavros_parede: ['quadro_t00028.936_ns28936000000.png', 'quadro_t00034.952_ns34952000000.png', 'quadro_t00043.528_ns43528000000.png', 'quadro_t00048.072_ns48072000000.png', 'quadro_t00057.224_ns57224000000.png', 'quadro_t00062.152_ns62152000000.png', 'quadro_t00066.664_ns66664000000.png', 'quadro_t00072.680_ns72680000000.png']

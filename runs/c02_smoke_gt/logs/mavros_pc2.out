@@ -1,0 +1,597 @@
+==> Oracle Vision V2: MAVROS
+    FCU_URL=udp://:14540@127.0.0.1:14580
+    MAVROS use_sim_time:=true
+    ROS_DISTRO=jazzy RMW=rmw_fastrtps_cpp DOMAIN=0
+    ROS_STATIC_PEERS=172.30.160.1 (host Windows / Isaac Sim)
+    FASTRTPS_DEFAULT_PROFILES_FILE=/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/config/fastdds_wsl_bridge.xml
+[INFO] [launch]: All log files can be found below /home/luiz/.ros/log/2026-12-03-19-51-03-374990-DESKTOP-QVHRBR8-134486
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [mavros_node-1]: process started with pid [134518]
+[mavros_node-1] [INFO] [1796338263.518424874] [mavros.mavros_node]: Starting mavros_node container
+[mavros_node-1] [INFO] [1796338263.518531844] [mavros.mavros_node]: FCU URL: udp://:14540@127.0.0.1:14580
+[mavros_node-1] [INFO] [1796338263.518542084] [mavros.mavros_node]: GCS URL: 
+[mavros_node-1] [INFO] [1796338263.518545414] [mavros.mavros_node]: UAS Prefix: /uas1
+[mavros_node-1] [INFO] [1796338263.518548044] [mavros.mavros_node]: Starting mavros router node
+[mavros_node-1] [INFO] [1796338263.529731526] [mavros.mavros_router]: Built-in SIMD instructions: SSE, SSE2
+[mavros_node-1] [INFO] [1796338263.529833476] [mavros.mavros_router]: Built-in MAVLink package version: 2026.3.3
+[mavros_node-1] [INFO] [1796338263.529849466] [mavros.mavros_router]: Known MAVLink dialects: common ardupilotmega ASLUAV AVSSUAS all csAirLink cubepilot development icarous loweheiser marsh matrixpilot paparazzi standard stemstudios storm32 uAvionix ualberta
+[mavros_node-1] [INFO] [1796338263.529854146] [mavros.mavros_router]: MAVROS Router started
+[mavros_node-1] [INFO] [1796338263.529920465] [mavros.mavros_node]: Starting mavros uas node
+[mavros_node-1] [INFO] [1796338263.555351017] [mavros.mavros_router]: Requested to add endpoint: type: 0, url: udp://:14540@127.0.0.1:14580
+[mavros_node-1] [INFO] [1796338263.555413407] [mavros.mavros_router]: Endpoint link[1000] created
+[mavros_node-1] [INFO] [1796338263.555710205] [mavros.mavros_router]: link[1000] opened successfully
+[mavros_node-1] [INFO] [1796338263.555726505] [mavros.mavros_router]: Requested to add endpoint: type: 2, url: /uas1
+[mavros_node-1] [INFO] [1796338263.555737765] [mavros.mavros_router]: Endpoint link[1001] created
+[mavros_node-1] [INFO] [1796338263.557369810] [mavros.mavros_router]: link[1000] detected remote address 1.1
+[mavros_node-1] [INFO] [1796338263.558094464] [mavros.mavros_router]: link[1001] opened successfully
+[mavros_node-1] [INFO] [1796338263.565418325] [mavros.mavros]: UAS Executor started, threads: 16
+[mavros_node-1] [INFO] [1796338263.582546429] [mavros.mavros]: Plugin actuator_control created
+[mavros_node-1] [INFO] [1796338263.582619389] [mavros.mavros]: Plugin actuator_control initialized
+[mavros_node-1] [INFO] [1796338263.602520527] [mavros.mavros]: Plugin adsb created
+[mavros_node-1] [INFO] [1796338263.602600497] [mavros.mavros]: Plugin adsb initialized
+[mavros_node-1] [INFO] [1796338263.616125996] [mavros.mavros]: Plugin altitude created
+[mavros_node-1] [INFO] [1796338263.616201205] [mavros.mavros]: Plugin altitude initialized
+[mavros_node-1] [INFO] [1796338263.630109292] [mavros.mavros]: Plugin cam_imu_sync created
+[mavros_node-1] [INFO] [1796338263.630185262] [mavros.mavros]: Plugin cam_imu_sync initialized
+[mavros_node-1] [INFO] [1796338263.649017156] [mavros.mavros]: Plugin camera created
+[mavros_node-1] [INFO] [1796338263.649190751] [mavros.mavros]: Plugin camera initialized
+[mavros_node-1] [INFO] [1796338263.672578004] [mavros.mavros]: Plugin cellular_status created
+[mavros_node-1] [INFO] [1796338263.672652673] [mavros.mavros]: Plugin cellular_status initialized
+[mavros_node-1] [INFO] [1796338263.703138802] [mavros.mavros]: Plugin command created
+[mavros_node-1] [INFO] [1796338263.703222462] [mavros.mavros]: Plugin command initialized
+[mavros_node-1] [INFO] [1796338263.721194190] [mavros.mavros]: Plugin companion_process_status created
+[mavros_node-1] [INFO] [1796338263.721266189] [mavros.mavros]: Plugin companion_process_status initialized
+[mavros_node-1] [INFO] [1796338263.741428761] [mavros.mavros]: Plugin debug_value created
+[mavros_node-1] [INFO] [1796338263.741545921] [mavros.mavros]: Plugin debug_value initialized
+[mavros_node-1] [INFO] [1796338263.741564301] [mavros.mavros]: Plugin distance_sensor ignored
+[mavros_node-1] [INFO] [1796338263.760865757] [mavros.mavros]: Plugin esc_status created
+[mavros_node-1] [INFO] [1796338263.760935447] [mavros.mavros]: Plugin esc_status initialized
+[mavros_node-1] [INFO] [1796338263.783082420] [mavros.mavros]: Plugin esc_telemetry created
+[mavros_node-1] [INFO] [1796338263.783166389] [mavros.mavros]: Plugin esc_telemetry initialized
+[mavros_node-1] [INFO] [1796338263.805585236] [mavros.mavros]: Plugin fake_gps created
+[mavros_node-1] [INFO] [1796338263.805642056] [mavros.mavros]: Plugin fake_gps initialized
+[mavros_node-1] [INFO] [1796338263.843248625] [mavros.mavros]: Plugin ftp created
+[mavros_node-1] [INFO] [1796338263.843390384] [mavros.mavros]: Plugin ftp initialized
+[mavros_node-1] [INFO] [1796338263.868622032] [mavros.mavros]: Plugin geofence created
+[mavros_node-1] [INFO] [1796338263.868706311] [mavros.mavros]: Plugin geofence initialized
+[mavros_node-1] [INFO] [1796338263.922585779] [mavros.mavros]: Plugin gimbal_control created
+[mavros_node-1] [INFO] [1796338263.922709778] [mavros.mavros]: Plugin gimbal_control initialized
+[mavros_node-1] [INFO] [1796338263.965181220] [mavros.mavros]: Plugin global_position created
+[mavros_node-1] [INFO] [1796338263.965302449] [mavros.mavros]: Plugin global_position initialized
+[mavros_node-1] [INFO] [1796338263.994539500] [mavros.mavros]: Plugin gps_input created
+[mavros_node-1] [INFO] [1796338263.994612589] [mavros.mavros]: Plugin gps_input initialized
+[mavros_node-1] [INFO] [1796338264.022147119] [mavros.mavros]: Plugin gps_rtk created
+[mavros_node-1] [INFO] [1796338264.022237519] [mavros.mavros]: Plugin gps_rtk initialized
+[mavros_node-1] [INFO] [1796338264.065102223] [mavros.mavros]: Plugin gps_status created
+[mavros_node-1] [INFO] [1796338264.065197262] [mavros.mavros]: Plugin gps_status initialized
+[mavros_node-1] [INFO] [1796338264.097669045] [mavros.mavros]: Plugin guided_target created
+[mavros_node-1] [INFO] [1796338264.097768725] [mavros.mavros]: Plugin guided_target initialized
+[mavros_node-1] [INFO] [1796338264.137977329] [mavros.mavros]: Plugin hil created
+[mavros_node-1] [INFO] [1796338264.138067108] [mavros.mavros]: Plugin hil initialized
+[mavros_node-1] [INFO] [1796338264.174991876] [mavros.mavros]: Plugin home_position created
+[mavros_node-1] [INFO] [1796338264.175071475] [mavros.mavros]: Plugin home_position initialized
+[mavros_node-1] [INFO] [1796338264.222454389] [mavros.mavros]: Plugin imu created
+[mavros_node-1] [INFO] [1796338264.222554188] [mavros.mavros]: Plugin imu initialized
+[mavros_node-1] [INFO] [1796338264.262102672] [mavros.mavros]: Plugin landing_target created
+[mavros_node-1] [INFO] [1796338264.262199912] [mavros.mavros]: Plugin landing_target initialized
+[mavros_node-1] [INFO] [1796338264.303218001] [mavros.mavros]: Plugin local_position created
+[mavros_node-1] [INFO] [1796338264.304590243] [mavros.mavros]: Plugin local_position initialized
+[mavros_node-1] [INFO] [1796338264.351666278] [mavros.mavros]: Plugin log_transfer created
+[mavros_node-1] [INFO] [1796338264.351756968] [mavros.mavros]: Plugin log_transfer initialized
+[mavros_node-1] [INFO] [1796338264.393966716] [mavros.mavros]: Plugin mag_calibration_status created
+[mavros_node-1] [INFO] [1796338264.394128340] [mavros.mavros]: Plugin mag_calibration_status initialized
+[mavros_node-1] [INFO] [1796338264.433413290] [mavros.mavros]: Plugin manual_control created
+[mavros_node-1] [INFO] [1796338264.434779936] [mavros.mavros]: Plugin manual_control initialized
+[mavros_node-1] [INFO] [1796338264.476949160] [mavros.mavros]: Plugin mocap_pose_estimate created
+[mavros_node-1] [INFO] [1796338264.477031479] [mavros.mavros]: Plugin mocap_pose_estimate initialized
+[mavros_node-1] [INFO] [1796338264.528365235] [mavros.mavros]: Plugin mount_control created
+[mavros_node-1] [INFO] [1796338264.528454474] [mavros.mavros]: Plugin mount_control initialized
+[mavros_node-1] [INFO] [1796338264.565062625] [mavros.mavros]: Plugin nav_controller_output created
+[mavros_node-1] [INFO] [1796338264.565141425] [mavros.mavros]: Plugin nav_controller_output initialized
+[mavros_node-1] [INFO] [1796338264.604158109] [mavros.mavros]: Plugin obstacle_distance created
+[mavros_node-1] [INFO] [1796338264.604219409] [mavros.mavros]: Plugin obstacle_distance initialized
+[mavros_node-1] [INFO] [1796338264.646646001] [mavros.mavros]: Plugin obstacle_distance_3d created
+[mavros_node-1] [INFO] [1796338264.646712621] [mavros.mavros]: Plugin obstacle_distance_3d initialized
+[mavros_node-1] [INFO] [1796338264.704268658] [mavros.mavros]: Plugin odometry created
+[mavros_node-1] [INFO] [1796338264.704339047] [mavros.mavros]: Plugin odometry initialized
+[mavros_node-1] [INFO] [1796338264.746305301] [mavros.mavros]: Plugin onboard_computer_status created
+[mavros_node-1] [INFO] [1796338264.746367271] [mavros.mavros]: Plugin onboard_computer_status initialized
+[mavros_node-1] [INFO] [1796338264.802571235] [mavros.mavros]: Plugin open_drone_id created
+[mavros_node-1] [INFO] [1796338264.802657225] [mavros.mavros]: Plugin open_drone_id initialized
+[mavros_node-1] [INFO] [1796338264.864427983] [mavros.mavros]: Plugin optical_flow created
+[mavros_node-1] [INFO] [1796338264.864659141] [mavros.mavros]: Plugin optical_flow initialized
+[mavros_node-1] [INFO] [1796338264.927308584] [mavros.mavros]: Plugin param created
+[mavros_node-1] [INFO] [1796338264.927469603] [mavros.mavros]: Plugin param initialized
+[mavros_node-1] [INFO] [1796338264.977690841] [mavros.mavros]: Plugin play_tune created
+[mavros_node-1] [INFO] [1796338264.977831190] [mavros.mavros]: Plugin play_tune initialized
+[mavros_node-1] [INFO] [1796338265.036155013] [mavros.mavros]: Plugin px4flow created
+[mavros_node-1] [INFO] [1796338265.036320212] [mavros.mavros]: Plugin px4flow initialized
+[mavros_node-1] [INFO] [1796338265.091437337] [mavros.mavros]: Plugin rallypoint created
+[mavros_node-1] [INFO] [1796338265.091535226] [mavros.mavros]: Plugin rallypoint initialized
+[mavros_node-1] [INFO] [1796338265.091548856] [mavros.mavros]: Plugin rangefinder ignored
+[mavros_node-1] [INFO] [1796338265.137551123] [mavros.mavros]: Plugin rc_io created
+[mavros_node-1] [INFO] [1796338265.137664453] [mavros.mavros]: Plugin rc_io initialized
+[mavros_node-1] [INFO] [1796338265.186451568] [mavros.mavros]: Plugin setpoint_accel created
+[mavros_node-1] [INFO] [1796338265.186571397] [mavros.mavros]: Plugin setpoint_accel initialized
+[mavros_node-1] [INFO] [1796338265.243407748] [mavros.mavros]: Plugin setpoint_attitude created
+[mavros_node-1] [INFO] [1796338265.243496148] [mavros.mavros]: Plugin setpoint_attitude initialized
+[mavros_node-1] [INFO] [1796338265.311672155] [mavros.mavros]: Plugin setpoint_position created
+[mavros_node-1] [INFO] [1796338265.311756274] [mavros.mavros]: Plugin setpoint_position initialized
+[mavros_node-1] [INFO] [1796338265.388894210] [mavros.mavros]: Plugin setpoint_raw created
+[mavros_node-1] [INFO] [1796338265.388984540] [mavros.mavros]: Plugin setpoint_raw initialized
+[mavros_node-1] [INFO] [1796338265.450549904] [mavros.mavros]: Plugin setpoint_trajectory created
+[mavros_node-1] [INFO] [1796338265.450647594] [mavros.mavros]: Plugin setpoint_trajectory initialized
+[mavros_node-1] [INFO] [1796338265.515032032] [mavros.mavros]: Plugin setpoint_velocity created
+[mavros_node-1] [INFO] [1796338265.515121692] [mavros.mavros]: Plugin setpoint_velocity initialized
+[mavros_node-1] [INFO] [1796338265.587264926] [mavros.mavros]: Plugin sim_state created
+[mavros_node-1] [INFO] [1796338265.587357386] [mavros.mavros]: Plugin sim_state initialized
+[mavros_node-1] [INFO] [1796338265.690596996] [mavros.mavros]: Plugin sys_status created
+[mavros_node-1] [INFO] [1796338265.690725075] [mavros.mavros]: Plugin sys_status initialized
+[mavros_node-1] [INFO] [1796338265.742989506] [mavros.time]: TM: Timesync mode: MAVLINK
+[mavros_node-1] [INFO] [1796338265.751324505] [mavros.mavros]: Plugin sys_time created
+[mavros_node-1] [INFO] [1796338265.751397215] [mavros.mavros]: Plugin sys_time initialized
+[mavros_node-1] [INFO] [1796338265.810743321] [mavros.mavros]: Plugin tdr_radio created
+[mavros_node-1] [INFO] [1796338265.810830651] [mavros.mavros]: Plugin tdr_radio initialized
+[mavros_node-1] [INFO] [1796338265.868301918] [mavros.mavros]: Plugin terrain created
+[mavros_node-1] [INFO] [1796338265.868377617] [mavros.mavros]: Plugin terrain initialized
+[mavros_node-1] [INFO] [1796338265.930338834] [mavros.mavros]: Plugin trajectory created
+[mavros_node-1] [INFO] [1796338265.930426884] [mavros.mavros]: Plugin trajectory initialized
+[mavros_node-1] [INFO] [1796338265.999892738] [mavros.mavros]: Plugin tunnel created
+[mavros_node-1] [INFO] [1796338266.000050767] [mavros.mavros]: Plugin tunnel initialized
+[mavros_node-1] [INFO] [1796338266.067051801] [mavros.mavros]: Plugin vfr_hud created
+[mavros_node-1] [INFO] [1796338266.067145551] [mavros.mavros]: Plugin vfr_hud initialized
+[mavros_node-1] [INFO] [1796338266.067162900] [mavros.mavros]: Plugin vibration ignored
+[mavros_node-1] [INFO] [1796338266.136493271] [mavros.mavros]: Plugin vision_pose created
+[mavros_node-1] [INFO] [1796338266.136540451] [mavros.mavros]: Plugin vision_pose initialized
+[mavros_node-1] [INFO] [1796338266.219115327] [mavros.mavros]: Plugin vision_speed created
+[mavros_node-1] [INFO] [1796338266.219201296] [mavros.mavros]: Plugin vision_speed initialized
+[mavros_node-1] [INFO] [1796338266.316374380] [mavros.mavros]: Plugin waypoint created
+[mavros_node-1] [INFO] [1796338266.316485829] [mavros.mavros]: Plugin waypoint initialized
+[mavros_node-1] [INFO] [1796338266.316506249] [mavros.mavros]: Plugin wheel_odometry ignored
+[mavros_node-1] [INFO] [1796338266.383603378] [mavros.mavros]: Plugin wind_estimation created
+[mavros_node-1] [INFO] [1796338266.383687627] [mavros.mavros]: Plugin wind_estimation initialized
+[mavros_node-1] [INFO] [1796338266.390775302] [mavros.mavros]: Built-in SIMD instructions: SSE, SSE2
+[mavros_node-1] [INFO] [1796338266.390819452] [mavros.mavros]: Built-in MAVLink package version: 2026.3.3
+[mavros_node-1] [INFO] [1796338266.390826192] [mavros.mavros]: Known MAVLink dialects: common ardupilotmega ASLUAV AVSSUAS all csAirLink cubepilot development icarous loweheiser marsh matrixpilot paparazzi standard stemstudios storm32 uAvionix ualberta
+[mavros_node-1] [INFO] [1796338266.390830932] [mavros.mavros]: MAVROS UAS via /uas1 started. MY ID 1.191, TARGET ID 1.1
+[mavros_node-1] [INFO] [1796338266.404466093] [mavros.mavros_router]: link[1001] detected remote address 1.191
+[mavros_node-1] [INFO] [1796338266.404512686] [mavros.imu]: IMU: High resolution IMU detected!
+[mavros_node-1] [INFO] [1796338266.408545393] [mavros.imu]: IMU: Attitude quaternion IMU detected!
+[mavros_node-1] [INFO] [1796338266.681181285] [mavros.sys]: FCU: EVENT 10716939 with args -0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338266.695349381] [mavros.geofence]: GF: Using MISSION_ITEM_INT
+[mavros_node-1] [INFO] [1796338266.695423441] [mavros.rallypoint]: RP: Using MISSION_ITEM_INT
+[mavros_node-1] [INFO] [1796338266.695484410] [mavros.mission]: WP: Using MISSION_ITEM_INT
+[mavros_node-1] [INFO] [1796338266.695518320] [mavros.sys]: VER: 1.1: Capabilities         0x000000000000ecff
+[mavros_node-1] [INFO] [1796338266.695532580] [mavros.sys]: VER: 1.1: Flight software:     010e04ff (1555f2bd22000000)
+[mavros_node-1] [INFO] [1796338266.695537710] [mavros.sys]: VER: 1.1: Middleware software: 010e04ff (1555f2bd22000000)
+[mavros_node-1] [INFO] [1796338266.695540930] [mavros.sys]: VER: 1.1: OS software:         061221ff (de41e7feaeffaec3)
+[mavros_node-1] [INFO] [1796338266.695543950] [mavros.sys]: VER: 1.1: Board hardware:      00000001
+[mavros_node-1] [INFO] [1796338266.695546810] [mavros.sys]: VER: 1.1: VID/PID:             0000:0000
+[mavros_node-1] [INFO] [1796338266.695550570] [mavros.sys]: VER: 1.1: UID:                 4954414c44494e4f
+[mavros_node-1] [WARN] [1796338266.698380044] [mavros.cmd]: CMD: Unexpected command 520, result 0
+[mavros_node-1] [INFO] [1796338267.166031203] [mavros.mavros]: CON: Got HEARTBEAT, connected. FCU: PX4 Autopilot
+[mavros_node-1] [INFO] [1796338267.166282111] [mavros.mission]: WP: detected enable_partial_push: 0
+[mavros_node-1] [INFO] [1796338267.166449140] [mavros.imu]: IMU: High resolution IMU detected!
+[mavros_node-1] [INFO] [1796338267.171681875] [mavros.imu]: IMU: Attitude quaternion IMU detected!
+[mavros_node-1] [INFO] [1796338268.172773022] [mavros.sys]: VER: 1.1: Capabilities         0x000000000000ecff
+[mavros_node-1] [INFO] [1796338268.172859622] [mavros.sys]: VER: 1.1: Flight software:     010e04ff (1555f2bd22000000)
+[mavros_node-1] [INFO] [1796338268.172868852] [mavros.sys]: VER: 1.1: Middleware software: 010e04ff (1555f2bd22000000)
+[mavros_node-1] [INFO] [1796338268.172872302] [mavros.sys]: VER: 1.1: OS software:         061221ff (de41e7feaeffaec3)
+[mavros_node-1] [INFO] [1796338268.172874912] [mavros.sys]: VER: 1.1: Board hardware:      00000001
+[mavros_node-1] [INFO] [1796338268.172877292] [mavros.sys]: VER: 1.1: VID/PID:             0000:0000
+[mavros_node-1] [INFO] [1796338268.172880072] [mavros.sys]: VER: 1.1: UID:                 4954414c44494e4f
+[mavros_node-1] [INFO] [1796338282.167613430] [mavros.mission]: WP: mission received
+[mavros_node-1] [INFO] [1796338287.167714217] [mavros.rallypoint]: RP: mission received
+[mavros_node-1] [INFO] [1796338292.169057950] [mavros.geofence]: GF: mission received
+[mavros_node-1] [WARN] [1796338315.895913355] [mavros.cmd]: CMD: Unexpected command 176, result 0
+[mavros_node-1] [WARN] [1796338315.897247292] [mavros.sys]: FCU: UNK(8): EVENT 11047904 with args -0-0-0-0-0-128-0-0-0-240-123-255-255-240-123-255-255-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338315.897339496] [mavros.sys]: FCU: EVENT 377561 with args -8-0-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338315.897528262] [mavros.sys]: FCU: EVENT 453929 with args -255-255-255-255-7-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338315.897611865] [mavros.sys]: FCU: EVENT 6801787 with args -255-255-255-255-12-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338315.897737974] [mavros.sys]: FCU: UNK(8): EVENT 1914663 with args -0-10-9-2-40-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338317.609102255] [mavros.sys]: FCU: EVENT 9489139 with args -4-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338317.744416240] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [INFO] [1796338321.565003897] [mavros.sys]: FCU: EVENT 4277609 with args -0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338368.843968564] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [WARN] [1796338417.951812043] [mavros.cmd]: CMD: Unexpected command 176, result 0
+[mavros_node-1] [WARN] [1796338417.965849623] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338418.237004276] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338418.437599688] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338418.709612037] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338418.906930968] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338419.111984224] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338419.308824547] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338419.516627172] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338419.741169915] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338419.942859310] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [ERROR] [1796338420.044673947] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [WARN] [1796338420.163884020] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338420.359387961] [mavros.sys]: FCU: UNK(8): EVENT 11047904 with args -0-0-0-16-0-128-0-0-0-240-59-255-255-240-59-255-255-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338420.359768409] [mavros.sys]: FCU: EVENT 377561 with args -8-0-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338420.359814699] [mavros.sys]: FCU: EVENT 3087815 with args -0-64-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338420.359960208] [mavros.sys]: FCU: EVENT 453929 with args -255-255-255-255-7-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338420.360000298] [mavros.sys]: FCU: EVENT 6801787 with args -255-255-255-255-12-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338420.360094687] [mavros.sys]: FCU: UNK(8): EVENT 1914663 with args -0-10-9-2-40-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338420.402534272] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338420.608505012] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338420.883687093] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338421.084121836] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338421.286671341] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338421.501321522] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338421.724515105] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338422.058803979] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338422.371897500] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338422.589774333] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338422.851977153] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338423.044564657] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338423.297798575] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338423.550912518] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338423.734050586] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338423.979831187] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338424.199084921] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338424.395213808] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338424.636067623] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338424.809408702] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338424.991529681] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338425.176202869] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338425.429921040] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338425.607669498] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338425.996218439] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338426.237980306] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338426.416869891] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338426.718401280] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338427.086227481] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338427.266226092] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338427.445295309] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338427.617986251] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338427.826108079] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338428.000511857] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338428.239555402] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338428.478833131] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338428.660300151] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338428.842517056] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338429.092975895] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338429.373999133] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338429.606728379] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338429.835153351] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338430.090143973] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338430.272928703] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338430.484490391] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338430.759160795] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338431.024364254] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338431.300048467] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338431.528610543] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338431.806797232] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338432.001870411] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338432.173977911] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338432.421907436] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338432.653245575] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338432.835533638] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338433.069774925] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338433.333693206] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338433.505624465] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338433.676885268] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338433.907926126] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338434.077727235] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338434.248395750] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338434.416748639] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338434.594435118] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338434.856784207] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338435.093022500] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338435.262370991] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338435.430388861] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338435.652285060] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338435.804875324] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338436.024866694] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338436.181175769] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338436.374478380] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338436.532887786] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338436.705770883] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338436.859561125] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338437.013934560] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338437.235207608] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338437.390173806] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338437.547749433] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338437.728047883] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338437.945138544] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338438.102253796] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338438.272224243] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338438.454927608] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338438.608730556] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338438.770805795] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338438.929671766] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338439.134570673] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338439.306536453] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [INFO] [1796338439.370481998] [mavros.sys]: FCU: EVENT 9844908 with args -0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338439.460534022] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338439.615478526] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338439.778264964] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338439.939043129] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338440.105120449] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338440.331968956] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338440.521898689] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338440.706049413] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338440.874465009] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338441.047232367] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338441.245122505] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338441.427974767] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338441.590509505] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338441.779345516] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338442.187481059] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338442.361323040] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338442.521301454] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338442.709915783] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338442.953067412] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338443.118570720] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [INFO] [1796338443.215809868] [mavros.sys]: FCU: EVENT 16017271 with args -6-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338471.244539938] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796338522.544696559] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [WARN] [1796338556.767353829] [mavros.cmd]: CMD: Unexpected command 176, result 0
+[mavros_node-1] [WARN] [1796338556.767757041] [mavros.sys]: FCU: UNK(8): EVENT 11047904 with args -0-0-0-0-0-128-0-0-0-240-123-255-255-240-123-255-255-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338556.767839566] [mavros.sys]: FCU: EVENT 377561 with args -8-0-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338556.767952090] [mavros.sys]: FCU: EVENT 453929 with args -255-255-255-255-7-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338556.767984135] [mavros.sys]: FCU: EVENT 6801787 with args -255-255-255-255-12-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338556.768094909] [mavros.sys]: FCU: UNK(8): EVENT 1914663 with args -0-10-9-2-40-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338556.768130264] [mavros.sys]: FCU: EVENT 9489139 with args -4-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338556.768235388] [mavros.sys]: FCU: EVENT 1203183 with args -234-7-12-3-22-55-56-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338560.764750060] [mavros.sys]: FCU: EVENT 4277609 with args -0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338574.143748533] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796338625.444674004] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [WARN] [1796338638.299475539] [mavros.cmd]: CMD: Unexpected command 176, result 0
+[mavros_node-1] [WARN] [1796338638.309410459] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338638.466147669] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338638.648547202] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338638.805403691] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338638.961490855] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338639.130884684] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338639.297429775] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338639.455275870] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338639.613924294] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338639.771356509] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338639.955964571] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338640.074638859] [mavros.sys]: FCU: UNK(8): EVENT 11047904 with args -0-0-0-16-0-128-0-0-0-240-59-255-255-240-59-255-255-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338640.074759192] [mavros.sys]: FCU: EVENT 377561 with args -8-0-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338640.075553227] [mavros.sys]: FCU: EVENT 3087815 with args -0-64-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338640.075679303] [mavros.sys]: FCU: EVENT 453929 with args -255-255-255-255-7-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338640.077149743] [mavros.sys]: FCU: EVENT 6801787 with args -255-255-255-255-12-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338640.077206278] [mavros.sys]: FCU: UNK(8): EVENT 1914663 with args -0-10-9-2-40-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338640.116662310] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338640.290114865] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338640.453996186] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338640.676578892] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338640.838332288] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338641.000563368] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338641.161107853] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338641.353790133] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338641.517812148] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338641.680110914] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338641.843025495] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338642.007550261] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338642.181238511] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338642.355306048] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338642.510569899] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338642.696716213] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338642.853638887] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338643.076873036] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338643.231593840] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338643.396446012] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338643.632995022] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338643.786230169] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338643.943403824] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338644.128652934] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338644.295771594] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338644.524725565] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338644.677867337] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338644.836245047] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338644.996898274] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338645.158842712] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338645.327726630] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338645.522695647] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338645.686576328] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338645.908401803] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338646.065280311] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338646.223881339] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338646.385095096] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338646.549350497] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338646.723101023] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338646.902772550] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338647.120044348] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338647.287891648] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338647.449198653] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338647.602976789] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338647.757960142] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338647.912140251] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338648.096997006] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338648.267252331] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338648.424576036] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338648.577726618] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338648.726769354] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338648.880353701] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338649.029245613] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338649.184660222] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338649.479279153] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338649.669565452] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338649.824514806] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338649.979221326] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338650.135668649] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338650.292167609] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338650.450974178] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338650.603996003] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338650.765938882] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338650.946137959] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338651.116336059] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338651.270501490] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338651.420085597] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338651.571890950] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338651.728696025] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338651.885163619] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338652.047144036] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338652.223065011] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338652.380266669] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338652.535907084] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338652.700139880] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338652.869832258] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338653.045978324] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338653.197582879] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338653.355119252] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338653.536935035] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338653.696843665] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338653.871883067] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338654.025295334] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338654.179999313] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338654.337205254] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338654.500533299] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338654.666023106] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338654.899374448] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338655.061723884] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338655.239448542] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [INFO] [1796338655.403064058] [mavros.sys]: FCU: EVENT 9844908 with args -0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338655.406635073] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338655.567241218] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338655.757438165] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338655.919074154] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338656.079858758] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338656.278613344] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338656.437180336] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338656.601748071] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338656.770324521] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338656.950336597] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338657.107845631] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338657.262379196] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338657.501490631] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338657.700001583] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338657.859079757] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338658.044793308] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338658.204988846] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338658.429895886] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338658.703630686] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796338658.913721117] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [INFO] [1796338659.110250655] [mavros.sys]: FCU: EVENT 16017271 with args -6-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338676.644680976] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796338727.844675308] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [WARN] [1796338748.641454714] [mavros.cmd]: CMD: Unexpected command 176, result 0
+[mavros_node-1] [WARN] [1796338748.641891501] [mavros.sys]: FCU: UNK(8): EVENT 11047904 with args -0-0-0-0-0-128-0-0-0-240-123-255-255-240-123-255-255-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338748.642007575] [mavros.sys]: FCU: EVENT 377561 with args -8-0-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338748.642141319] [mavros.sys]: FCU: EVENT 453929 with args -255-255-255-255-7-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338748.642183524] [mavros.sys]: FCU: EVENT 6801787 with args -255-255-255-255-12-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796338748.642303378] [mavros.sys]: FCU: UNK(8): EVENT 1914663 with args -0-10-9-2-40-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338748.642340613] [mavros.sys]: FCU: EVENT 9489139 with args -4-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338748.642446307] [mavros.sys]: FCU: EVENT 1203183 with args -234-7-12-3-22-59-8-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796338752.612672305] [mavros.sys]: FCU: EVENT 4277609 with args -0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796338779.044105698] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796338830.344839985] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796338882.170691178] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796338933.344625477] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796338984.845125153] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339036.444854776] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339087.845014132] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339138.945515265] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [WARN] [1796339164.937809383] [mavros.cmd]: CMD: Unexpected command 176, result 0
+[mavros_node-1] [WARN] [1796339164.948768054] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339165.115352558] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339165.358971532] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339165.554387585] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339165.724998994] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339165.922414161] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339166.088142225] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339166.259479603] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339166.424965945] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339166.659435089] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339166.832660917] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339167.024274927] [mavros.sys]: FCU: UNK(8): EVENT 11047904 with args -0-0-0-16-0-128-0-0-0-240-59-255-255-240-59-255-255-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796339167.024504141] [mavros.sys]: FCU: EVENT 377561 with args -8-0-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796339167.024546825] [mavros.sys]: FCU: EVENT 3087815 with args -0-64-0-0-20-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796339167.024701370] [mavros.sys]: FCU: EVENT 453929 with args -255-255-255-255-7-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [INFO] [1796339167.024735954] [mavros.sys]: FCU: EVENT 6801787 with args -255-255-255-255-12-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796339167.024871709] [mavros.sys]: FCU: UNK(8): EVENT 1914663 with args -0-10-9-2-40-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796339167.066919337] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339167.241006373] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339167.408442190] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339167.572295815] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339167.737656382] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339167.928553768] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339168.094467537] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339168.302993876] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339168.538303141] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339168.726380806] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339168.926314300] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339169.096110281] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339169.367464853] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339169.561971477] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339169.805511400] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339170.001231122] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339170.283760554] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339170.452191564] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339170.661172937] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339170.857346485] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339171.040365016] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339171.324022902] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339171.492642670] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339171.668785035] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339171.866095493] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339172.109526076] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339172.352267532] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339172.591439815] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339172.829523699] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339172.995190434] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339173.197991776] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339173.370868207] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339173.591013232] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339173.744068120] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339173.902264969] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339174.077227372] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339174.343663117] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339174.502869172] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339174.694220765] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339174.888569873] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339175.099506445] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339175.253765923] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339175.483232290] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339175.649944176] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339175.858003225] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339176.032237184] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339176.233517706] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339176.400052637] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339176.649398122] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339176.843117952] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339177.039529444] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339177.211978518] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339177.442268844] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339177.603379467] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339177.758534546] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339177.914100046] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339178.172218652] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339178.516129113] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339178.799156505] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339179.119066957] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339179.425180850] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339179.683138673] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339179.960814567] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [INFO] [1796339180.089771296] [mavros.sys]: FCU: EVENT 9844908 with args -0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [WARN] [1796339180.241909141] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339180.486966022] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339180.718214543] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339180.907776393] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339181.131558662] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339181.336251716] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339181.688919268] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339181.961596571] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339182.171187873] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339182.386875789] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339182.673449270] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339182.890049796] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339183.068642645] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339183.356949262] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339183.556970023] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339183.746821853] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339183.924150249] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339184.160113715] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339184.441908000] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [WARN] [1796339184.615275462] [mavros.guided_target]: PositionTargetGlobal failed because no origin
+[mavros_node-1] [INFO] [1796339184.784322197] [mavros.sys]: FCU: EVENT 16017271 with args -6-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-
+[mavros_node-1] [ERROR] [1796339190.346367865] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339241.644880096] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339293.144596172] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339344.344726982] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339395.545329506] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.
+[mavros_node-1] [ERROR] [1796339447.044662325] [mavros.time]: TM: Time jump detected. Resetting time synchroniser.

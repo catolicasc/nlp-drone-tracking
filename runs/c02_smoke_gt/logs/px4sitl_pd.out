@@ -1,0 +1,72 @@
+==> Oracle Vision V2: PX4 SITL
+    PX4_PATH=/home/luiz/PX4-Autopilot
+    PX4_SIM_MODEL=gazebo-classic_iris  PX4_SIM_HOSTNAME=172.30.160.1 (TCP 4560)
+    instância=0  rootfs=/home/luiz/PX4-Autopilot/build/px4_sitl_default/rootfs
+    MAVROS (link onboard): udp://:14540@127.0.0.1:14580   GCS/QGC: UDP 18570 / broadcast 14550
+    Aguarde 'Simulator connected on TCP port 4560' e 'Ready for takeoff!'
+
+INFO  [px4] instance: 0
+
+______  __   __    ___ 
+| ___ \ \ \ / /   /   |
+| |_/ /  \ V /   / /| |
+|  __/   /   \  / /_| |
+| |     / /^\ \ \___  |
+\_|     \/   \/     |_/
+
+px4 starting.
+
+INFO  [px4] startup script: /bin/sh etc/init.d-posix/rcS 0
+INFO  [init] found model autostart file as SYS_AUTOSTART=10015
+INFO  [param] selected parameter default file parameters.bson
+INFO  [param] importing from 'parameters.bson'
+INFO  [parameters] BSON document size 404 bytes, decoded 404 bytes (INT32:14, FLOAT:6)
+INFO  [param] selected parameter backup file parameters_backup.bson
+INFO  [dataman] data manager file './dataman' size is 7866640 bytes
+etc/init.d-posix/rcS: 39: [: Illegal number: 
+INFO  [init] PX4_SIM_HOSTNAME: 172.30.160.1
+INFO  [simulator_mavlink] using TCP on remote host 172.30.160.1 port 4560
+WARN  [simulator_mavlink] Please ensure port 4560 is not blocked by a firewall.
+INFO  [simulator_mavlink] Resolved host '172.30.160.1' to address: 172.30.160.1
+INFO  [simulator_mavlink] Waiting for simulator to accept connection on TCP port 4560
+INFO  [simulator_mavlink] Simulator connected on TCP port 4560.
+INFO  [lockstep_scheduler] setting initial absolute time to 4000 us
+INFO  [commander] LED: open /dev/led0 failed (22)
+INFO  [mavlink] mode: Normal, data rate: 4000000 B/s on udp port 18570 remote port 14550
+INFO  [mavlink] using network interface eth0, IP: 172.30.166.2
+INFO  [mavlink] with netmask: 255.255.240.0
+INFO  [mavlink] and broadcast IP: 172.30.175.255
+INFO  [tone_alarm] home set
+INFO  [mavlink] mode: Onboard, data rate: 4000000 B/s on udp port 14580 remote port 14540
+INFO  [mavlink] mode: Onboard, data rate: 4000 B/s on udp port 14280 remote port 14030
+INFO  [mavlink] mode: Gimbal, data rate: 400000 B/s on udp port 13030 remote port 13280
+INFO  [logger] logger started (mode=all)
+INFO  [logger] Start file log (type: full)
+INFO  [logger] [logger] ./log/2026-12-03/22_43_50.ulg	
+INFO  [logger] Opened full log file: ./log/2026-12-03/22_43_50.ulg
+INFO  [mavlink] MAVLink only on localhost (set param MAV_{i}_BROADCAST = 1 to enable network)
+INFO  [px4] Startup script returned successfully
+INFO  [tone_alarm] notify negative
+INFO  [commander] [32mReady for takeoff![0m
+INFO  [mavlink] partner IP: 127.0.0.1
+INFO  [commander] Armed by external command	
+INFO  [tone_alarm] arming warning
+INFO  [commander] Takeoff detected	
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [timesync] Time jump detected. Resetting time synchroniser.
+INFO  [commander] Landing detected	
+INFO  [commander] Disarmed by landing	
+INFO  [tone_alarm] notify neutral
+INFO  [logger] closed logfile, bytes written: 21174484
+INFO  [commander] Armed by external command	
+INFO  [logger] Start file log (type: full)
+INFO  [tone_alarm] arming warning
+INFO  [logger] [logger] ./log/2026-12-03/22_46_42.ulg	
+INFO  [logger] Opened full log file: ./log/2026-12-03/22_46_42.ulg
+INFO  [commander] Takeoff detected	
+ERROR [timesync] Time jump detected. Resetting time synchroniser.
+INFO  [commander] Landing detected	
+INFO  [commander] Disarmed by landing	
+INFO  [tone_alarm] notify neutral
+INFO  [logger] closed logfile, bytes written: 15261550

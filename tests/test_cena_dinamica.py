@@ -114,3 +114,46 @@ def test_poses_ida_e_volta_com_identidade_e_velocidade():
 def test_ler_poses_recusa_formato_invalido_com_mensagem(texto, trecho):
     with pytest.raises(cd.FormatoCenaErro, match=trecho):
         cd.ler_poses(texto)
+
+
+# ------------------------------------------------------------------ render product explicito da camera (#105)
+CAMERA = "/World/quadrotor/body/Camera"
+RES = (960, 540)
+
+
+def _rp(path, cameras=(CAMERA,), res=RES):
+    return {"path": path, "cameras": list(cameras), "resolucao": res}
+
+
+def test_render_product_declarado_pelo_grafo_vence_mesmo_com_outro_da_mesma_camera():
+    # dois produtos apontam para a camera (ex.: um de depuracao): o do grafo, explicito, e o escolhido; nunca o "primeiro"
+    cand = [_rp("/Render/OmniverseKit/HydraTextures/Replicator"), _rp("/Render/OmniverseKit/HydraTextures/ros_cam")]
+    assert cd.escolher_render_product(cand, CAMERA, RES, preferido="/Render/OmniverseKit/HydraTextures/ros_cam") \
+        == "/Render/OmniverseKit/HydraTextures/ros_cam"
+
+
+def test_render_product_sem_declaracao_exige_candidato_unico():
+    assert cd.escolher_render_product([_rp("/R/a"), _rp("/R/lidar", cameras=("/World/lidar",))], CAMERA, RES) == "/R/a"
+    with pytest.raises(cd.RenderProductErro, match="ambiguo"):
+        cd.escolher_render_product([_rp("/R/a"), _rp("/R/b")], CAMERA, RES)
+    with pytest.raises(cd.RenderProductErro, match="nenhum render product"):
+        cd.escolher_render_product([_rp("/R/lidar", cameras=("/World/lidar",))], CAMERA, RES)
+
+
+def test_render_product_declarado_inexistente_ou_de_outra_camera_levanta():
+    with pytest.raises(cd.RenderProductErro, match="nao existe"):
+        cd.escolher_render_product([_rp("/R/a")], CAMERA, RES, preferido="/R/fantasma")
+    with pytest.raises(cd.RenderProductErro, match="nao aponta para a camera"):
+        cd.escolher_render_product([_rp("/R/a"), _rp("/R/b", cameras=("/World/outra",))], CAMERA, RES, preferido="/R/b")
+
+
+@pytest.mark.parametrize("res", [(1280, 720), (960, 541), (540, 960), None])
+def test_render_product_com_resolucao_diferente_da_camera_levanta(res):
+    with pytest.raises(cd.RenderProductErro, match="resolucao"):
+        cd.escolher_render_product([_rp("/R/a", res=res)], CAMERA, RES, preferido="/R/a")
+    with pytest.raises(cd.RenderProductErro, match="resolucao"):
+        cd.escolher_render_product([_rp("/R/a", res=res)], CAMERA, RES)
+
+
+def test_render_product_aceita_resolucao_como_lista_e_inteiros_numpy():
+    assert cd.escolher_render_product([_rp("/R/a", res=[np.int32(960), np.int64(540)])], CAMERA, (960, 540)) == "/R/a"

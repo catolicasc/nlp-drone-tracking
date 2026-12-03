@@ -216,6 +216,47 @@ def carimbo(t_sim_s: float) -> tuple[int, int]:
     return int(sec), int(nano)
 
 
+# ------------------------------------------------------------------ render product da camera (#105)
+class RenderProductErro(ValueError):
+    """O render product do anotador nao e inequivoco ou nao tem a resolucao da camera (a mensagem diz o motivo)."""
+
+
+def escolher_render_product(candidatos: Iterable[Mapping[str, Any]], camera_prim: str,
+                            resolucao_esperada: tuple[int, int], preferido: str | None = None) -> str:
+    """Caminho do render product RGB da camera, EXPLICITO (nunca "o primeiro que serve") e na resolucao esperada.
+
+    `candidatos`: um por `UsdRender.Product` do stage, `{"path": str, "cameras": [prim, ...], "resolucao": (w, h) | None}`.
+    `preferido`: o caminho que o proprio grafo da camera declara (`<grafo>/RenderProduct.outputs:renderProductPath`);
+    com ele, o produto TEM de existir entre os candidatos, apontar para `camera_prim` e ter a resolucao esperada.
+    Sem ele, o produto e o UNICO candidato da camera: mais de um e ambiguo (levanta), nenhum tambem. Resolucao
+    desconhecida ou diferente de `resolucao_esperada` (`sensors.camera.width/height`) levanta: o anotador publica caixas em
+    pixels do quadro, e uma resolucao diferente da do `image_raw` as deixaria em outra escala sem aviso."""
+    lista = [dict(c) for c in candidatos]
+    da_camera = [c for c in lista if str(camera_prim) in [str(x) for x in (c.get("cameras") or [])]]
+    if preferido:
+        escolhido = next((c for c in lista if str(c.get("path")) == str(preferido)), None)
+        if escolhido is None:
+            raise RenderProductErro(f"render product {preferido} declarado pelo grafo da camera nao existe no stage")
+        if escolhido not in da_camera:
+            raise RenderProductErro(f"render product {preferido} nao aponta para a camera {camera_prim} "
+                                    f"(cameras: {escolhido.get('cameras')})")
+    else:
+        if not da_camera:
+            raise RenderProductErro(f"nenhum render product para a camera {camera_prim}")
+        if len(da_camera) > 1:
+            raise RenderProductErro(f"{len(da_camera)} render products para a camera {camera_prim} "
+                                    f"({[c.get('path') for c in da_camera]}): ambiguo, o grafo nao declarou qual")
+        escolhido = da_camera[0]
+    res = escolhido.get("resolucao")
+    esperada = (int(resolucao_esperada[0]), int(resolucao_esperada[1]))
+    if res is None or len(res) != 2:
+        raise RenderProductErro(f"resolucao do render product {escolhido.get('path')} desconhecida (esperada {esperada})")
+    if (int(res[0]), int(res[1])) != esperada:
+        raise RenderProductErro(f"render product {escolhido.get('path')} com resolucao {int(res[0])}x{int(res[1])}, "
+                                f"esperada {esperada[0]}x{esperada[1]} (sensors.camera)")
+    return str(escolhido["path"])
+
+
 # ------------------------------------------------------------------ /people/poses
 def montar_poses(t_sim_s: float, pedestres: Iterable[dict[str, Any]]) -> str:
     """JSON de `/people/poses`: `{"t_sim_s": ..., "pedestres": [{"prim", "x", "y", "z", ["v"]}, ...]}`.
