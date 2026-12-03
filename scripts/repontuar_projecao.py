@@ -14,7 +14,8 @@ informativo, pedestres andam) | falso_positivo_projetado | ambiguo (`sem_caixa`:
 `caixas_multiplas`: ha mais de uma caixa e o veredito do VLM nao identifica a instancia — a caixa de maior
 confianca e so uma hipotese; a classe dela fica em `classe_melhor_caixa`) | sem_projecao (raio sem interseccao,
 pose nao medida, evidencia ausente). Cobertura = pontuaveis (as 3 primeiras) / total; SR projetada =
-verdadeiras / pontuaveis; `sr_pior_caso` = verdadeiras / total (ambiguos e sem projecao contam como falha).
+verdadeiras / pontuaveis; `sr_pior_caso` = verdadeiras / total (ambiguos e sem projecao contam como falha); `sr_melhor_caixa` = sensibilidade
+que pontua tambem os `caixas_multiplas` pela caixa de maior confianca (sobre as confirmacoes com caixa projetada).
 
 Uso (precisa de PyYAML; no WSL: `python3 scripts/repontuar_projecao.py ...`):
     python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0
@@ -59,7 +60,8 @@ COLUNAS_RESUMO = ["condicao", "n_runs", "n_confirmacoes", "n_original_verdadeira
                   "pedestre_provavel", "falso_positivo_projetado", "ambiguo_sem_caixa", "ambiguo_caixas_multiplas",
                   "sem_projecao", "pontuaveis", "cobertura", "sr_projetada", "sr_ic_lo", "sr_ic_hi", "sr_pior_caso",
                   "sr_pior_ic_lo", "sr_pior_ic_hi", "erro_medio_pos_m", "erro_mediano_pos_m", "erro_max_pos_m",
-                  "pe_truncado", "raio_alvo_m", "raio_pedestre_m"]
+                  "n_melhor_caixa", "verdadeira_melhor_caixa", "sr_melhor_caixa", "pe_truncado", "raio_alvo_m",
+                  "raio_pedestre_m"]
 
 
 class RepontuacaoErro(RuntimeError):
@@ -228,7 +230,11 @@ def _resumo_grupo(nome: str, ls: Sequence[Mapping[str, Any]], raio_alvo_m: float
              if x["classe_projetada"] in pa.CLASSES_PONTUAVEIS and x["dist_vitima_m"] not in ("", None)]
     sr, lo, hi = wilson(k, pont)
     sp, plo, phi = wilson(k, n)
+    melhor = [x["classe_melhor_caixa"] for x in ls if x["classe_melhor_caixa"] in pa.CLASSES_PONTUAVEIS]   # sensibilidade: ambiguos pela caixa de maior confianca
+    k_melhor = sum(1 for c in melhor if c == pa.VERDADEIRA_PROJETADA)
     return {
+        "n_melhor_caixa": len(melhor), "verdadeira_melhor_caixa": k_melhor,
+        "sr_melhor_caixa": k_melhor / len(melhor) if melhor else float("nan"),
         "condicao": nome, "n_runs": len({x["run"] for x in ls}), "n_confirmacoes": n,
         "n_original_verdadeira": sum(1 for x in ls if x["classe_original"] == "verdadeira"),
         "verdadeira_projetada": k, "pedestre_provavel": cont[pa.PEDESTRE_PROVAVEL],

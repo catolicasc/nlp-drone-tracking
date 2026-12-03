@@ -177,6 +177,8 @@ def test_resumo_por_condicao_cobertura_sr_e_erro(cenario):
     assert h["n_original_verdadeira"] == 3                       # o critério antigo contava as 3
     d_verd, d_fp = math.hypot(0.5, 0.5), math.hypot(X_CENTRO, 20.0)
     assert h["erro_medio_pos_m"] == pytest.approx((d_verd + d_fp) / 2, abs=0.02)
+    assert (h["n_melhor_caixa"], h["verdadeira_melhor_caixa"]) == (3, 2)           # sensibilidade: a ambigua entra pela melhor caixa
+    assert h["sr_melhor_caixa"] == pytest.approx(2 / 3)
     v = resumo["vlm_only"]
     assert v["ambiguo_sem_caixa"] == 1 and v["pontuaveis"] == 0 and v["cobertura"] == 0.0 and math.isnan(v["sr_projetada"])
     assert resumo[rp.CONDICAO_TODAS]["n_confirmacoes"] == 4
