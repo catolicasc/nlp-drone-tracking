@@ -21,14 +21,20 @@ import math
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
+from .status_events import (
+    INSTANCIA_BBOX, INSTANCIA_CLASSE, INSTANCIA_CLASSE_PEDESTRE, INSTANCIA_CLASSE_VITIMA, INSTANCIA_PRIM,
+    INSTANCIAS_CLASSES,
+)
+
 TOPICO_INSTANCIAS = "/drone/camera/instances"
 TOPICO_POSES = "/people/poses"
 POSES_HZ_PADRAO = 2.0
 TOLERANCIA_PERIODO = 0.9      # fracao do periodo 1/hz que ja basta para publicar (jitter de quadros)
 INSTANCIAS_HZ_PADRAO = 15.0     # = sensors.camera.frequency; o anotador roda no mesmo quadro da imagem
 
-CLASSE_VITIMA = "vitima"
-CLASSE_PEDESTRE = "pedestre"
+# Vocabulario do protocolo = o de `status_events` (a unica fonte; o leitor `run_manifest` valida contra ele)
+CLASSE_VITIMA = INSTANCIA_CLASSE_VITIMA
+CLASSE_PEDESTRE = INSTANCIA_CLASSE_PEDESTRE
 CLASSE_PESSOA_ESTATICA = "pessoa_estatica"
 CLASSES = (CLASSE_VITIMA, CLASSE_PEDESTRE, CLASSE_PESSOA_ESTATICA)
 
@@ -115,6 +121,33 @@ def instancias_do_anotador(data: Any, info: dict[str, Any] | None,
             pid, classe, min(antes.x_min, x0), min(antes.y_min, y0), max(antes.x_max, x1), max(antes.y_max, y1),
             max(antes.visibilidade, vis))
     return list(out.values())
+
+
+def chave_quadro(sec: int, nanosec: int) -> int:
+    """Chave de pareamento quadro <-> instancias: o `header.stamp` do `image_raw` em ns (inteiro). O escritor
+    (anotador) carimba `/drone/camera/instances` com `carimbo(t_do_quadro)` e o leitor (`ros_tools`) busca as
+    instancias pela chave do carimbo da IMAGEM analisada, nunca pela "ultima mensagem recebida"."""
+    return int(sec) * 1_000_000_000 + int(nanosec)
+
+
+def instancia_de_deteccao(prim: str, classe: str, cx: float, cy: float, w: float, h: float) -> dict[str, Any] | None:
+    """Uma deteccao do topico (id, classe, centro/tamanho em px) -> item de `instancias` do contrato de
+    `status_events` ({prim, classe, bbox [x1, y1, x2, y2]}); None se a classe nao e de PESSOA do protocolo
+    (`pessoa_estatica` nao entra: o validador do leitor so aceita vitima/pedestre)."""
+    if classe not in INSTANCIAS_CLASSES:
+        return None
+    return {INSTANCIA_PRIM: prim, INSTANCIA_CLASSE: classe,
+            INSTANCIA_BBOX: [cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0]}
+
+
+def instancias_do_quadro(instancias: Iterable[Instancia]) -> list[dict[str, Any]]:
+    """Lado ESCRITOR do contrato `instancias` (status_events): a lista que o leitor classifica por IoU."""
+    out = []
+    for i in instancias:
+        item = instancia_de_deteccao(i.prim, i.classe, *i.centro_tamanho)
+        if item is not None:
+            out.append(item)
+    return out
 
 
 def deve_publicar(t_sim_s: float, ultimo_s: float | None, hz: float) -> bool:

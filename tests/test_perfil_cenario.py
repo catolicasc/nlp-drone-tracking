@@ -49,7 +49,7 @@ def test_c02_mescla_por_cima_substituindo_listas_e_preserva_o_resto():
     assert v["count"] == 5 and len(v["zones"]) == 5 and v["seed"] == SIM["people"]["victims"]["seed"]
     assert v["assets"] == SIM["people"]["victims"]["assets"] and v["pose"] == "deitada"       # nao tocados
     assert {z["name"] for z in v["zones"]}.isdisjoint({z["name"] for z in SIM["people"]["victims"]["zones"]})  # lista SUBSTITUIDA
-    assert e["sensors"]["camera"]["instances"] == {"enabled": True, "topic": "instances", "hz": 15}
+    assert e["sensors"]["camera"]["instances"] == {"enabled": True, "topic": "instances", "hz": 0}
     assert e["sensors"]["camera"]["width"] == 960 and e["ros2"]["people_poses"] == {"enabled": True, "hz": 2.0}
     assert e["people"]["spawn_zones"] == SIM["people"]["spawn_zones"]                           # pedestres iguais ao c01
     assert SIM["scenario"]["profile"] == "c01"                                                  # entrada nao e mutada

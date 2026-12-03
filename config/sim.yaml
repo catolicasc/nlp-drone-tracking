@@ -140,11 +140,11 @@ sensors:
     # camera (sem 2o render), publicado em /drone/camera/instances (vision_msgs/Detection2DArray, mesmo
     # carimbo/frame_id do image_raw): uma deteccao por vitima/pedestre VISIVEL (id = prim, classe, bbox em
     # pixels, score = visibilidade). hz <= frequency; desligado = o anotador nem e criado. Custo medido em
-    # docs/gravacao_runs.md ("GT por instancia").
+    # docs/gravacao_runs.md ("GT por instancia"). hz > 0 decima por tempo de simulacao (frames sem par ficam sem GT).
     instances:
       enabled: false
       topic: instances
-      hz: 15
+      hz: 0          # 0 = todo quadro da camera (padrao: o ros_tools pareia instancias e imagem pela chave do carimbo)
 
   # LiDAR 3D (RTX OmniLidar) para desvio de obstáculos: Ouster OS1 32 canais,
   # 10 Hz, 512 pontos/volta (±22,5° vertical, ~90 m). Publica PointCloud2 em
@@ -268,7 +268,7 @@ profiles:
       camera:
         instances:
           enabled: true
-          hz: 15
+          hz: 0      # 0 = TODA mensagem do image_raw tem a sua de instancias (o agente pareia por carimbo)
     ros2:
       people_poses:
         enabled: true

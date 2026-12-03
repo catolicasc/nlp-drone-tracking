@@ -136,7 +136,7 @@ class AnotadorInstancias:
         if not quadro.get("execOut") or t == self._ultimo_quadro_s:
             return   # o render product da camera nao renderizou um quadro novo desde a ultima leitura
         self._ultimo_quadro_s = t
-        if not cd.deve_publicar(t, self._ultimo_s, self._hz):
+        if self._hz > 0 and not cd.deve_publicar(t, self._ultimo_s, self._hz):   # hz <= 0 = todo quadro da camera
             return
         self._ultimo_s = t
         dados = self._annotator.get_data()
