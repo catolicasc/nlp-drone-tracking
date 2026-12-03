@@ -51,7 +51,6 @@ CASCA_ROS = {"v2_vlm_agent_node.py", "v2_run_recorder.py", "v2_experiment_record
 # Violações conhecidas: "arquivo regra" -> issue que resolve. Encolher, nunca crescer sem issue.
 ALLOWLIST: dict[str, str] = {
     "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/run_manifest.py R5": "#58",
-    "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/tool_defs.py R5": "#58",
 }
 
 
