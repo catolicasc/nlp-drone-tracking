@@ -1,0 +1,25 @@
+<launch>
+	<!-- MAVROS + PX4 com `use_sim_time` realmente repassado ao no (issue #106). O `px4.launch` do pacote mavros NAO tem o
+	     argumento `use_sim_time`: `ros2 launch mavros px4.launch use_sim_time:=true` e ignorado em silencio e o no sobe
+	     SEMPRE com use_sim_time=false (verificado com `ros2 param get /mavros/mavros use_sim_time`). Este launch e o
+	     `px4.launch` + `node.launch` do mavros (Jazzy) em um so arquivo, com o parametro no `<node>`. Usado por
+	     scripts/run_mavros_px4.sh (MAVROS_USE_SIM_TIME=true|false, padrao false). -->
+	<arg name="fcu_url" default="udp://:14540@127.0.0.1:14580" />
+	<arg name="gcs_url" default="" />
+	<arg name="tgt_system" default="1" />
+	<arg name="tgt_component" default="1" />
+	<arg name="fcu_protocol" default="v2.0" />
+	<arg name="namespace" default="mavros"/>
+	<arg name="use_sim_time" default="false" />
+
+	<node pkg="mavros" exec="mavros_node" namespace="$(var namespace)" output="screen">
+		<param name="use_sim_time" value="$(var use_sim_time)" />
+		<param name="fcu_url" value="$(var fcu_url)" />
+		<param name="gcs_url" value="$(var gcs_url)" />
+		<param name="tgt_system" value="$(var tgt_system)" />
+		<param name="tgt_component" value="$(var tgt_component)" />
+		<param name="fcu_protocol" value="$(var fcu_protocol)" />
+		<param from="$(find-pkg-share mavros)/launch/px4_pluginlists.yaml" />
+		<param from="$(find-pkg-share mavros)/launch/px4_config.yaml" />
+	</node>
+</launch>

@@ -294,6 +294,17 @@ def _quase_parado(n: Escuta, pose_mavros: dict | None, janela: int = 3, limite_g
     return abs(math.degrees((b - a + math.pi) % (2 * math.pi) - math.pi)) <= limite_graus
 
 
+def _faixa_yaw(pose: dict) -> int:
+    """Faixa de 45 graus (0, 45, ..., 315) do yaw da pose: do quaternion ENU (MAVROS) ou, na pose estatica do spawn (sem
+    PX4, so `yaw_deg`), do proprio yaw."""
+    if "quat_xyzw" in pose:
+        x, y, z, w = pose["quat_xyzw"]
+        yaw = math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))) % 360.0
+    else:
+        yaw = float(pose.get("yaw_deg", 0.0)) % 360.0
+    return int(((yaw + 22.5) % 360.0) // 45) * 45
+
+
 def _pose_da_camera(n: Escuta, t_img_s: float, fonte: str, spawn: tuple[float, float, float],
                     chegada: dict[float, float]) -> tuple[dict | None, str, float | None]:
     """(pose no mundo, tipo de associacao, dt s) da camera no quadro de carimbo `t_img_s`. `estatica` = spawn do ground
@@ -322,7 +333,10 @@ def _erros_por_alvo(n: Escuta, fonte: str, spawn, vitimas, montagem, intr, wh) -
     """Erro do centro da caixa publicada contra a projecao do alvo, por classe, no deslocamento 0 e em toda a varredura."""
     chegada = {t: w for w, t in n.img_wall}
     por_classe: dict[str, list[dict]] = {"pedestre": [], "vitima": []}
+    por_yaw: dict[int, list[float]] = {}                                 # du (px) por faixa de 45 graus de yaw da pose
+    caixas_ped: list[tuple[list[float], tuple[float, float, float], dict]] = []   # (caixa publicada, pos do alvo, pose) p/ IoU
     parado: dict[str, list[dict]] = {"pedestre": [], "vitima": []}      # so quadros com o drone quase sem girar
+    relativo: list[tuple[float, float]] = []      # por quadro com as DUAS classes: (du, dv) do pedestre menos o da vitima
     por_shift: dict[float, list[float]] = {s: [] for s in DESLOCAMENTOS_S}
     assoc: Counter[str] = Counter()
     dts: list[float] = []
@@ -336,6 +350,7 @@ def _erros_por_alvo(n: Escuta, fonte: str, spawn, vitimas, montagem, intr, wh) -
         if dt is not None:
             dts.append(dt)
         quieto = _quase_parado(n, pose.get("_fonte"))
+        quadro: dict[str, list[dict]] = {"pedestre": [], "vitima": []}
         for d in dets:
             if d["classe"] not in por_classe or not go.alvo_pode_ser_medido(d["bbox"], d["vis"], wh):
                 continue
@@ -345,7 +360,9 @@ def _erros_por_alvo(n: Escuta, fonte: str, spawn, vitimas, montagem, intr, wh) -
                     continue
                 e = go.erro_do_centro(d["bbox"], (v[0], v[1], v[2] + go.CENTRO_VITIMA_M), pose, intr, montagem, wh)
                 if e:
+                    quadro["vitima"].append(e)
                     por_classe["vitima"].append(e)
+                    por_yaw.setdefault(_faixa_yaw(pose), []).append(e["du"])
                     if quieto:
                         parado["vitima"].append(e)
                 continue
@@ -358,12 +375,18 @@ def _erros_por_alvo(n: Escuta, fonte: str, spawn, vitimas, montagem, intr, wh) -
                 if e:
                     por_shift[s].append(e["dist"])
                     if s == 0.0:
+                        quadro["pedestre"].append(e)
                         por_classe["pedestre"].append(e)
+                        por_yaw.setdefault(_faixa_yaw(pose), []).append(e["du"])
                         if quieto:
                             parado["pedestre"].append(e)
                         cx = go.caixa_de_pe_em_pe(pos, pose, intr, montagem, wh)
                         if cx:
                             ious.append(go.iou_xyxy(d["bbox"], cx))
+                            caixas_ped.append((d["bbox"], cx, pose))
+        if quadro["pedestre"] and quadro["vitima"]:       # mesma pose nos dois alvos: o erro de yaw/posicao do PX4 sai da diferenca
+            relativo.append((statistics.median(x["du"] for x in quadro["pedestre"]) - statistics.median(x["du"] for x in quadro["vitima"]),
+                             statistics.median(x["dv"] for x in quadro["pedestre"]) - statistics.median(x["dv"] for x in quadro["vitima"])))
     saida: dict = {"associacao": dict(assoc), "dt_pose_s": go.resumo([abs(x) for x in dts])}
     for cl, es in por_classe.items():
         saida[cl] = {"dist_px": go.resumo([e["dist"] for e in es]), "rel_altura": go.resumo([e["rel"] for e in es]),
@@ -374,6 +397,22 @@ def _erros_por_alvo(n: Escuta, fonte: str, spawn, vitimas, montagem, intr, wh) -
                      "du_mediana_parado": statistics.median([e["du"] for e in parado[cl]]) if parado[cl] else None,
                      "dv_mediana_parado": statistics.median([e["dv"] for e in parado[cl]]) if parado[cl] else None}
     saida["pedestre_iou_aprox"] = go.resumo(ious)
+    # erro RESIDUAL depois de remover o vies estatico (mediana de du e dv de todos os alvos): separa o erro constante da camera
+    # (yaw da pose x yaw real, modelo da camera) do ruido por quadro
+    todos = por_classe["pedestre"] + por_classe["vitima"]
+    if todos:
+        du0, dv0 = statistics.median(x["du"] for x in todos), statistics.median(x["dv"] for x in todos)
+        saida["vies_estatico_px"] = {"du": du0, "dv": dv0, "n": len(todos)}
+        for cl in ("pedestre", "vitima"):
+            saida[cl]["dist_px_residual"] = go.resumo([math.hypot(x["du"] - du0, x["dv"] - dv0) for x in por_classe[cl]])
+        ious_corr = [go.iou_xyxy(b, (c[0] + du0, c[1] + dv0, c[2] + du0, c[3] + dv0)) for b, c, _p in caixas_ped]
+        saida["pedestre_iou_aprox_sem_vies"] = go.resumo(ious_corr)
+    saida["relativo_pedestre_menos_vitima_px"] = {
+        "quadros": len(relativo), "du": go.resumo([abs(r[0]) for r in relativo]), "dv": go.resumo([abs(r[1]) for r in relativo]),
+        "dist": go.resumo([math.hypot(*r) for r in relativo]),
+        "du_mediana_assinada": statistics.median(r[0] for r in relativo) if relativo else None,
+        "dv_mediana_assinada": statistics.median(r[1] for r in relativo) if relativo else None}
+    saida["du_mediana_por_faixa_de_yaw"] = {str(k): {"n": len(v), "mediana": statistics.median(v)} for k, v in sorted(por_yaw.items())}
     saida["varredura_s"] = {str(s): go.resumo(v) for s, v in por_shift.items()}
     bd = go.melhor_deslocamento(por_shift)
     saida["melhor_deslocamento_s"] = {"deslocamento_s": bd[0], "mediana_px": bd[1]} if bd else None
@@ -497,6 +536,14 @@ def verificar(n: Escuta, a, segundos: float) -> tuple[dict, bool]:
               f"{_fmt(e[cl]['rel_altura'], '', 2)}; vies du={e[cl]['du_mediana']} dv={e[cl]['dv_mediana']}; "
               f"profundidade {_fmt(e[cl]['profundidade_m'], 'm')}")
     print(f"IoU aproximado (caixa justa x prisma ideal 0,5x{go.ALTURA_PEDESTRE_M} m, pedestre): {_fmt(e['pedestre_iou_aprox'], '', 2)}")
+    if "vies_estatico_px" in e:
+        print(f"vies estatico (mediana de todos os alvos): {e['vies_estatico_px']}; residual: pedestre {_fmt(e['pedestre']['dist_px_residual'])}; "
+              f"vitima {_fmt(e['vitima']['dist_px_residual'])}; IoU aprox. sem o vies: {_fmt(e['pedestre_iou_aprox_sem_vies'], '', 2)}")
+        print(f"du mediano por faixa de yaw da pose: {e['du_mediana_por_faixa_de_yaw']}")
+    r = e["relativo_pedestre_menos_vitima_px"]
+    print(f"erro RELATIVO no mesmo quadro (pedestre - vitima, a mesma pose nos dois: o yaw/posicao do PX4 sai da conta): "
+          f"{r['quadros']} quadros; |dist| {_fmt(r['dist'])}; |du| {_fmt(r['du'])}; |dv| {_fmt(r['dv'])}; "
+          f"mediana assinada du={r['du_mediana_assinada']} dv={r['dv_mediana_assinada']}")
     print("varredura de deslocamento temporal das poses dos pedestres (mediana do erro px por deslocamento):")
     print("  " + "  ".join(f"{s:+.1f}s={(v['mediana'] if v['n'] else float('nan')):.1f}" for s, v in
                            ((float(k), x) for k, x in e["varredura_s"].items())))
@@ -528,6 +575,13 @@ def _anexar_relatorio(caminho: Path, titulo: str, res: dict, ok: bool) -> None:
         linhas.append(f"  - So com o drone quase parado (<= 1 grau de yaw em +-3 amostras de pose): {_fmt(e[cl]['dist_px_drone_parado'])}; "
                       f"vies du={e[cl]['du_mediana_parado']}, dv={e[cl]['dv_mediana_parado']}.")
     linhas.append(f"- IoU aproximado, pedestre (caixa justa x prisma ideal): {_fmt(e['pedestre_iou_aprox'], '', 2)}.")
+    if "vies_estatico_px" in e:
+        linhas.append(f"- Vies estatico (mediana de todos os alvos): `{e['vies_estatico_px']}`; erro residual sem ele: pedestre {_fmt(e['pedestre']['dist_px_residual'])}; "
+                      f"vitima {_fmt(e['vitima']['dist_px_residual'])}; IoU aproximado do pedestre sem o vies: {_fmt(e['pedestre_iou_aprox_sem_vies'], '', 2)}.")
+        linhas.append(f"- du mediano por faixa de yaw da pose (graus): `{e['du_mediana_por_faixa_de_yaw']}`.")
+    r = e["relativo_pedestre_menos_vitima_px"]
+    linhas.append(f"- **Erro relativo no mesmo quadro** (pedestre menos vitima; a mesma pose nos dois, entao o erro de yaw/posicao do PX4 sai da conta): "
+                  f"{r['quadros']} quadros; distancia {_fmt(r['dist'])}; |du| {_fmt(r['du'])}; |dv| {_fmt(r['dv'])}; mediana assinada du={r['du_mediana_assinada']}, dv={r['dv_mediana_assinada']}.")
     linhas.append("- Varredura do deslocamento temporal das poses dos pedestres (mediana px): " + ", ".join(
         f"{float(s):+.1f} s = {v['mediana']:.1f}" for s, v in e["varredura_s"].items() if v["n"]) + f"; melhor = `{e['melhor_deslocamento_s']}`.")
     if res.get("overlays"):

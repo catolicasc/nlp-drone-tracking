@@ -129,6 +129,9 @@ def main() -> int:
         print(f"[voo-gt] range_down: {len(rng)} leituras no voo, min {min(validos):.2f} m, max {max(validos):.2f} m, "
               f"nao finitas {len(rng) - len(validos)}; nos ultimos {t_land:.0f} s de pouso: "
               f"{('min %.2f m, ultima %.2f m (z local %.2f m)' % (min(r[1] for r in final), final[-1][1], final[-1][2])) if final else 'sem leitura'}")
+        if final:     # o fim do pouso, leitura a leitura (1 de cada 8): o sensor atravessa a malha quando o corpo toca o chao?
+            print("[voo-gt] range_down no pouso (t desde AUTO.LAND s: range m / z local m): " + " ".join(
+                f"{r[0] - t_ld:.1f}: {r[1]:.2f}/{r[2]:.2f}" for r in final[::8][-30:]))
     else:
         print("[voo-gt] range_down: SEM leituras em /drone/range_down")
     wall, sim = time.time() - t_arm_wall, clk["t"] - t_arm_sim

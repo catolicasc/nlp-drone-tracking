@@ -29,6 +29,8 @@ GCS_URL=${2:-""}
 # Base de tempo do MAVROS (#106): false (padrao) = carimba pose/state em tempo de PAREDE; true = em tempo de
 # SIMULACAO (le /clock do Isaac). So o MAVROS: agente, recorder e baseline seguem em use_sim_time:=false e leem o
 # /clock explicitamente. Medicao e decisao: docs/gravacao_runs.md ("Base de tempo da pose").
+# ATENCAO: o `px4.launch` do pacote mavros NAO tem o argumento `use_sim_time` (e `ros2 launch` o ignora em silencio); por isso
+# o launch proprio config/mavros_px4.launch, que o repassa ao no.
 MAVROS_USE_SIM_TIME=${MAVROS_USE_SIM_TIME:-false}
 case "$MAVROS_USE_SIM_TIME" in
   true|false) ;;
@@ -39,7 +41,7 @@ echo "    MAVROS use_sim_time:=${MAVROS_USE_SIM_TIME}"
 v2_print_ros_network
 
 if [[ -n "${GCS_URL}" ]]; then
-  exec ros2 launch mavros px4.launch fcu_url:=${FCU_URL} gcs_url:=${GCS_URL} use_sim_time:=${MAVROS_USE_SIM_TIME}
+  exec ros2 launch "$PROJECT_ROOT/config/mavros_px4.launch" fcu_url:=${FCU_URL} gcs_url:=${GCS_URL} use_sim_time:=${MAVROS_USE_SIM_TIME}
 else
-  exec ros2 launch mavros px4.launch fcu_url:=${FCU_URL} use_sim_time:=${MAVROS_USE_SIM_TIME}
+  exec ros2 launch "$PROJECT_ROOT/config/mavros_px4.launch" fcu_url:=${FCU_URL} use_sim_time:=${MAVROS_USE_SIM_TIME}
 fi
