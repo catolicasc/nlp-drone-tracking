@@ -49,6 +49,24 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 - Falha ao gravar o arquivo no app imprime `[ground_truth] ERRO` explícito (não derruba o
   simulador); o recorder então invalida as runs por GT ausente.
 
+## Correlação de eventos por missão (issue #35)
+
+- O agente e o baseline publicam `mission_id` em **todos** os eventos da missão
+  (`started`, `vlm_step`, `tool_result`, `mission_stats`, `finished`/`error`...).
+- O recorder associa cada evento ao run aberto pelo `mission_id`. Evento de **outra**
+  missão (ex.: `finished` atrasado de A com B aberto) **não** fecha nem entra em B: vai
+  para `runs/<campanha>/diagnostico.jsonl` (`evento_de_outra_missao`). Terminal sem run
+  aberto (`terminal_orfao`) também é registrado ali, sem criar run. Eventos sem
+  `mission_id` (logs antigos) continuam atribuídos ao run aberto.
+- Um segundo `started` com run aberto fecha o anterior como `valida=false`
+  (`started recebido antes de finished`) com o `error` sintético **dentro** de
+  `status.log` e dos eventos que o builder consome. O Ctrl-C com run aberto marca
+  `valida=false` no manifest do **próprio** run (nada de reabrir "o último diretório"
+  por ordem de string).
+- Sequência validada no fechamento: exatamente 1 `started`, 1 terminal, `mission_stats`
+  presente e 1 só `mission_id`; senão `valida=false` com o motivo (`vlm.chamadas=null` e
+  `telemetria_ausente=true` quando falta a telemetria, nunca `0`).
+
 ## O que o manifest decide
 
 Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente.
@@ -74,6 +92,9 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   issue #36 — nem TP nem FP, contada em `deteccao.nao_verificaveis`; o sucesso exige vítima
   estática). `pessoas_animadas` registra a contagem do GT.
 - **Run inválida** (`valida=false`, `motivo_invalida`; excluída pelo `agregar_runs.py`):
+  `finished.infra` (perda de infraestrutura com motivo explícito: MAVROS/estado/pose
+  desatualizados, saída de OFFBOARD, movimentação ou pouso recusados, imagem velha);
+  sequência de eventos incompleta ou misturada (ver acima);
   ground truth ausente/de outra seed-terreno-sessão/incompleto (#32); `/clock` visto mas
   regressivo, congelado ou sem avanço (duração/TTD/orçamento indeterminados na base
   simulada); `yolo_conf` efetivo < `yolo_conf_min` (0,5 do protocolo) ou não registrado
@@ -142,13 +163,14 @@ Implementação: `V2RosTools._perceive_person` / `execute` (`ros_tools.py`),
 `tool_defs.tool_schemas(perception_mode)`; testes em `tests/test_perception_mode.py`.
 Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
 
-## Baseline `varredura_fixa` (issue #3)
+## Baseline `varredura_fixa` (issues #3 e #35)
 
 `scripts/baseline_varredura.py` (launcher `scripts/v2_baseline.sh`) é a
 condição não-agente do protocolo c01: decola, percorre uma grade fixa
 (padrão 8 yaws × 45° em 3 alturas = 24 pontos), roda o YOLO em cada ponto,
-para na primeira detecção, pousa (`land force=true`) e termina com
-`complete_task`. Não há VLM nem decisão em laço.
+para na primeira detecção, **pousa normalmente** (`land {}`; o alvo já está marcado) e
+termina com `complete_task`. Sem detecção, esgotada a grade, pousa com `force=true`.
+Não há VLM nem decisão em laço.
 
 Reusa as mesmas tools do agente (`V2RosTools` em `perception_mode=yolo_only`):
 mesmos limites de voo, mesma recusa sem autopiloto, mesmo YOLO, mesmos
@@ -158,6 +180,17 @@ eventos em `/v2/status`. O gravador funciona sem adaptação:
 ./scripts/v2_recorder.sh c01_percepcao_hibrida 7 varredura_fixa   # terminal 1
 ./scripts/v2_baseline.sh --alturas 3 6 9 --yaw-step 45             # terminal 2
 ```
+
+Guardas (C8): a condição de voo é checada **antes e depois** de cada espera (yaw/altura) e
+da inferência, e exige estado MAVROS recente (≤ 5 s), pose recente (≤ 2 s), conexão,
+armado e **OFFBOARD**; a imagem do detector também precisa ser recente (≤ 3 s) e 3 falhas
+seguidas do detector abortam. Retornos de `goto_position` e `land` são tratados: recusa →
+`safe_abort` + `finished.infra` (run inválida com o motivo). `safe_abort` só devolve
+`ok=true` se RTL ou LAND foi **aceito** (`rtl_aceito`/`land_aceito`; o modo visto em
+`/mavros/state` vai à parte em `*_confirmado_px4`); se os dois forem recusados o término é
+`abort_recusado`. Orçamento esgotado (`--deadline-s`, 600 s na base `/clock`) pousa com
+`force` e termina `timeout_tempo` (não é infraestrutura). Passo de yaw que não divide 360°
+(ex.: `--yaw-step 110`) gera todos os múltiplos < 360° (0/110/220/330).
 
 Grade em `v2_vlm_drone/baseline.py` (testes em `tests/test_baseline.py`).
 Validado sem MAVROS: falha limpa na decolagem com `termino=falha_decolagem`

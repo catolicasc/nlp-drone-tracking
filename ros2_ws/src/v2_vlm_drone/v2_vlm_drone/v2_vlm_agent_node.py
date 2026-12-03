@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import uuid
 from typing import Any
 
 import rclpy
@@ -66,6 +67,7 @@ class V2VlmAgentNode(Node):
         )
 
         self._lock = threading.Lock()
+        self._mission_id: str | None = None  # correlaciona os eventos de uma missao no recorder
         self._busy = False
         self._thread: threading.Thread | None = None
         self._native_tools_supported = True
@@ -79,6 +81,8 @@ class V2VlmAgentNode(Node):
         self.get_logger().info("V2 VLM agent aguardando tarefas em /v2/task")
 
     def _publish_status(self, payload: dict[str, Any]) -> None:
+        if self._mission_id and "mission_id" not in payload and payload.get("event") != "ready":
+            payload = {**payload, "mission_id": self._mission_id}
         msg = String()
         msg.data = json.dumps(payload, ensure_ascii=False)
         self._status_pub.publish(msg)
@@ -109,6 +113,7 @@ class V2VlmAgentNode(Node):
         self._thread.start()
 
     def _run_task(self, task: str) -> None:
+        self._mission_id = uuid.uuid4().hex[:12]
         self._tools.reset_task()
         self._memory.reset_for_task(task)
         self._publish_status(

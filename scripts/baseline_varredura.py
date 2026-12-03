@@ -24,6 +24,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,7 @@ class BaselineVarredura(Node):
     def __init__(self, a: argparse.Namespace) -> None:
         super().__init__("v2_baseline_varredura")
         self._a = a
+        self._mission_id: str | None = None
         self._status_pub = self.create_publisher(String, "/v2/status", 10)
         self._memory = V2Memory()
         self._tools = V2RosTools(
@@ -79,7 +81,9 @@ class BaselineVarredura(Node):
             max_radius_m=a.max_radius,
             rate_hz=20.0,
             pre_setpoints_sec=5.0,
-            search_timeout_sec=a.timeout,
+            # so o orcamento da missao (+ teto de parede) limita a varredura; o corte de parede de 600 s
+            # encerraria cedo uma sim mais lenta que o tempo real (C10)
+            search_timeout_sec=a.timeout or a.wall_cap_s,
             min_battery_pct=15.0,
             perception_mode="yolo_only",
         )
@@ -88,6 +92,8 @@ class BaselineVarredura(Node):
 
     # ------------------------------------------------------------------ util
     def _publish(self, payload: dict[str, Any]) -> None:
+        if self._mission_id and "mission_id" not in payload:
+            payload = {**payload, "mission_id": self._mission_id}  # correlaciona os eventos da missao no recorder
         msg = String()
         msg.data = json.dumps(payload, ensure_ascii=False)
         self._status_pub.publish(msg)
@@ -97,7 +103,8 @@ class BaselineVarredura(Node):
         raw = self._tools.execute(name, args)
         self._publish({"event": "tool_result", "tool": name, "result": raw})
         try:
-            return json.loads(raw)
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {"ok": False, "error": raw[:200]}
         except json.JSONDecodeError:
             return {"ok": False, "error": raw[:200]}
 
@@ -108,9 +115,29 @@ class BaselineVarredura(Node):
                        "mission_elapsed_s": round(elapsed, 2), "mission_elapsed_base": base})
         self._publish(payload)
 
+    def _abortar(self, motivo: str, categoria: str) -> int:
+        """Encerra com seguranca. `tempo` = orcamento esgotado (pouso e `timeout_tempo`); o resto tenta
+        RTL/LAND via safe_abort e, se for perda de infraestrutura, grava o motivo em `infra`."""
+        if categoria == "tempo":
+            land = self._tool("land", {"force": True})
+            self._finish({"event": "finished", "success": False, "timeout": "tempo", "land_ok": bool(land.get("ok")),
+                          "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300]})
+            return 4
+        ab = self._tool("safe_abort", {"reason": motivo})
+        payload: dict[str, Any] = {
+            "event": "finished", "success": False, "aborted": True, "abort_reason": motivo,
+            "terminal_tool": "safe_abort", "abort_aceito": bool(ab.get("ok")),
+            "summary": f"varredura abortada: {motivo}"[:300],
+        }
+        if categoria == "infra":
+            payload["infra"] = motivo  # perda de infraestrutura: run invalida com motivo explicito
+        self._finish(payload)
+        return 2
+
     # ------------------------------------------------------------------ missao
     def run(self) -> int:
         a = self._a
+        self._mission_id = uuid.uuid4().hex[:12]
         self._memory.reset_for_task(a.task)
         self._publish({
             "event": "started", "task": a.task, "model": "none",
@@ -122,10 +149,11 @@ class BaselineVarredura(Node):
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
         })
-        # orcamento de tempo comum com o agente (600 s simulados, base /clock; senao parede)
+        # orcamento de tempo comum com o agente (600 s simulados, base /clock; senao parede), contado
+        # a partir do `started` (nao da espera por MAVROS)
         self._tools.start_mission(a.deadline_s, a.wall_cap_s)
-        # espera MAVROS/imagem como o agente faria via get_drone_status
         t0 = time.monotonic()
+        # espera MAVROS/imagem como o agente faria via get_drone_status
         while time.monotonic() - t0 < a.wait_ready:
             st = json.loads(self._tools.get_drone_status())
             if st.get("connected"):
@@ -141,33 +169,52 @@ class BaselineVarredura(Node):
 
         encontrado: dict[str, Any] | None = None
         altura_atual = self._grade[0].altura_m
+        falhas_percepcao = 0
+
+        def voo_ok() -> tuple[bool, str, str]:
+            return self._tools._safety_status(t0)
+
         for p in self._grade:
             self._publish({"event": "vlm_step", "step": p.indice, "max_steps": len(self._grade)})
-            ok, motivo = self._tools._safety_check(t0)
+            ok, motivo, cat = voo_ok()
             if not ok:
-                self._tool("safe_abort", {"reason": motivo})
-                self._finish({"event": "finished", "success": False, "aborted": True, "abort_reason": motivo,
-                              "summary": f"varredura abortada: {motivo}"})
-                return 2
+                return self._abortar(motivo, cat)
             if abs(p.altura_m - altura_atual) > 1e-6:
                 x, y, _, _ = self._tools._current_pose()
-                self._tool("goto_position", {"x": x, "y": y, "z": p.altura_m, "hold_sec": a.hold_altura})
+                mv = self._tool("goto_position", {"x": x, "y": y, "z": p.altura_m, "hold_sec": a.hold_altura})
+                if not mv.get("ok"):
+                    return self._abortar(f"goto_position recusado/falhou: {mv.get('error', mv)}"[:200], "infra")
                 altura_atual = p.altura_m
             self._tool("set_yaw", {"yaw_deg": p.yaw_deg})
             time.sleep(a.settle)
+            ok, motivo, cat = voo_ok()  # a condicao de voo pode ter mudado durante as esperas
+            if not ok:
+                return self._abortar(motivo, cat)
             det = self._tool("detect_person_in_frame", {})
-            if det.get("ok") and det.get("found"):
+            ok, motivo, cat = voo_ok()  # ... e durante a inferencia: frame de voo perdido nao vale
+            if not ok:
+                return self._abortar(motivo, cat)
+            if not det.get("ok"):
+                falhas_percepcao += 1
+                if falhas_percepcao >= a.max_falhas_percepcao:
+                    return self._abortar(f"percepcao indisponivel ({falhas_percepcao} falhas seguidas): {det.get('error')}"[:200], "infra")
+                continue
+            falhas_percepcao = 0
+            if det.get("found"):
                 encontrado = {"passo": p.indice, "altura_m": p.altura_m, "yaw_deg": p.yaw_deg, "yolo": det.get("yolo")}
-                self._memory.confirm_target()
+                self._memory.confirm_target()  # target_found marcado: o pouso abaixo e o NORMAL
                 if a.stop_on_found:
                     break
 
-        self._tool("land", {"force": True})
+        # pouso normal apos deteccao (target_found ja marcado); sem deteccao (grade esgotada) so com force
+        land = self._tool("land", {} if encontrado else {"force": True})
+        if not land.get("ok"):
+            return self._abortar(f"pouso recusado: {land.get('error') or land.get('response') or land}"[:200], "infra")
         if encontrado:
             res = self._tool("complete_task", {"success": True, "summary": f"varredura_fixa: pessoa detectada pelo YOLO no passo {encontrado['passo']} (z={encontrado['altura_m']} m, yaw={encontrado['yaw_deg']} graus)"})
         else:
             res = self._tool("complete_task", {"success": False, "summary": f"varredura_fixa: grade de {len(self._grade)} pontos sem deteccao"})
-        self._finish({"event": "finished", **{k: res.get(k) for k in ("success", "summary")}})
+        self._finish({"event": "finished", **{k: res.get(k) for k in ("success", "summary", "terminal_tool")}})
         return 0
 
 
@@ -182,7 +229,8 @@ def main() -> int:
     ap.add_argument("--min-alt", type=float, default=0.5)
     ap.add_argument("--max-alt", type=float, default=10.0)
     ap.add_argument("--max-radius", type=float, default=15.0)
-    ap.add_argument("--timeout", type=float, default=600.0, help="tempo maximo da varredura (s)")
+    ap.add_argument("--timeout", type=float, default=None, help="corte de parede da varredura (s); padrao: --wall-cap-s")
+    ap.add_argument("--max-falhas-percepcao", type=int, default=3, help="falhas seguidas do detector (ex.: imagem velha) antes de abortar")
     ap.add_argument("--wait-ready", type=float, default=30.0, help="espera MAVROS conectar (s)")
     ap.add_argument("--deadline-s", type=float, default=600.0, help="orcamento da missao (s, base /clock se houver; protocolo c01: 600)")
     ap.add_argument("--wall-cap-s", type=float, default=3600.0, help="teto de parede de seguranca (clock congelado)")

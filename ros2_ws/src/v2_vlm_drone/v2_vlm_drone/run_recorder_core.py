@@ -57,6 +57,8 @@ class RunRecorderCore:
         self.t0_sim: float | None = None
         self.sim_now: float | None = None
         self.t0_mono = 0.0
+        self.mission_id: str | None = None
+        self.diagnosticos: list[dict[str, Any]] = []  # tambem em <campanha>/diagnostico.jsonl
         # qualidade do /clock durante o run (C10): mensagens, regressoes e ultimo avanco (monotonico)
         self._clk_msgs = 0
         self._clk_regress = 0
@@ -117,28 +119,63 @@ class RunRecorderCore:
         ev["_m"] = time.monotonic() if t_mono is None else float(t_mono)  # intervalos de parede
         ev["_ts"] = self.sim_now  # tempo de simulacao na recepcao (None sem /clock)
         kind = ev.get("event")
+        mid = ev.get("mission_id")
         if kind == "started":
+            if self.run_dir is not None:
+                # missao nova sem terminal da anterior: o erro sintetico entra NOS EVENTOS do run fechado
+                self._encerrar_sintetico("started recebido antes de finished", ev)
             self._abrir_run(ev)
-        if self.run_dir is None:
+        elif self.run_dir is None:
+            if kind in ("finished", "error"):
+                self._diagnostico("terminal_orfao", ev)  # nao inventa run: a perda fica registrada
             return
+        elif mid is not None and self.mission_id is not None and mid != self.mission_id:
+            # evento atrasado/misturado de OUTRA missao (ex.: finished de A com B aberto): nunca fecha B
+            self._diagnostico("evento_de_outra_missao", ev)
+            return
+        self._anexar(ev)
+        if kind in ("finished", "error"):
+            self._fechar_run(ev)
+
+    def _anexar(self, ev: dict[str, Any]) -> None:
         self.eventos.append(ev)
         if self._status_log:
             self._status_log.write(json.dumps(ev, ensure_ascii=False) + "\n")
             self._status_log.flush()
-        if kind in ("finished", "error"):
-            self._fechar_run(ev)
+
+    def _diagnostico(self, tipo: str, ev: dict[str, Any]) -> None:
+        """Eventos que nao pertencem a nenhum run aberto: ficam em <campanha>/diagnostico.jsonl."""
+        resumo = {k: ev[k] for k in ("event", "tool", "mission_id", "success", "summary", "error", "task") if k in ev}
+        linha = {
+            "t": ev.get("_t"), "tipo": tipo, "run_aberto": self.run_dir.name if self.run_dir else None,
+            "missao_aberta": self.mission_id, "evento": resumo,
+        }
+        self.diagnosticos.append(linha)
+        try:
+            with (self.campanha_dir / "diagnostico.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(linha, ensure_ascii=False, default=str) + "\n")
+        except OSError as exc:
+            self._log(f"diagnostico nao gravado: {exc}")
+        self._log(f"diagnostico {tipo}: {resumo}")
+
+    def _encerrar_sintetico(self, motivo: str, ev: dict[str, Any]) -> Path:
+        """Fecha o run aberto com um `error` sintetico incluido na MESMA trilha que o builder consome."""
+        sint = {
+            "event": "error", "error": motivo, "sintetico": True, "mission_id": self.mission_id,
+            "_t": ev.get("_t", time.time()), "_m": ev.get("_m", time.monotonic()), "_ts": self.sim_now,
+        }
+        self._anexar(sint)
+        return self._fechar_run(sint, invalida=motivo)
 
     # ------------------------------------------------------------ ciclo do run
     def _abrir_run(self, ev: dict[str, Any]) -> None:
-        if self.run_dir is not None:
-            self._log("novo `started` com run aberto: fechando o anterior como erro")
-            self._fechar_run({"event": "error", "error": "started recebido antes de finished", "_t": ev["_t"], "_m": ev["_m"], "_ts": self.sim_now})
         run = proximo_run(self.campanha_dir, self.seed)
         self.run_dir = self.campanha_dir / run
         self.run_dir.mkdir(parents=True, exist_ok=False)
         self.eventos = []
         self.pose_rows = []
         self.range_rows = []
+        self.mission_id = ev.get("mission_id")
         self.t0_wall = float(ev["_t"])
         self.t0_mono = float(ev["_m"])
         self.t0_sim = self.sim_now
@@ -214,6 +251,7 @@ class RunRecorderCore:
             f"passos={r['passos']} ttd={r['t_primeira_deteccao_s']} fp={manifest['deteccao']['falsos_positivos']}"
         )
         self.run_dir = None
+        self.mission_id = None
         self._gt, self._gt_path, self._gt_problema = None, None, ""
         return run_dir
 
@@ -222,9 +260,8 @@ class RunRecorderCore:
         if self.run_dir is None:
             return
         self._log("encerrando com run aberto: gravando manifest parcial (valida=false)")
-        ev = {"event": "error", "error": "recorder encerrado antes de finished", "_t": time.time(),
-              "_m": time.monotonic(), "_ts": self.sim_now}
-        self.eventos.append(ev)
         # valida/motivo gravados no manifest do PROPRIO run durante o fechamento (nada de reabrir
         # "o ultimo diretorio" por ordem de string: run_999 > run_1000 lexicalmente).
-        self._fechar_run(ev, invalida="recorder encerrado antes de finished")
+        self._encerrar_sintetico(
+            "recorder encerrado antes de finished", {"_t": time.time(), "_m": time.monotonic()}
+        )

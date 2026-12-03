@@ -199,6 +199,7 @@ def _eventos_basicos():
     return [
         {"event": "started", "task": "t", "max_steps": 25, "perception_mode": "hybrid", "yolo_conf": 0.5},
         {"event": "tool_result", "tool": "takeoff", "result": json.dumps({"ok": True})},
+        {"event": "mission_stats", "vlm_calls": 0, "vlm_latencies_ms": []},
         {"event": "finished", "success": False, "summary": "x"},
     ]
 

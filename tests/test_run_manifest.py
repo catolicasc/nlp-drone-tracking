@@ -241,6 +241,7 @@ CASOS = {
         {}, True, False, "timeout_tempo", "verdadeira"),
     "complete_task_nao_json": (
         lambda: [*eventos_sucesso()[:6], _tool(52, "complete_task", "isto nao e json"),
+                 {"event": "mission_stats", "vlm_calls": 1, "vlm_latencies_ms": [1], "_t": T0 + 52.5},
                  {"event": "finished", "success": False, "_t": T0 + 53}],
         {}, True, False, "timeout_tempo", "verdadeira"),
     "positivo_sem_pose_medida": (

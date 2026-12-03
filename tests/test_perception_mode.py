@@ -50,6 +50,7 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
     t._search_timeout_sec = 180.0
     t._min_battery_pct = 15.0
     t.setpoints_clamped = 0
+    t._confirm_timeout_s = 0.0
     t._last_statustext = ""
     t._statustext_history = []
     t._min_alt_m, t._max_alt_m, t._max_radius_m = 0.5, 10.0, 15.0
@@ -382,3 +383,128 @@ def test_contrato_estavel_em_positivo_negativo_e_erro(mode):
         for o in r.get("observations") or []:  # observacoes (inclusive as com erro) no mesmo formato
             assert CONTRATO <= set(o), (nome, o)
     assert any(r["ok"] is False for _, r in saidas) and any(r["found"] for _, r in saidas)
+
+
+# ---------------------------------------------------------------- frescor, voo e aborto (issue #35, C8)
+def _envelhece_estado(t, idade_s=30.0):
+    import time as _t
+
+    t._state_recv_mono = _t.monotonic() - idade_s
+
+
+def test_safety_status_exige_estado_recente_offboard_e_pose_recente():
+    import time as _t
+
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    del t._connected  # volta ao metodo real (usa _have_state/_state.connected)
+    assert t._safety_status(_t.monotonic()) == (True, "", "")
+    t._state_recv_mono = _t.monotonic()
+    assert t._safety_status(_t.monotonic())[0] is True
+    _envelhece_estado(t)
+    ok, motivo, cat = t._safety_status(_t.monotonic())
+    assert not ok and cat == "infra" and "estado MAVROS desatualizado" in motivo
+    t._state_recv_mono = _t.monotonic()
+    t._state.mode = "AUTO.LOITER"  # PX4 saiu de OFFBOARD (failsafe)
+    ok, motivo, cat = t._safety_status(_t.monotonic())
+    assert not ok and cat == "infra" and "fora de OFFBOARD" in motivo
+    t._state.mode = "OFFBOARD"
+    t._have_pose, t._pose_recv_wall = True, _t.monotonic() - 10.0
+    from geometry_msgs.msg import PoseStamped
+
+    t._pose = PoseStamped()
+    ok, motivo, cat = t._safety_status(_t.monotonic())
+    assert not ok and cat == "infra" and "pose MAVROS desatualizada" in motivo
+    t._state.armed = False
+    t._pose_recv_wall = _t.monotonic()
+    assert t._safety_status(_t.monotonic())[1].startswith("drone desarmado")
+
+
+def test_scan_para_antes_de_detectar_se_o_estado_envelhece_durante_a_espera():
+    t = make_tools("yolo_only", yolo_found=True, vlm_found=False)
+    del t._connected
+    import time as _t
+
+    t._state_recv_mono = _t.monotonic()
+    t._wait = lambda sec: _envelhece_estado(t)  # MAVROS some durante o settle
+    r = json.loads(t.scan_for_people({"sweeps": 1, "step_deg": 90}))
+    # o passo 0 roda (sem espera); o estado envelhece na espera do passo 1 e o scan para ANTES do 2o YOLO
+    assert r["ok"] and r["found"] is True  # 1o frame (ainda valido) achou: stop_on_found
+    t2 = make_tools("yolo_only", yolo_found=True, vlm_found=False)
+    del t2._connected
+    t2._state_recv_mono = _t.monotonic()
+    r2 = json.loads(t2.scan_for_people({"sweeps": 1, "step_deg": 90, "stop_on_found": False}))
+    assert r2["found"] is True and len(r2["observations"]) == 4
+    t3 = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    del t3._connected
+    t3._state_recv_mono = _t.monotonic()
+    t3._wait = lambda sec: _envelhece_estado(t3)
+    r3 = json.loads(t3.scan_for_people({"sweeps": 1, "step_deg": 90}))
+    assert r3["found"] is False and "estado MAVROS desatualizado" in r3["abort_reason"]
+    assert t3.calls["yolo"] == 1 and len(r3["observations"]) == 1  # nao rodou o YOLO em voo perdido
+
+
+def test_search_descarta_a_deteccao_se_o_voo_se_perde_durante_a_inferencia():
+    import time as _t
+
+    t = make_tools("yolo_only", yolo_found=True, vlm_found=False)
+    del t._connected
+    t._state_recv_mono = _t.monotonic()
+    orig = t._run_yolo_detection
+
+    def yolo_e_perde_mavros(image=None):
+        r = orig(image)
+        _envelhece_estado(t)  # o estado envelhece enquanto o YOLO roda
+        return r
+
+    t._run_yolo_detection = yolo_e_perde_mavros
+    r = json.loads(t.search_for_target({"target_description": "x", "sweeps": 1}))
+    assert r["found"] is False and "estado MAVROS desatualizado" in r["abort_reason"]
+    assert t._memory.target_found is False  # a deteccao feita em voo perdido nao confirma o alvo
+    assert r["observations"][-1].get("descartada_por_seguranca")
+
+
+def test_deteccao_recusa_imagem_desatualizada():
+    import time as _t
+
+    t = make_real_tools("yolo_only")
+    t._image_recv_wall = _t.monotonic() - 30.0
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["ok"] is False and "imagem desatualizada" in r["error"] and r["found"] is False
+    assert t.calls["yolo"] == 0 and t._vlm.chamadas == []
+    t._image_recv_wall = _t.monotonic()
+    assert json.loads(t.execute("detect_person_in_frame", {}))["found"] is True
+
+
+@pytest.mark.parametrize("rtl,land,ok,acao", [
+    (True, None, True, "AUTO.RTL"),
+    (False, True, True, "AUTO.LAND (fallback)"),
+    (False, False, False, "nenhuma"),
+])
+def test_safe_abort_so_e_ok_se_rtl_ou_land_foi_aceito(rtl, land, ok, acao):
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    pedidos = []
+
+    def set_mode(mode):
+        pedidos.append(mode)
+        return (rtl if mode == "AUTO.RTL" else land), "mode_sent=True" if (rtl if mode == "AUTO.RTL" else land) else "recusado"
+
+    t._set_mode = set_mode
+    r = json.loads(t.safe_abort({"reason": "teste"}))
+    assert r["ok"] is ok and r["action"].startswith(acao)
+    assert t.task_done is True and t.task_result["terminal_tool"] == "safe_abort"
+    assert t.task_result["abort_recusado"] is (not ok) and r["rtl_aceito"] is rtl
+    assert pedidos == (["AUTO.RTL"] if rtl else ["AUTO.RTL", "AUTO.LAND"])
+
+
+def test_land_separa_comando_aceito_de_modo_confirmado_pelo_px4():
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    t._set_mode = lambda mode: (True, "mode_sent=True")
+    t._memory.confirm_target()
+    r = json.loads(t.land({}))
+    assert r["ok"] is True and r["aceito_pelo_servico"] is True and r["confirmado_px4"] is False  # estado ainda OFFBOARD
+    t._state.mode = "AUTO.LAND"
+    assert json.loads(t.land({}))["confirmado_px4"] is True
+    t._set_mode = lambda mode: (False, "recusado")
+    assert json.loads(t.land({}))["ok"] is False
+    t2 = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    assert json.loads(t2.land({}))["ok"] is False  # pouso normal sem alvo confirmado continua bloqueado

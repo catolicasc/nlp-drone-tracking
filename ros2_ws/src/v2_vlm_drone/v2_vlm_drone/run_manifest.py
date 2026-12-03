@@ -242,6 +242,27 @@ def avaliar_clock(
     return "simulacao(/clock)", ""
 
 
+def validar_sequencia(eventos: list[dict[str, Any]]) -> list[str]:
+    """Completude e consistencia da trilha de eventos de UMA run (motivos de invalidade; vazio = ok).
+
+    Uma run boa tem exatamente um `started`, um terminal (`finished`/`error`), `mission_stats`
+    (sem ele a telemetria de VLM/setpoints seria zero falso) e um unico `mission_id`.
+    """
+    motivos: list[str] = []
+    tipos = [e.get("event") for e in eventos]
+    if tipos.count("started") != 1:
+        motivos.append(f"sequencia: {tipos.count('started')} eventos `started` (esperado 1)")
+    terminais = [e for e in eventos if e.get("event") in ("finished", "error")]
+    if len(terminais) != 1:
+        motivos.append(f"sequencia: {len(terminais)} eventos terminais (esperado 1)")
+    if "mission_stats" not in tipos:
+        motivos.append("sequencia: sem mission_stats (telemetria de VLM/setpoints ausente)")
+    ids = {e.get("mission_id") for e in eventos if e.get("mission_id") is not None}
+    if len(ids) > 1:
+        motivos.append(f"sequencia: mission_id inconsistente ({sorted(map(str, ids))})")
+    return motivos
+
+
 def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: int, max_steps: int) -> str:
     """Como a missao terminou, olhando o RESULTADO das tools (ok), nao so o nome delas."""
     resultados = [e for e in eventos if e.get("event") == "tool_result"]
@@ -254,7 +275,7 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
         return "erro"
     if abort_ok:
         return "land_seguranca"
-    if finished.get("aborted") or any(e.get("tool") == "safe_abort" for e in resultados):
+    if finished.get("aborted") or finished.get("abort_recusado") or any(e.get("tool") == "safe_abort" for e in resultados):
         return "abort_recusado"  # safe_abort chamado/declarado, mas RTL e LAND nao foram aceitos
     if takeoffs and not decolou:
         return "falha_decolagem"
@@ -362,6 +383,9 @@ def build_manifest(
         motivos_invalida.append("ground_truth: ausente")
     elif not pessoas:
         motivos_invalida.append("ground_truth: sem pessoas estaticas (vitimas/people_static vazios)")
+    motivos_invalida.extend(validar_sequencia(eventos))
+    if finished.get("infra"):
+        motivos_invalida.append(f"infra: {finished['infra']}")
     if problema_clock:
         motivos_invalida.append(f"clock_sim: {problema_clock} (duracao/TTD/orcamento indeterminados na base simulada)")
     if yolo_conf_min is not None and perception_mode != "vlm_only":
@@ -414,6 +438,7 @@ def build_manifest(
         "schema": SCHEMA,
         "campanha": campanha,
         "run": run,
+        "mission_id": started.get("mission_id"),
         "seed": int(seed),
         "valida": not motivos_invalida,
         "motivo_invalida": "; ".join(motivos_invalida),
