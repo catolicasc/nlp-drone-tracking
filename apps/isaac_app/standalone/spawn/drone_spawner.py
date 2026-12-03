@@ -129,7 +129,9 @@ def spawn_pegasus_quadrotor(px4_path: str | None, spec: PegasusQuadrotorSpec | N
     mavlink_config = PX4MavlinkBackendConfig(cfg_dict)
 
     config_multirotor = MultirotorConfig()
-    config_multirotor.backends = [PX4MavlinkBackend(mavlink_config)]
+    # DRONE_NO_BACKEND=1: diagnostico de desempenho (drone sem PX4/MAVLink; nao voa).
+    import os as _os
+    config_multirotor.backends = [] if _os.getenv("DRONE_NO_BACKEND") == "1" else [PX4MavlinkBackend(mavlink_config)]
 
     usd_file = ROBOTS[spec.usd_file_key]
     pos = spec.init_pos

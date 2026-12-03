@@ -755,8 +755,37 @@ class OracleVisionApp:
         diag_at = float(os.getenv("PEOPLE_DIAG_S", "25") or 0)
         # Duas amostras (t e 2t): a segunda mostra deslocamento mesmo se a primeira pegou idle.
         diag_pending = [diag_at, 2 * diag_at] if (diag_at > 0 and _IRA_PEOPLE_LOADED) else []
+        # RATE_LOG_S (default 30): imprime a razao tempo de simulacao / tempo de parede
+        # (issue #1: o PX4 em lockstep acompanha o sim; abaixo de ~0,5x o voo degrada).
+        rate_every = float(os.getenv("RATE_LOG_S", "30") or 0)
+        rate_next = rate_every
+        rate_sim0 = self.timeline.get_current_time()
+        # PROFILE_S=N: perfila (cProfile) N s do loop a partir de 10 s de PLAY e imprime
+        # as 30 funcoes de maior tempo acumulado (diagnostico de taxa sim/parede, issue #1).
+        prof_s = float(os.getenv("PROFILE_S", "0") or 0)
+        prof = None
+        prof_done = prof_s <= 0
         while simulation_app.is_running() and not self.stop_sim:
+            if not prof_done and prof is None and time.monotonic() - t0 > 10.0:
+                import cProfile
+                prof = cProfile.Profile()
+                prof.enable()
+                prof_t0 = time.monotonic()
             simulation_app.update()
+            if prof is not None and time.monotonic() - prof_t0 > prof_s:
+                prof.disable()
+                import io
+                import pstats
+                buf = io.StringIO()
+                pstats.Stats(prof, stream=buf).sort_stats("cumulative").print_stats(30)
+                for linha in buf.getvalue().splitlines():
+                    print("[profile] " + linha, flush=True)
+                prof, prof_done = None, True
+            if rate_every > 0 and time.monotonic() - t0 > rate_next:
+                wall = time.monotonic() - t0
+                sim_t = self.timeline.get_current_time() - rate_sim0
+                print(f"[rate] sim={sim_t:.1f}s parede={wall:.1f}s razao={sim_t / wall if wall else 0:.2f}x", flush=True)
+                rate_next += rate_every
             if diag_pending and time.monotonic() - t0 > diag_pending[0]:
                 diag_pending.pop(0)
                 self._diag_people_motion()

@@ -1,0 +1,78 @@
+diff --git a/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/multirotor.py b/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/multirotor.py
+index e80d0dc..432ba5c 100644
+--- a/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/multirotor.py
++++ b/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/multirotor.py
+@@ -189,6 +189,14 @@ class Multirotor(Vehicle):
+         else:
+             velocity = 0.0
+ 
++        # Visual apenas: so escreve na articulacao quando a velocidade-alvo muda (eram 4 chamadas
++        # por passo de fisica a 250 Hz).
++        last = getattr(self, "_rotor_vis_vel", None)
++        if last is None:
++            last = self._rotor_vis_vel = {}
++        if last.get(rotor_number) == velocity:
++            return
++        last[rotor_number] = velocity
+         self._articulation.set_dof_velocities([[velocity]], dof_indices=[dof_idx])
+ 
+     def force_and_torques_to_velocities(self, force: float, torque: np.ndarray):
+diff --git a/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/vehicle.py b/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/vehicle.py
+index e112e0d..0694a59 100644
+--- a/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/vehicle.py
++++ b/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles/vehicle.py
+@@ -97,6 +97,9 @@ class Vehicle:
+ 
+         # Body rigid prim — created lazily after simulation starts
+         self._body_rigid_prim: RigidPrim | None = None
++        # Cache de RigidPrim por sub-parte (ex.: /rotor0): criar um RigidPrim a cada passo de
++        # fisica custa ~1 ms (resolucao de prims + view de tensores) e derrubava a taxa sim/parede.
++        self._part_rigid_prims: dict[str, RigidPrim] = {}
+ 
+         # Add the current vehicle to the vehicle manager, so that it knows
+         # that a vehicle was instantiated
+@@ -223,6 +226,7 @@ class Vehicle:
+             self._sim_running = True
+ 
+             # Create (or re-create) the rigid prim wrapper now that physics is ready
++            self._part_rigid_prims = {}
+             self._body_rigid_prim = RigidPrim(paths=self._stage_prefix + "/body")
+ 
+             # Initialize the sensors
+@@ -261,6 +265,16 @@ class Vehicle:
+ 
+             self.stop()
+ 
++    def _rigid_prim_for(self, body_part: str) -> RigidPrim:
++        """RigidPrim de uma sub-parte do veiculo, criado uma vez e reutilizado (cache por caminho)."""
++        if body_part == "/body":
++            return self._body_rigid_prim
++        rigid_prim = self._part_rigid_prims.get(body_part)
++        if rigid_prim is None or not rigid_prim.is_physics_tensor_entity_valid():
++            rigid_prim = RigidPrim(paths=self._stage_prefix + body_part)
++            self._part_rigid_prims[body_part] = rigid_prim
++        return rigid_prim
++
+     def apply_force(self, force, pos=[0.0, 0.0, 0.0], body_part="/body"):
+         """
+         Method that will apply a force on the rigidbody, on the part specified in the 'body_part' at its relative position
+@@ -274,8 +288,7 @@ class Vehicle:
+         if self._body_rigid_prim is None or not self._body_rigid_prim.is_physics_tensor_entity_valid():
+             return
+ 
+-        prim_path = self._stage_prefix + body_part
+-        rigid_prim = RigidPrim(paths=prim_path) if body_part != "/body" else self._body_rigid_prim
++        rigid_prim = self._rigid_prim_for(body_part)
+ 
+         forces = np.array([[force[0], force[1], force[2]]], dtype=np.float32)
+         torques = np.zeros((1, 3), dtype=np.float32)
+@@ -293,8 +306,7 @@ class Vehicle:
+         if self._body_rigid_prim is None or not self._body_rigid_prim.is_physics_tensor_entity_valid():
+             return
+ 
+-        prim_path = self._stage_prefix + body_part
+-        rigid_prim = RigidPrim(paths=prim_path) if body_part != "/body" else self._body_rigid_prim
++        rigid_prim = self._rigid_prim_for(body_part)
+ 
+         forces = np.zeros((1, 3), dtype=np.float32)
+         torques = np.array([[torque[0], torque[1], torque[2]]], dtype=np.float32)

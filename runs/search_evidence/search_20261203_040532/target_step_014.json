@@ -1,0 +1,66 @@
+{
+  "step": 14,
+  "yaw_deg": 586.5,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "frame_t_wall": 1796281529.9122636,
+  "frame_t_sim": null,
+  "image_age_s": 0.06,
+  "pose": {
+    "x": 0.011,
+    "y": -0.003,
+    "z": 4.706,
+    "yaw_deg": -155.7,
+    "idade_s": 0.04
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 586.5,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 1,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.788,
+      "bbox_xyxy": [
+        817.3,
+        103.3,
+        856.2,
+        230.5
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.788,
+        "bbox_xyxy": [
+          817.3,
+          103.3,
+          856.2,
+          230.5
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.35,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão com roupas claras próxima a uma área de deslizamento/cascalho.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão com roupas claras próxima a uma área de deslizamento/cascalho.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão com roupas claras próxima a uma área de deslizamento/cascalho.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, roupas claras, area do deslizamento"
+}

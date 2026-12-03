@@ -178,3 +178,17 @@ Testes da lógica da GUI (sem janela): `python3 -m pytest gui/tests -q`.
   `<IP do WSL>:18570`.
 - **1ª execução do Isaac 6.2** compila shaders (minutos). Logs do Kit em
   `%USERPROFILE%\.nvidia-omniverse\logs\Kit\Isaac-Sim Full\6.2\`.
+
+## Operação sem terminal (orquestração automática)
+
+- Processos do WSL lançados por `wsl -d Ubuntu-24.04 -e bash -lc "... &"` morrem
+  quando a sessão fecha. Lançar com `nohup setsid <cmd> > /tmp/x.log 2>&1 < /dev/null & disown`.
+- `pkill -f v2_run_recorder` mata o próprio shell que contém a string; usar
+  `pkill -f "v2_run_recorde[r]"` (idem `v2_vlm_agen[t]`, `px[4]`, `mavro[s]`).
+- Entre missões, esperar `/mavros/state` com `armed: false` antes de enviar a
+  tarefa seguinte (o pouso leva ~1 min de parede com a simulação a 0,2×).
+- Isaac headless pelo Git Bash: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout N > log 2>&1`
+  (o `2>&1` dentro do PowerShell 5.1 derruba o script com NativeCommandError).
+  Env úteis: `RATE_LOG_S` (taxa sim/parede), `PEOPLE_DIAG_S` (pedestres), `PROFILE_S` (cProfile do loop).
+- Se o PX4 cair com o Isaac em PLAY, o Isaac fica bloqueado no lockstep: reiniciar Isaac → PX4 → MAVROS.
+- Exemplo completo (piloto c00): `runs/c00_deslizamento/diario.md`.

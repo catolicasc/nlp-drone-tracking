@@ -103,7 +103,7 @@ sensors:
     publish_depth: true
     depth_topic: depth
     depth_type: depth
-    publish_realsense_compat: true
+    publish_realsense_compat: false
     realsense_namespace: camera
 
   # LiDAR 3D (RTX OmniLidar) para desvio de obstáculos: Ouster OS1 32 canais,
@@ -111,7 +111,7 @@ sensors:
   # /drone/lidar/points e LaserScan (plano horizontal) em /drone/lidar/scan.
   # Outras opções: OS0 (±45° vertical, 128 ch), OS2 (longo alcance), Velodyne VLS128.
   lidar:
-    enabled: true
+    enabled: false
     config: OS1
     variant: OS1_REV6_32ch10hz512res
     position: [0.0, 0.0, 0.08]
@@ -171,7 +171,7 @@ people:
   # da catástrofe, com z do heightmap.json do terreno (gerado pelo
   # scripts/blender/gen_cenario.py). Zonas em metros, eixo X para a encosta.
   victims:
-    count: 5
+    count: 4
     seed: 7
     min_distance_m: 4.0
     min_z_m: -1.0       # descarta buracos (interior do bloco Meshy)
@@ -185,10 +185,14 @@ people:
       - People/Characters/F_Business_02/F_Business_02.usd
       - People/Characters/original_female_adult_medical_01/female_adult_medical_01.usd
       - People/Characters/original_male_adult_medical_01/male_adult_medical_01.usd
+    # Todas as zonas DENTRO do envelope de voo do agente (max_radius_m 15 a partir
+    # da origem, onde o drone nasce): vitima fora do raio e inalcancavel por
+    # construcao e viraria falso negativo do protocolo, nao do sistema.
+    # Zonas largas do cenario (estrada y~-38, borda da mata y~-45, casa colapsada)
+    # ficam para quando o envelope for ampliado (decisao do protocolo, issue #11).
     zones:
-      # encosta (barranco): declive 12-31 graus, z 1-7 m, entre o leque e o bloco
-      - {name: encosta, x: [12.0, 28.0], y: [-14.0, 14.0]}
-      - {name: leque_de_lama, x: [2.0, 11.0], y: [-14.0, 14.0]}
-      - {name: estrada, x: [-45.0, 30.0], y: [-40.0, -36.0]}
-      - {name: casa_colapsada, x: [6.0, 22.0], y: [-32.0, -21.0]}
-      - {name: borda_da_mata, x: [-50.0, 30.0], y: [-48.0, -43.0]}
+      # pe da encosta (barranco): declive 12-31 graus, z 1-3 m, x 10-14 m
+      - {name: encosta, x: [10.0, 14.0], y: [-9.0, 9.0]}
+      - {name: leque_de_lama, x: [3.0, 10.0], y: [-13.0, -4.0]}
+      - {name: leque_de_lama_norte, x: [3.0, 10.0], y: [4.0, 13.0]}
+      - {name: clareira_sul, x: [-8.0, 2.0], y: [-13.0, -8.0]}
