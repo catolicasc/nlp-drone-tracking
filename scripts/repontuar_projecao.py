@@ -74,26 +74,25 @@ _RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone import ground_truth as gtm  # noqa: E402
+from v2_vlm_drone import pareamento_evidencias as pe  # noqa: E402
 from v2_vlm_drone import projecao_alvo as pa  # noqa: E402
-from v2_vlm_drone import run_manifest as rm  # noqa: E402
 
 ARQ_LINHAS = "repontuacao_projecao.csv"
 ARQ_RESUMO = "resumo_projecao.csv"
-MARCA_EVIDENCIAS = "search_evidence"
 MOTIVO_EVIDENCIA_AUSENTE = "evidencia_ausente"
+MARCA_EVIDENCIAS = pe.MARCA_EVIDENCIAS             # reexportados do nucleo (a fonte unica do pareamento e `pareamento_evidencias`)
+MOTIVO_PAREAMENTO = pe.MOTIVO_PAREAMENTO
+MOTIVO_NAO_VERIFICAVEL = pe.MOTIVO_NAO_VERIFICAVEL
+TOL_FRAME_SIM_S = pe.TOL_FRAME_SIM_S
+caminho_evidencia = pe.caminho_evidencia
 MOTIVO_POSE_NAO_MEDIDA = "pose_nao_medida"
 MOTIVO_SEM_INTERSECCAO = "raio_sem_interseccao"
-MOTIVO_PAREAMENTO = "pareamento_divergente"
-MOTIVO_NAO_VERIFICAVEL = "pareamento_nao_verificavel"
 MOTIVO_COLISAO = "colisao_evidencia"
 MOTIVO_CENA = "cena_divergente"
 MOTIVO_CALIBRACAO = "calibracao_divergente"
 PREFIXO_CONFIG_ISAAC = "Config carregada: "     # linha do boot do Isaac com a config EFETIVAMENTE aplicada na cena
 ARQ_LOG_ISAAC = "isaac_seed{seed}.log"          # runs/<campanha>/logs/: um boot do Isaac por seed
 CONDICAO_TODAS = "todas"
-CHAVES_PAREAMENTO = ("mission_id", "frame_t_wall", "frame_t_sim", "evidencia")   # `deteccao.confirmacoes[]` de #86 em diante
-TOL_FRAME_S = 1e-6       # `frame_t_wall` da evidencia x do status.log (mesmo float serializado)
-TOL_FRAME_SIM_S = 1e-6   # `frame_t_sim` da evidencia x da confirmacao (#87): mesmo float serializado, em s simulados
 
 COLUNAS = ["campanha", "run", "seed", "condicao", "idx_confirmacao", "backend", "classe_original", "dist_drone_m",
            "evidencia", "pareamento", "n_caixas", "caixas_multiplas", "alvo", "conf_caixa", "x1", "y1", "x2", "y2",
@@ -149,32 +148,6 @@ def carregar_camera(sim_yaml: Path) -> tuple[pa.CameraPinhole, str]:
     return pa.camera_de_sim_cfg(cam), hashlib.sha256(sim_yaml.read_bytes()).hexdigest()
 
 
-def _chave_evidencia(caminho: str) -> str:
-    """`.../search_evidence/<busca>/<arq>` -> `<busca>/<arq>` (so o sufixo; o resto e de outra maquina)."""
-    partes = str(caminho).replace("\\", "/").split("/")
-    return "/".join(partes[partes.index(MARCA_EVIDENCIAS) + 1:]) if MARCA_EVIDENCIAS in partes else str(caminho)
-
-
-def caminho_evidencia(evidencias_dir: Path, caminho_manifest: str) -> Path | None:
-    """`.../search_evidence/<busca>/<arq>` do manifest -> o mesmo sufixo sob `evidencias_dir`.
-
-    `None` se o caminho nao tem `search_evidence`, tem componente vazio/`.`/`..`/unidade ou escapa de
-    `evidencias_dir` (nunca se le arquivo fora do diretorio de evidencias escolhido).
-    """
-    partes = str(caminho_manifest).replace("\\", "/").split("/")
-    if MARCA_EVIDENCIAS not in partes:
-        return None
-    sufixo = partes[partes.index(MARCA_EVIDENCIAS) + 1:]
-    if not sufixo or any(p in ("", ".", "..") or ":" in p for p in sufixo):
-        return None
-    alvo = evidencias_dir.joinpath(*sufixo)
-    try:
-        alvo.resolve().relative_to(evidencias_dir.resolve())
-    except ValueError:
-        return None
-    return alvo
-
-
 def _ler_json(p: Path) -> dict[str, Any]:
     try:
         j = json.loads(p.read_text(encoding="utf-8"))
@@ -217,129 +190,6 @@ class ContextoRun:
     raio_alvo_m: float
     raio_pedestre_m: float
     proveniencia: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class Referencia:
-    """Evidencia de UMA confirmacao, segundo o status.log da run; `problema` != "" = nao pontuavel."""
-    caminho: str | None
-    t_wall: float | None
-    problema: str = ""
-    mission_id: str | None = None      # so no manifest com chaves de pareamento (#86); None = usa o da run
-    confere_t_sim: bool = False        # manifest com chaves (#87): `frame_t_sim` (mesmo None) entra no pareamento
-    t_sim: float | None = None         # None com `confere_t_sim` = frame sem /clock: a evidencia tambem nao pode ter
-
-
-def _eventos_do_status_log(run_dir: Path) -> list[dict[str, Any]] | None:
-    p = run_dir / "status.log"
-    if not p.is_file():
-        return None
-    eventos = []
-    for linha in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            e = json.loads(linha)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(e, dict):
-            eventos.append(e)
-    return eventos
-
-
-def _problema_da_run(m: Mapping[str, Any], eventos: Sequence[Mapping[str, Any]],
-                     elegiveis: Sequence[Mapping[str, Any]]) -> str:
-    """Divergencia que vale para a run toda (mission_id, quantidade, lista compactada de evidencias)."""
-    det = m.get("deteccao") or {}
-    ids = {str(e["mission_id"]) for e in eventos if e.get("mission_id")}
-    if m.get("mission_id") and ids != {str(m["mission_id"])}:
-        return f"mission_id do status.log {sorted(ids)} != manifest {m['mission_id']}"
-    if len(elegiveis) != len(det.get("confirmacoes") or []):
-        return f"{len(elegiveis)} confirmacoes no status.log x {len(det.get('confirmacoes') or [])} no manifest"
-    do_log = [_chave_evidencia(c["evidencia"]) for c in elegiveis if c.get("evidencia")]
-    do_manifest = [_chave_evidencia(x) for x in (det.get("evidencias") or [])]
-    if do_log != do_manifest:
-        return "lista de evidencias do manifest difere da do status.log"
-    return ""
-
-
-def _mesma_confirmacao(c_manifest: Mapping[str, Any], c_log: Mapping[str, Any]) -> bool:
-    conf_m, conf_l = c_manifest.get("conf_yolo"), c_log.get("conf_yolo")
-    mesma_conf = (conf_m is None and conf_l is None) or (
-        conf_m is not None and conf_l is not None and math.isclose(float(conf_m), float(conf_l), abs_tol=1e-9))
-    return c_manifest.get("tool") == c_log.get("tool") and c_manifest.get("backend") == c_log.get("backend") and mesma_conf
-
-
-def _com_chaves_de_pareamento(confirmacoes: Sequence[Any]) -> bool:
-    """Todas as confirmacoes do manifest carregam `mission_id`, `frame_t_wall`, `frame_t_sim` e `evidencia` (#86)."""
-    return bool(confirmacoes) and all(isinstance(c, dict) and all(k in c for k in CHAVES_PAREAMENTO) for c in confirmacoes)
-
-
-def _referencias_do_manifest(m: Mapping[str, Any]) -> list[Referencia]:
-    """Referencia de cada confirmacao lida DELA MESMA (evidencia + carimbo + mission_id), sem `zip` nem status.log."""
-    det = m.get("deteccao") or {}
-    confirmacoes = list(det.get("confirmacoes") or [])
-    chaves = [_chave_evidencia(c["evidencia"]) for c in confirmacoes if c.get("evidencia")]
-    if chaves != [_chave_evidencia(x) for x in (det.get("evidencias") or [])]:
-        problema = f"{MOTIVO_PAREAMENTO}: deteccao.evidencias difere das evidencias das confirmacoes do manifest"
-        return [Referencia(None, None, problema) for _ in confirmacoes]
-    refs = []
-    for c in confirmacoes:
-        t, mid, ts = c["frame_t_wall"], c["mission_id"], c["frame_t_sim"]
-        if ts is not None and (isinstance(ts, bool) or not isinstance(ts, (int, float))):
-            refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: frame_t_sim da confirmacao do manifest nao e numero"))
-        elif isinstance(t, bool) or not isinstance(t, (int, float)):
-            refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: confirmacao do manifest sem frame_t_wall"))
-        elif mid and m.get("mission_id") and str(mid) != str(m["mission_id"]):
-            refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: mission_id da confirmacao ({mid}) != manifest ({m['mission_id']})"))
-        else:
-            refs.append(Referencia(c["evidencia"], float(t), "", str(mid) if mid else None, True,
-                                   None if ts is None else float(ts)))
-    return refs
-
-
-def referencias_da_run(m: Mapping[str, Any], eventos: Sequence[dict[str, Any]] | None) -> list[Referencia]:
-    """Uma `Referencia` por confirmacao do manifest, na ordem.
-
-    Manifest com chaves de pareamento (#86): lida do proprio manifest. Manifest antigo (campanha c01): reconstruida
-    do status.log da run (mesma extracao do manifest) e conferida item a item (caminho legado).
-    """
-    det = m.get("deteccao") or {}
-    confirmacoes = list(det.get("confirmacoes") or [])
-    if _com_chaves_de_pareamento(confirmacoes):
-        return _referencias_do_manifest(m)
-    if eventos is None:
-        return [Referencia(None, None, MOTIVO_NAO_VERIFICAVEL + ": run sem status.log") for _ in confirmacoes]
-    cfg = m.get("config") or {}
-    modo = str(cfg.get("perception_mode") or next((e.get("perception_mode") for e in eventos if e.get("event") == "started"), "") or "")
-    conf_min = float(cfg["yolo_conf"]) if isinstance(cfg.get("yolo_conf"), (int, float)) else rm.CONF_MIN_C01
-    elegiveis = [c for c in rm.extrair_confirmacoes(list(eventos), 0.0, perception_mode=modo, conf_min=conf_min) if c["elegivel"]]
-    problema_run = _problema_da_run(m, eventos, elegiveis)
-    if problema_run:
-        return [Referencia(None, None, f"{MOTIVO_PAREAMENTO}: {problema_run}") for _ in confirmacoes]
-    refs = []
-    for c_m, c_l in zip(confirmacoes, elegiveis):
-        if not _mesma_confirmacao(c_m, c_l):
-            refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: confirmacao do manifest != a do status.log (tool/backend/confianca)"))
-        else:
-            refs.append(Referencia(c_l.get("evidencia"), c_l.get("t_wall")))
-    return refs
-
-
-def _conferir_evidencia(ev: Mapping[str, Any], ref: Referencia, mission_id: Any) -> str:
-    """Divergencia entre o JSON da evidencia e o que o status.log diz do mesmo frame ("" = confere)."""
-    t = ev.get("frame_t_wall")
-    if not isinstance(t, (int, float)) or ref.t_wall is None or abs(float(t) - ref.t_wall) > TOL_FRAME_S:
-        return f"{MOTIVO_PAREAMENTO}: frame_t_wall da evidencia ({t}) != do status.log ({ref.t_wall})"
-    if ref.confere_t_sim:
-        ts = ev.get("frame_t_sim")
-        if ref.t_sim is None:
-            if ts is not None:
-                return f"{MOTIVO_PAREAMENTO}: frame_t_sim da evidencia ({ts}) != da confirmacao (sem relogio simulado)"
-        elif isinstance(ts, bool) or not isinstance(ts, (int, float)) or abs(float(ts) - ref.t_sim) > TOL_FRAME_SIM_S:
-            return f"{MOTIVO_PAREAMENTO}: frame_t_sim da evidencia ({ts}) != da confirmacao ({ref.t_sim})"
-    mission_id = ref.mission_id or mission_id
-    if ev.get("mission_id") and mission_id and str(ev["mission_id"]) != str(mission_id):
-        return f"{MOTIVO_PAREAMENTO}: mission_id da evidencia ({ev['mission_id']}) != da run ({mission_id})"
-    return ""
 
 
 def _linha_base(campanha: str, m: Mapping[str, Any], i: int, c: Mapping[str, Any]) -> dict[str, Any]:
@@ -515,7 +365,7 @@ def linhas_da_run(run_dir: Path, evidencias_dir: Path, cam: pa.CameraPinhole, ya
     terreno = str((m.get("config") or {}).get("terrain") or gt.get("terrain") or "")
     ctx = ContextoRun(cam, cenario.heightmap(terreno), gtm.pessoas_alvo(gt), gtm.pedestres_spawn(gt), raio_alvo_m, raio_pedestre_m,
                       _proveniencia(cam, yaml_sha, m, gt, terreno, cenario.sha256(terreno)))
-    refs = referencias_da_run(m, _eventos_do_status_log(run_dir))
+    refs = pe.referencias_da_run(m, pe.eventos_do_status_log(run_dir))
     problema_cena = _problema_de_cena(m, gt, terreno) or _calibracao_da_run(m, gt, ctx, terreno, logs, [] if avisos is None else avisos)
     out = []
     for i, (c, ref) in enumerate(zip(confirmacoes, refs)):
@@ -523,12 +373,12 @@ def linhas_da_run(run_dir: Path, evidencias_dir: Path, cam: pa.CameraPinhole, ya
         ev, problema, chave = None, problema_cena or ref.problema, ""
         if not problema and ref.caminho:
             p = caminho_evidencia(evidencias_dir, ref.caminho)
-            chave = _chave_evidencia(ref.caminho)
+            chave = pe.chave_evidencia(ref.caminho)
             if p is None:
                 problema = f"{MOTIVO_PAREAMENTO}: caminho da evidencia fora de {MARCA_EVIDENCIAS}/ ({ref.caminho})"
             elif p.is_file():
                 ev = _ler_json(p)
-                problema = _conferir_evidencia(ev, ref, m.get("mission_id"))
+                problema = pe.conferir_evidencia(ev, ref, m.get("mission_id"))
         if problema:
             linha = _sem_projecao(projetar_confirmacao(base, None, ctx), problema.split(":", 1)[0])
             linha["pareamento"] = problema

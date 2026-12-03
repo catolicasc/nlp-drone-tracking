@@ -7,7 +7,15 @@ Le `repontuacao_projecao.csv` (saida de `repontuar_projecao.py`: caixa, classe p
   <saida>/<run>/conf<NN>.png|jpg   o quadro da confirmacao com a caixa do alvo e o rotulo (classe projetada, distancia)
   <saida>/<run>/conf<NN>.json      o JSON da evidencia, copiado sem alteracao
   <saida>/indice.csv               run, condicao, seed, classe do protocolo, classe projetada, distancias, arquivos, bytes
+                                   (+ coluna `motivo_exclusao` SO se alguma confirmacao saiu do pacote)
   <saida>/empacotamento.json       parametros e tamanho total (a declaracao do tamanho do pacote)
+
+Pareamento (#99): o quadro de cada confirmacao e conferido pelas MESMAS chaves e pelo MESMO codigo da re-pontuacao
+(`v2_vlm_drone.pareamento_evidencias`): manifest com `mission_id`/`frame_t_wall`/`frame_t_sim`/`evidencia` por confirmacao
+(#86/#87) ou, no legado (c01), o `status.log` da run. A evidencia que o CSV atribui a `(run, idx)` tem de ser a da
+referencia da confirmacao e o JSON tem de conferir o carimbo; divergencia (inclusive troca de referencia de mesma
+cardinalidade), manifest ausente ou run sem `status.log` num manifest legado = a confirmacao SAI do pacote e o motivo vai em
+`motivo_exclusao` do `indice.csv` (e em `empacotamento.json`). A classe do protocolo e a `classe` da confirmacao no manifest.
 
 Os dados de origem (`manifest.json`, `search_evidence/`, o CSV) nunca sao alterados. Formato: PNG sem perda; se o total
 passar de `--limite-mb` (50), TODOS os quadros saem em JPEG (`--jpeg`, qualidade) e sao reduzidos a `--max-largura`
@@ -34,6 +42,11 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+_RAIZ = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
+
+from v2_vlm_drone import pareamento_evidencias as pe  # noqa: E402
+
 ARQ_LINHAS = "repontuacao_projecao.csv"
 ARQ_INDICE = "indice.csv"
 ARQ_DECLARACAO = "empacotamento.json"
@@ -48,6 +61,7 @@ COR_SEM_CLASSE = (160, 160, 160)
 COLUNAS_INDICE = ("campanha", "run", "seed", "condicao", "idx_confirmacao", "backend", "classe_protocolo", "classe_projetada",
                   "dist_drone_m", "dist_vitima_m", "dist_camera_m", "conf_caixa", "caixa_desenhada", "arquivo_imagem",
                   "arquivo_json", "bytes_imagem", "evidencia_origem")
+COL_MOTIVO = "motivo_exclusao"
 
 
 @dataclass(frozen=True)
@@ -57,6 +71,14 @@ class Quadro:
     imagem: Image.Image
     json_origem: Path
     caixa_desenhada: bool
+    classe_protocolo: str = ""
+
+
+@dataclass(frozen=True)
+class Excluida:
+    """Confirmacao que saiu do pacote: o pareamento com a evidencia nao confere (ou nao pode ser verificado)."""
+    linha: dict[str, str]
+    motivo: str
 
 
 def _num(txt: str) -> float | None:
@@ -75,13 +97,39 @@ def ler_linhas(campanha_dir: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def classe_do_protocolo(campanha_dir: Path, run: str, idx: int) -> str:
-    """`classe` da confirmacao `idx` no manifest da run ('' se o manifest nao a tem)."""
-    arq = campanha_dir / run / "manifest.json"
-    if not arq.is_file():
-        return ""
-    conf = ((json.loads(arq.read_text(encoding="utf-8")).get("deteccao") or {}).get("confirmacoes")) or []
-    return str(conf[idx].get("classe", "")) if 0 <= idx < len(conf) else ""
+class Pareador:
+    """Referencias de cada run lidas UMA vez (manifest + status.log) pelo helper da re-pontuacao."""
+
+    def __init__(self, campanha_dir: Path) -> None:
+        self._dir = campanha_dir
+        self._runs: dict[str, tuple[dict[str, Any], list[Any], list[pe.Referencia]] | str] = {}
+
+    def _run(self, run: str) -> tuple[dict[str, Any], list[Any], list[pe.Referencia]] | str:
+        if run not in self._runs:
+            arq = self._dir / run / "manifest.json"
+            if not arq.is_file():
+                self._runs[run] = f"{pe.MOTIVO_NAO_VERIFICAVEL}: {run} sem manifest.json"
+            else:
+                try:
+                    m = json.loads(arq.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as e:
+                    self._runs[run] = f"{pe.MOTIVO_NAO_VERIFICAVEL}: manifest.json ilegivel ({e})"
+                else:
+                    conf = list((m.get("deteccao") or {}).get("confirmacoes") or [])
+                    self._runs[run] = (m, conf, pe.referencias_da_run(m, pe.eventos_do_status_log(self._dir / run)))
+        return self._runs[run]
+
+    def parear(self, linha: dict[str, str], ev: dict[str, Any]) -> tuple[str, str]:
+        """(motivo, classe do protocolo): `motivo` vazio = a evidencia da linha e a da confirmacao `idx` da run."""
+        dados = self._run(linha["run"])
+        if isinstance(dados, str):
+            return dados, ""
+        m, conf, refs = dados
+        idx = int(linha["idx_confirmacao"])
+        if not 0 <= idx < len(refs):
+            return f"{pe.MOTIVO_PAREAMENTO}: confirmacao {idx} inexistente no manifest ({len(refs)} confirmacoes)", ""
+        motivo = pe.conferir_par(ev, refs[idx], m.get("mission_id"), linha.get("evidencia", ""))
+        return motivo, str(conf[idx].get("classe", ""))
 
 
 def _escala(img: Image.Image, max_largura: int) -> tuple[Image.Image, float]:
@@ -115,20 +163,33 @@ def caminho_png(evidencias: Path, evidencia: str) -> Path:
     return (evidencias / evidencia).with_suffix(".png")
 
 
-def montar_quadros(campanha_dir: Path, evidencias: Path, max_largura: int) -> tuple[list[Quadro], list[str]]:
-    """(quadros, avisos): uma entrada por linha do CSV com PNG e JSON existentes; as demais viram aviso."""
-    quadros: list[Quadro] = []
+def montar_quadros(campanha_dir: Path, evidencias: Path, max_largura: int) -> tuple[list[Quadro | Excluida], list[str]]:
+    """(itens na ordem do CSV, avisos): quadro pareado, confirmacao excluida (com motivo) ou aviso de arquivo ausente."""
+    itens: list[Quadro | Excluida] = []
     avisos: list[str] = []
+    pareador = Pareador(campanha_dir)
     for linha in ler_linhas(campanha_dir):
         ev = linha.get("evidencia", "")
-        png, js = caminho_png(evidencias, ev), evidencias / ev
-        if not ev or not png.is_file() or not js.is_file():
+        js = pe.caminho_evidencia(evidencias, f"{pe.MARCA_EVIDENCIAS}/{ev}") if ev else None   # nunca fora de `evidencias`
+        png = caminho_png(evidencias, ev) if js else None
+        if js is None or png is None or not png.is_file() or not js.is_file():
             avisos.append(f"{linha['run']} conf {linha['idx_confirmacao']}: evidencia ausente ({ev or 'vazia'})")
+            continue
+        try:
+            conteudo = json.loads(js.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            conteudo = None
+        if not isinstance(conteudo, dict):
+            itens.append(Excluida(linha, f"{pe.MOTIVO_PAREAMENTO}: JSON da evidencia ilegivel ({ev})"))
+            continue
+        motivo, classe = pareador.parear(linha, conteudo)
+        if motivo:
+            itens.append(Excluida(linha, motivo))
             continue
         with Image.open(png) as im:
             img, caixa = desenhar(im, linha, max_largura)
-        quadros.append(Quadro(linha, img, js, caixa))
-    return quadros, avisos
+        itens.append(Quadro(linha, img, js, caixa, classe))
+    return itens, avisos
 
 
 def _bytes(img: Image.Image, formato: str, qualidade: int) -> bytes:
@@ -148,32 +209,38 @@ def escolher_formato(quadros: list[Quadro], limite_mb: float, qualidade: int) ->
     return "jpg", [_bytes(q.imagem, "jpg", qualidade) for q in quadros]
 
 
-def gravar(campanha_dir: Path, saida: Path, quadros: list[Quadro], ext: str, dados: list[bytes]) -> list[dict[str, Any]]:
-    """Grava imagens + JSON por run e devolve as linhas do indice."""
+def gravar(saida: Path, itens: list[Quadro | Excluida], ext: str, dados: list[bytes]) -> list[dict[str, Any]]:
+    """Grava imagens + JSON por run e devolve as linhas do indice (uma por item, na ordem do CSV)."""
     indice: list[dict[str, Any]] = []
-    for q, blob in zip(quadros, dados):
-        run, idx = q.linha["run"], int(q.linha["idx_confirmacao"])
+    blobs = iter(dados)
+    for it in itens:
+        lin = it.linha
+        run, idx = lin["run"], int(lin["idx_confirmacao"])
+        comum = {"campanha": lin["campanha"], "run": run, "seed": lin["seed"], "condicao": lin["condicao"],
+                 "idx_confirmacao": idx, "backend": lin["backend"], "classe_projetada": lin["classe_projetada"],
+                 "dist_drone_m": lin["dist_drone_m"], "dist_vitima_m": lin["dist_vitima_m"],
+                 "dist_camera_m": lin["dist_camera_m"], "conf_caixa": lin["conf_caixa"], "evidencia_origem": lin["evidencia"]}
+        if isinstance(it, Excluida):
+            indice.append(comum | {"classe_protocolo": "", "caixa_desenhada": "", "arquivo_imagem": "", "arquivo_json": "",
+                                   "bytes_imagem": "", COL_MOTIVO: it.motivo})
+            continue
+        blob = next(blobs)
         pasta = saida / run
         pasta.mkdir(parents=True, exist_ok=True)
         base = f"conf{idx:02d}"
         (pasta / f"{base}.{ext}").write_bytes(blob)
-        shutil.copyfile(q.json_origem, pasta / f"{base}.json")
-        indice.append({
-            "campanha": q.linha["campanha"], "run": run, "seed": q.linha["seed"], "condicao": q.linha["condicao"],
-            "idx_confirmacao": idx, "backend": q.linha["backend"],
-            "classe_protocolo": classe_do_protocolo(campanha_dir, run, idx) or q.linha.get("classe_original", ""),
-            "classe_projetada": q.linha["classe_projetada"], "dist_drone_m": q.linha["dist_drone_m"],
-            "dist_vitima_m": q.linha["dist_vitima_m"], "dist_camera_m": q.linha["dist_camera_m"],
-            "conf_caixa": q.linha["conf_caixa"], "caixa_desenhada": q.caixa_desenhada,
-            "arquivo_imagem": f"{run}/{base}.{ext}", "arquivo_json": f"{run}/{base}.json", "bytes_imagem": len(blob),
-            "evidencia_origem": q.linha["evidencia"],
-        })
+        shutil.copyfile(it.json_origem, pasta / f"{base}.json")
+        indice.append(comum | {"classe_protocolo": it.classe_protocolo, "caixa_desenhada": it.caixa_desenhada,
+                               "arquivo_imagem": f"{run}/{base}.{ext}", "arquivo_json": f"{run}/{base}.json",
+                               "bytes_imagem": len(blob), COL_MOTIVO: ""})
     return indice
 
 
 def escrever_indice(saida: Path, indice: list[dict[str, Any]]) -> None:
+    """`indice.csv`; a coluna `motivo_exclusao` so existe quando alguma confirmacao saiu do pacote."""
+    colunas = COLUNAS_INDICE + ((COL_MOTIVO,) if any(i[COL_MOTIVO] for i in indice) else ())
     with (saida / ARQ_INDICE).open("w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=COLUNAS_INDICE, lineterminator="\n")
+        w = csv.DictWriter(f, fieldnames=colunas, lineterminator="\n", extrasaction="ignore")
         w.writeheader()
         w.writerows(indice)
 
@@ -184,19 +251,24 @@ def tamanho_total(saida: Path) -> int:
 
 
 def empacotar(campanha_dir: Path, evidencias: Path, saida: Path, max_largura: int, jpeg: int, limite_mb: float) -> dict[str, Any]:
-    """Gera o pacote e devolve a declaracao (tambem gravada em `empacotamento.json`)."""
-    quadros, avisos = montar_quadros(campanha_dir, evidencias, max_largura)
+    """Gera o pacote e devolve a declaracao (tambem gravada em `empacotamento.json`). `ValueError` se nada sobra."""
+    itens, avisos = montar_quadros(campanha_dir, evidencias, max_largura)
+    quadros = [i for i in itens if isinstance(i, Quadro)]
+    excluidas = [i for i in itens if isinstance(i, Excluida)]
     if not quadros:
-        raise SystemExit(f"nenhuma evidencia encontrada para {campanha_dir.name}: {avisos[:3]}")
+        raise ValueError(f"nenhuma evidencia encontrada para {campanha_dir.name}: {(avisos + [e.motivo for e in excluidas])[:3]}")
     ext, dados = escolher_formato(quadros, limite_mb, jpeg)
     saida.mkdir(parents=True, exist_ok=True)
-    indice = gravar(campanha_dir, saida, quadros, ext, dados)
+    indice = gravar(saida, itens, ext, dados)
     escrever_indice(saida, indice)
     decl: dict[str, Any] = {
-        "campanha": campanha_dir.name, "quadros": len(indice), "runs": len({i["run"] for i in indice}),
+        "campanha": campanha_dir.name, "quadros": len(quadros), "runs": len({q.linha["run"] for q in quadros}),
         "formato": "PNG sem perda" if ext == "png" else f"JPEG q{jpeg}", "max_largura_px": max_largura,
         "limite_mb": limite_mb, "bytes_imagens": sum(map(len, dados)), "avisos": avisos,
     }
+    if excluidas:
+        decl["excluidas"] = [{"run": e.linha["run"], "idx_confirmacao": int(e.linha["idx_confirmacao"]), "motivo": e.motivo}
+                             for e in excluidas]
     (saida / ARQ_DECLARACAO).write_text(json.dumps(decl, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     decl["bytes_total"] = tamanho_total(saida)
     return decl
@@ -215,9 +287,14 @@ def main(argv: list[str] | None = None) -> int:
     campanha_dir = Path(a.campanha) if Path(a.campanha).is_dir() else a.runs / a.campanha
     evidencias = a.evidencias or (a.runs / "search_evidence")
     saida = a.saida or (campanha_dir / "evidencias")
-    decl = empacotar(campanha_dir, evidencias, saida, a.max_largura, a.jpeg, a.limite_mb)
+    try:
+        decl = empacotar(campanha_dir, evidencias, saida, a.max_largura, a.jpeg, a.limite_mb)
+    except (ValueError, FileNotFoundError) as e:
+        raise SystemExit(str(e)) from e
     for av in decl["avisos"]:
         sys.stderr.write(f"aviso: {av}\n")
+    for ex in decl.get("excluidas", []):
+        sys.stderr.write(f"excluida do pacote: {ex['run']} conf {ex['idx_confirmacao']}: {ex['motivo']}\n")
     print(f"{decl['quadros']} quadros de {decl['runs']} runs em {saida} ({decl['formato']}, <= {a.max_largura} px)")
     print(f"tamanho do pacote: {decl['bytes_total'] / 1048576:.1f} MiB ({decl['bytes_total']} bytes)")
     return 0
