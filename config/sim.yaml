@@ -153,6 +153,17 @@ people:
   # ignoram spawn_area/min_distance — posicionamento e NavMesh são do IRA).
   # false: pessoas estáticas via person_spawner (usa spawn_area_half_extent_m).
   animated: true
+  # Zonas (caixas x/y, m) onde os pedestres IRA nascem — sobre a NavMesh (clareira,
+  # estrada, borda da mata). z vem do heightmap; o IRA encaixa no ponto mais proximo
+  # da NavMesh. Sem isso, se a consulta aleatoria falhar, todos nascem na origem.
+  spawn_zones:
+    - {name: clareira, x: [-12.0, 3.0], y: [-12.0, 12.0]}
+    - {name: estrada, x: [-40.0, -8.0], y: [-40.0, -36.0]}
+    - {name: borda_da_mata, x: [-40.0, 0.0], y: [-47.0, -43.0]}
+  # Assets que o IRA NÃO sorteia para pedestres (substring da URL do asset):
+  # os de roupa branca/terno ficam reservados às vítimas, para que a aparência
+  # distinga alvo de pedestre. Ausente = padrão do scenario_people.py.
+  asset_exclude: [Medical, medical, Business, business, biped_demo_meters.usd, Biped_Setup.usd]
   # Template de config do IRA (num e environment são sobrepostos pelo app)
   ira_config: config/ira_people.yaml
   z: 0.0
@@ -164,9 +175,20 @@ people:
     seed: 7
     min_distance_m: 4.0
     min_z_m: -1.0       # descarta buracos (interior do bloco Meshy)
-    max_z_m: 6.0        # descarta pontos mais altos (topo do bloco/props)
+    max_z_m: 9.0        # descarta pontos mais altos (topo do bloco/props)
+    # Pose: deitada (90 graus em X + yaw aleatorio) = vitima imovel no barranco.
+    pose: deitada
+    # Assets distintos dos pedestres (uniformes): roupa branca (medical) e terno.
+    assets:
+      - People/Characters/F_Medical_01/F_Medical_01.usd
+      - People/Characters/M_Medical_01/M_Medical_01.usd
+      - People/Characters/F_Business_02/F_Business_02.usd
+      - People/Characters/original_female_adult_medical_01/female_adult_medical_01.usd
+      - People/Characters/original_male_adult_medical_01/male_adult_medical_01.usd
     zones:
-      - {name: leque_de_lama, x: [0.0, 11.0], y: [-16.0, 16.0]}
+      # encosta (barranco): declive 12-31 graus, z 1-7 m, entre o leque e o bloco
+      - {name: encosta, x: [12.0, 28.0], y: [-14.0, 14.0]}
+      - {name: leque_de_lama, x: [2.0, 11.0], y: [-14.0, 14.0]}
       - {name: estrada, x: [-45.0, 30.0], y: [-40.0, -36.0]}
       - {name: casa_colapsada, x: [6.0, 22.0], y: [-32.0, -21.0]}
       - {name: borda_da_mata, x: [-50.0, 30.0], y: [-48.0, -43.0]}

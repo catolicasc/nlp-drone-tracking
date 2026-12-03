@@ -65,8 +65,8 @@ def Xform "World"
     {{
         uniform token nav:volume:type = "Include"
         float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
-        double3 xformOp:translate = (0, 0, {zc})
-        float3 xformOp:scale = ({vol}, {vol}, {vz})
+        double3 xformOp:translate = ({navx}, {navy}, {zc})
+        float3 xformOp:scale = ({vol}, {voly}, {vz})
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
     }}
 }}
@@ -112,7 +112,9 @@ SPECIAL = {
     # Meshy + props; colisao ja autorada em todas as malhas do USD.
     # ground_z -1: o leque de lama em frente ao bloco fica ate ~0,6 m abaixo
     # de zero; o chao plano fica abaixo do terreno em toda a area.
-    "cenario_deslizamento": {"dims": "160 m x 120 m x 22 m, cenario completo", "ground": 300, "ground_z": -1.0},
+    # NavMesh cobre clareira + leque + estrada (y=-38) + borda da mata (y=-45): x[-56,36] y[-52,20] z[-3.5,10.5].
+    "cenario_deslizamento": {"dims": "160 m x 120 m x 22 m, cenario completo", "ground": 300, "ground_z": -1.0,
+                             "nav": {"center": (-10.0, -16.0, 3.5), "scale": (92.0, 72.0, 14.0)}},
 }
 
 def _ground(g, gz=0.0):
@@ -128,10 +130,13 @@ def main() -> None:
         vz = Z_TOP + 2.0
         out = usd.parent / "ira_env.usda"
         spec = SPECIAL.get(name, {})
+        nav = spec.get("nav")
+        navx, navy, zc = (nav["center"] if nav else (0.0, 0.0, (Z_TOP - 2.0) / 2.0))
+        vol, voly, vz = (nav["scale"] if nav else (2 * HALF_NAV_M, 2 * HALF_NAV_M, vz))
         out.write_text(
             TEMPLATE.format(name=name, dims=spec.get("dims", f"{SIZE_M} m x {SIZE_M} m"),
                             ground=_ground(spec.get("ground"), spec.get("ground_z", 0.0)), half=HALF_NAV_M, ztop=Z_TOP,
-                            zc=(Z_TOP - 2.0) / 2.0, vol=2 * HALF_NAV_M, vz=vz),
+                            zc=zc, vol=vol, voly=voly, vz=vz, navx=navx, navy=navy),
             encoding="utf-8", newline="\n",
         )
         print("gerado", out.relative_to(HERE.parent.parent))

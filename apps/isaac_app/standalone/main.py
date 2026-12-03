@@ -79,6 +79,7 @@ from config_loader import load_config, resolve_usd_path
 from sensors import setup_sensors
 from sensors_obstacle import setup_lidar, setup_range_down
 from spawn import PegasusQuadrotorSpec, PersonSpawnSpec, spawn_pegasus_quadrotor, spawn_people
+import scenario_people as sp
 
 
 def _get_stage():
@@ -122,34 +123,15 @@ def _terrain_paths(config: dict) -> tuple[Path, Path] | None:
 
 
 def _terrain_heightmap(config: dict) -> dict | None:
-    """heightmap.json do terreno (gerado por scripts/blender/gen_cenario.py)."""
+    """heightmap.json do terreno (gerado por scripts/blender/gen_cenario.py), ou None."""
     paths = _terrain_paths(config)
     if paths is None:
         return None
-    fp = paths[0].parent / "heightmap.json"
-    if not fp.exists():
-        return None
-    import json
-
-    with open(fp, encoding="utf-8") as f:
-        return json.load(f)
+    return sp.load_heightmap(paths[0].parent / "heightmap.json")
 
 
-def _terrain_z(hm: dict | None, x: float, y: float, default: float = 0.0) -> float:
-    """Altura do solo em (x, y) por interpolacao bilinear do heightmap."""
-    if not hm:
-        return default
-    fx = (x - hm["x0"]) / hm["step"]
-    fy = (y - hm["y0"]) / hm["step"]
-    i, j = int(math.floor(fx)), int(math.floor(fy))
-    if i < 0 or j < 0 or i + 1 >= hm["nx"] or j + 1 >= hm["ny"]:
-        return default
-    z = hm["z"]
-    q = [z[j * hm["nx"] + i], z[j * hm["nx"] + i + 1], z[(j + 1) * hm["nx"] + i], z[(j + 1) * hm["nx"] + i + 1]]
-    if any(v is None for v in q):
-        return default
-    tx, ty = fx - i, fy - j
-    return (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty
+# Plano dos pedestres IRA (preenchido em _setup_ira_people; vai para o ground truth e o diag).
+_IRA_PLAN: sp.PedestrianPlan | None = None
 
 
 def _add_default_ground_plane(size: float = 250.0) -> None:
@@ -355,7 +337,7 @@ class OracleVisionApp:
             return None
 
     def _setup_people(self) -> None:
-        self._victim_positions: list[tuple[float, float, float]] = []
+        self._victims: list[sp.VictimSpec] = []
         self._static_people_positions: list[tuple[float, float, float]] = []
         people_seed = (self.config.get("people", {}) or {}).get("seed")
         if people_seed is not None:
@@ -404,94 +386,52 @@ class OracleVisionApp:
         )
 
     def _setup_victims(self) -> None:
-        """Vitimas estaticas (people.victims) apoiadas no relevo.
+        """Vitimas estaticas (people.victims) deitadas nas zonas da catastrofe.
 
-        Independe do modo IRA: o grupo wander anda so na clareira (NavMesh),
-        enquanto as vitimas ficam paradas nas zonas da catastrofe (leque de
-        lama, estrada, casa...). z vem do heightmap.json do terreno (raycast
-        feito no Blender sobre terreno + bloco + props); sem heightmap usa
-        people.z.
+        Independe do modo IRA: os pedestres andam na NavMesh (clareira, estrada,
+        borda da mata); as vitimas ficam paradas na encosta, no leque de lama,
+        na estrada... com z do heightmap.json e assets distintos dos pedestres.
+        O plano (posicoes, assets, pose) e do modulo puro scenario_people.
         """
         people_cfg = self.config.get("people", {}) or {}
-        vic = people_cfg.get("victims") or {}
-        count = int(vic.get("count", 0) or 0)
-        zones = [z for z in (vic.get("zones") or []) if z.get("x") and z.get("y")]
-        if count <= 0 or not zones:
+        hm = _terrain_heightmap(self.config)
+        if hm is None and (people_cfg.get("victims") or {}).get("count"):
+            print("[victims] sem heightmap.json no terreno; z fixo em people.z")
+        avoid = [(s_.x, s_.y, s_.z) for s_ in (_IRA_PLAN.spawns if _IRA_PLAN else [])]
+        victims = sp.plan_victims(people_cfg, hm, avoid=avoid)
+        if not victims:
             return
         assets_root = get_assets_root_path()
         if not assets_root:
             print("[victims] assets do Isaac Sim indisponíveis; vítimas ignoradas.")
             return
-        hm = _terrain_heightmap(self.config)
-        if hm is None:
-            print("[victims] sem heightmap.json no terreno; z fixo em people.z")
-        rng = random.Random(int(vic.get("seed", 7)))
-        min_d = float(vic.get("min_distance_m", 3.0))
-        z_off = float(vic.get("z_offset_m", 0.0))
-        default_z = float(people_cfg.get("z", 0.0))
-        asset = str(vic.get("asset_rel_path") or "People/Characters/male_adult_police_04/male_adult_police_04.usd")
-        positions: list[tuple[float, float, float]] = []
-        attempts = 0
-        while len(positions) < count and attempts < count * 500:
-            attempts += 1
-            zone = zones[len(positions) % len(zones)] if attempts <= count * 50 else rng.choice(zones)
-            x = rng.uniform(float(zone["x"][0]), float(zone["x"][1]))
-            y = rng.uniform(float(zone["y"][0]), float(zone["y"][1]))
-            if any(math.hypot(x - px, y - py) < min_d for px, py, _ in positions):
-                continue
-            z = _terrain_z(hm, x, y, default_z)
-            if hm is not None and not (float(vic.get("min_z_m", -1.0)) <= z <= float(vic.get("max_z_m", 6.0))):
-                continue  # topo do bloco ou buraco sob ele: descarta
-            positions.append((x, y, z + z_off))
-        specs = [
-            PersonSpawnSpec(prim_path=f"/World/Victims/victim_{i}", asset_rel_path=asset, position=p)
-            for i, p in enumerate(positions, start=1)
-        ]
+        specs = [PersonSpawnSpec(prim_path=v.prim, asset_rel_path=v.asset_rel_path, position=v.position,
+                                 rotate_xyz_deg=v.rotate_xyz_deg) for v in victims]
         n = spawn_people(assets_root, specs)
-        self._victim_positions = list(positions)
-        zs = ", ".join(f"({x:.0f},{y:.0f},{z:.1f})" for x, y, z in positions)
-        print(f"[victims] {n} vítimas estáticas em {len(zones)} zona(s): {zs}")
+        self._victims = victims
+        zs = ", ".join(f"{v.zone}({v.x:.0f},{v.y:.0f},{v.z:.1f}) {v.asset_name.removesuffix('.usd')}" for v in victims)
+        print(f"[victims] {n}/{len(victims)} vítimas estáticas ({victims[0].pose}): {zs}")
 
     def _write_ground_truth(self) -> None:
         """runs/ground_truth/ground_truth_<seed>.json: posicoes reais das pessoas.
 
-        Lido pelo v2_run_recorder para medir erro de posicao e falsos positivos
-        (criterio do protocolo c01: confirmacao a <= 15 m de uma pessoa real).
-        seed = people.victims.seed (cenario de deslizamento) ou people.seed (plano).
-        Pessoas animadas (IRA) nao tem posicao fixa: so a contagem e registrada.
+        Lido pelo v2_run_recorder/run_manifest para medir erro de posicao e falsos
+        positivos (criterio c01: confirmacao a <= 15 m de uma pessoa real).
         Diretorio: V2_GROUND_TRUTH_DIR ou world.ground_truth_dir ou runs/ground_truth.
         """
         import json
-        import os
-        from datetime import datetime, timezone
 
-        people_cfg = self.config.get("people", {}) or {}
         world_cfg = self.config.get("world", {}) or {}
-        vic = people_cfg.get("victims") or {}
-        seed = vic.get("seed") if self._victim_positions else people_cfg.get("seed", vic.get("seed", 0))
-        out_dir = Path(os.environ.get("V2_GROUND_TRUTH_DIR") or world_cfg.get("ground_truth_dir") or (_PROJECT_ROOT / "runs" / "ground_truth"))
+        root = Path(getattr(self, "project_root", None) or Path(__file__).resolve().parents[3])
+        out_dir = Path(os.environ.get("V2_GROUND_TRUTH_DIR") or world_cfg.get("ground_truth_dir") or (root / "runs" / "ground_truth"))
         try:
+            payload = sp.ground_truth_payload(self.config, self._victims, _IRA_PLAN.spawns if _IRA_PLAN else [],
+                                              self._static_people_positions)
             out_dir.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "schema": 1,
-                "seed": int(seed or 0),
-                "gerado_em": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-                "terrain": str(world_cfg.get("terrain", "")),
-                "frame": "mundo do Isaac (= frame local do PX4 com o drone na origem)",
-                "victims": [
-                    {"prim": f"/World/Victims/victim_{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)}
-                    for i, (x, y, z) in enumerate(self._victim_positions, start=1)
-                ],
-                "people_static": [
-                    {"prim": f"/World/People/person_{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)}
-                    for i, (x, y, z) in enumerate(self._static_people_positions, start=1)
-                ],
-                "people_animated_count": int(people_cfg.get("count", 0) or 0) if bool(people_cfg.get("animated", False)) else 0,
-                "drone_spawn": list((self.config.get("drones") or [{}])[0].get("position", [0.0, 0.0, 0.0])),
-            }
-            path = out_dir / f"ground_truth_{int(seed or 0)}.json"
+            path = sp.ground_truth_path(out_dir, payload)
             path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"[ground_truth] {len(payload['victims'])} vitimas + {len(payload['people_static'])} pessoas estaticas -> {path}")
+            print(f"[ground_truth] {len(payload['victims'])} vitimas + {len(payload['pedestrians_spawn'])} pedestres "
+                  f"+ {len(payload['people_static'])} pessoas estaticas -> {path}")
         except Exception as exc:  # noqa: BLE001 - nunca derruba o simulador por causa do log
             print(f"[ground_truth] falha ao gravar: {exc}")
 
@@ -578,7 +518,7 @@ class OracleVisionApp:
             if bool(drones_cfg[0].get("spawn_on_terrain", True)):
                 hm = _terrain_heightmap(self.config)
                 if hm is not None:
-                    ground = _terrain_z(hm, drone_pos[0], drone_pos[1], 0.0)
+                    ground = sp.terrain_z(hm, drone_pos[0], drone_pos[1], 0.0)
                     clearance = float(drones_cfg[0].get("spawn_clearance_m", 0.12))
                     drone_pos = (drone_pos[0], drone_pos[1], ground + clearance)
                     print(f"[drone] spawn sobre o terreno: z={drone_pos[2]:.2f} m (solo {ground:.2f} + {clearance:g})")
@@ -701,6 +641,58 @@ class OracleVisionApp:
     def _on_sim_stopped(self, *args) -> None:
         self.stop_sim = True
 
+    def _diag_people_motion(self) -> None:
+        """Quantos pedestres IRA sairam do ponto de spawn (bug #39: todos na origem / parados).
+
+        O runtime omni.anim.behavior.core move os personagens no Fabric, nao no USD:
+        ler o xform USD devolve sempre a pose de spawn (falso "parado"). Por isso a
+        posicao vem do agente de comportamento (get_world_translation), com queda
+        para o USD apenas se o agente nao existir (= personagem sem comportamento).
+        """
+        try:
+            from pxr import UsdGeom, UsdSkel
+
+            try:
+                import omni.anim.behavior.core as _bh
+                bh = _bh.acquire_interface()
+            except Exception:  # noqa: BLE001
+                bh = None
+            stage = _get_stage()
+            root = stage.GetPrimAtPath("/World/Characters")
+            if not root or not root.IsValid():
+                print("[diag] /World/Characters ausente")
+                return
+            moved, total, at_origin, sem_agente, rows = 0, 0, 0, 0, []
+            for prim in Usd.PrimRange(root):
+                if not prim.IsA(UsdSkel.Root):
+                    continue
+                total += 1
+                agent = bh.get_agent(str(prim.GetPath())) if bh else None
+                if agent:
+                    x, y, z = agent.get_world_translation()
+                    spd = agent.get_speed()
+                    try:
+                        task = agent.get_task_name(agent.get_action_task_id()) or "-"
+                    except Exception:  # noqa: BLE001
+                        task = "?"
+                    fonte = "bh"
+                else:
+                    sem_agente += 1
+                    m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0.0)
+                    x, y, z = m.ExtractTranslation()
+                    spd, task, fonte = float("nan"), "-", "usd"
+                spawn = next((q for q in (_IRA_PLAN.spawns if _IRA_PLAN else []) if q.indice == total), None)
+                d = math.hypot(x - spawn.x, y - spawn.y) if spawn else float("nan")
+                if math.hypot(x, y) < 0.5:
+                    at_origin += 1
+                if spawn and d > 1.0:
+                    moved += 1
+                rows.append(f"{prim.GetName()}:({x:.1f},{y:.1f},{z:.1f}) d={d:.1f} v={spd:.2f} {task} [{fonte}]")
+            print(f"[diag] pedestres: total={total} moveram>1m={moved} na_origem={at_origin} sem_agente={sem_agente} | "
+                  + "; ".join(rows), flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[diag] falha ao medir pedestres: {exc}")
+
     def run(self) -> None:
         self.stop_sim = False
         self.timeline.play()
@@ -714,8 +706,14 @@ class OracleVisionApp:
         t0 = time.monotonic()
 
         print("Simulação em PLAY.", flush=True)
+        diag_at = float(os.getenv("PEOPLE_DIAG_S", "25") or 0)
+        # Duas amostras (t e 2t): a segunda mostra deslocamento mesmo se a primeira pegou idle.
+        diag_pending = [diag_at, 2 * diag_at] if (diag_at > 0 and _IRA_PEOPLE_LOADED) else []
         while simulation_app.is_running() and not self.stop_sim:
             simulation_app.update()
+            if diag_pending and time.monotonic() - t0 > diag_pending[0]:
+                diag_pending.pop(0)
+                self._diag_people_motion()
             if timeout_s > 0 and time.monotonic() - t0 > timeout_s:
                 print(f"SIM_TIMEOUT_S={timeout_s:g} atingido; encerrando.", flush=True)
                 break
@@ -806,15 +804,33 @@ def _setup_ira_people(config: dict, project_root) -> bool:
         print(f"[ira] template {template_path} ilegível ({e}); uso pessoas estáticas")
         return False
 
-    ira = data["isaacsim.replicator.agent"]
     base_stage = Path(__file__).resolve().parent / "assets" / "ira_ground.usda"
     _terrain = _terrain_paths(config)
     if _terrain is not None and _terrain[1].exists():
         base_stage = _terrain[1]
         print(f"[terreno] IRA usa {base_stage.parent.name}/{base_stage.name} como stage raiz")
-    ira["environment"]["base_stage_asset_path"] = str(base_stage)
-    group = next(iter(ira["character"]["groups"].values()))
-    group["num"] = int(people_cfg.get("count", 10))
+
+    # Plano dos pedestres (modulo puro): spawn explicito por zonas + seed. Sem
+    # spawn_positions, quando a consulta aleatoria na NavMesh falha o IRA poe
+    # TODOS os agentes na origem (randomizer.get_random_position -> None).
+    global _IRA_PLAN
+    plan = sp.plan_pedestrians(people_cfg, _terrain_heightmap(config))
+    _IRA_PLAN = plan
+    sp.apply_pedestrian_plan(data, plan, str(base_stage))
+    if plan.spawns:
+        print(f"[ira] {len(plan.spawns)}/{plan.count} posicoes de spawn em {plan.zones_used} zona(s): "
+              + ", ".join(f"{q.zone}({q.x:.0f},{q.y:.0f},{q.z:.1f})" for q in plan.spawns))
+        if not plan.complete:
+            print("[ira] AVISO: zonas pequenas demais para todas as pessoas; as restantes nascem em ponto aleatorio da NavMesh")
+    else:
+        print("[ira] AVISO: people.spawn_zones ausente; o IRA sorteia na NavMesh (risco: todos na origem)")
+    # Assets reservados as vitimas (roupa branca/terno) saem do sorteio dos
+    # pedestres; o loader le a chave /ext/... (e o toml publica /exts/...).
+    for key in ("/exts/isaacsim.replicator.agent/character_asset_exclude",
+                "/ext/isaacsim.replicator.agent/character_asset_exclude"):
+        settings.set(key, list(plan.asset_exclude))
+    print(f"[ira] assets excluidos dos pedestres: {', '.join(plan.asset_exclude)}")
+    group = next(iter(data["isaacsim.replicator.agent"]["character"]["groups"].values()))
 
     IRA.set_config(RootConfig.model_validate(data))
     if IRA.get_config_file() is None:

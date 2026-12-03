@@ -188,3 +188,47 @@ Mesh com o nome do *mesh data*, não do objeto.
   textura de 3–4 m tileada no script.
 - O processo do Isaac Sim 6.2 no Windows chama-se `kit.exe` (não
   `python.exe`): para matar um simulador preso, `taskkill /F /IM kit.exe`.
+
+## 6. Pessoas no cenário de deslizamento (2026-12-03, issues #39/#40)
+
+Todo o planejamento (sorteio por zonas, rodízio de assets, ground truth) está
+no módulo **puro** `apps/isaac_app/standalone/scenario_people.py`, testado sem
+Isaac em `tests/test_scenario_people.py`; o `main.py` só aplica o plano ao stage.
+
+**Pedestres (IRA, `people.animated: true`)**
+- Bug #39 (todos nascem na origem): no IRA 1.7.10, quando a consulta de ponto
+  aleatório na NavMesh falha, `randomizer.get_random_position` devolve `None` e
+  *todos* os agentes nascem em (0,0). O app agora passa `spawn_positions` e
+  `spawn_orientations` explícitos, sorteados com `people.seed` nas
+  `people.spawn_zones` (clareira, estrada, borda da mata) com z do `heightmap.json`;
+  o IRA encaixa cada ponto na NavMesh mais próxima. `seed` do IRA = `people.seed`
+  (antes era o relógio: execuções irreprodutíveis).
+- NavMeshVolume do cenário ampliado de 40×40 m (só a clareira) para
+  x[-56,36] y[-52,20] z[-3.5,10.5] (`make_ira_env.py`, entrada `nav` em `SPECIAL`);
+  a encosta (>20°) fica fora e é onde ficam as vítimas.
+- Aparência: `people.asset_exclude` tira do sorteio do IRA os assets de roupa
+  branca/terno (reservados às vítimas); pedestres ficam com uniformes de
+  polícia e obras.
+- "Pedestres parados" era **falso alarme de medição**: o runtime
+  `omni.anim.behavior.core` move os personagens no Fabric, não no USD, então o
+  xform USD mostra sempre a pose de spawn. O diagnóstico (`PEOPLE_DIAG_S=25`,
+  duas amostras em t e 2t) lê a posição pelo agente de comportamento
+  (`get_world_translation`, velocidade e tarefa). Medido em headless: 10/10
+  andando a 0,9–1,5 m/s (MoveTo/Idle), 5–9 m do spawn em 50 s.
+- As posições de spawn vão para `runs/ground_truth/ground_truth_<seed>.json`
+  em `pedestrians_spawn` (classe `pedestre`, com `zone`).
+
+**Vítimas (`people.victims`)**
+- `pose: deitada` (rotação 90° em X + yaw aleatório) em zonas de risco:
+  `encosta` (x 12–28 m, declive 12–31°, z 1–7 m), `leque_de_lama`, `estrada`,
+  `casa_colapsada`, `borda_da_mata`; `max_z_m: 9`; mantêm `min_distance_m`
+  também dos pontos de spawn dos pedestres.
+- `assets`: roupa branca (medical) e terno (business), em rodízio. No ground
+  truth (schema 2) cada vítima leva `classe: vitima`, `asset`, `pose`,
+  `yaw_deg`, `zona`.
+- Descrição de alvo sugerida para o protocolo c01: "a person lying on the
+  ground, possibly injured, wearing light-colored clothes".
+
+Ideias ainda não implementadas: vítima parcialmente coberta por entulho;
+uma vítima ao lado da pickup tombada; validar visualmente (GUI) que as vítimas
+deitadas não afundam no barranco (ajustar `victims.z_offset_m` se preciso).

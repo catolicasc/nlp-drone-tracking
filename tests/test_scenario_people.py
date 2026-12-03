@@ -1,0 +1,185 @@
+"""Testes do planejamento de pessoas do cenario (puro, sem Isaac): pedestres IRA, vitimas, ground truth.
+
+Roda em qualquer Python 3.10+: `python3 -m pytest tests/test_scenario_people.py -q`.
+Issues #39 (todos nascem na origem) e #40 (vitimas deitadas e distintas) do repo pai.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "apps" / "isaac_app" / "standalone"))
+
+import scenario_people as sp  # noqa: E402
+
+TERRAIN_DIR = ROOT / "apps" / "isaac_app" / "standalone" / "assets" / "terrains" / "cenario_deslizamento"
+
+
+def heightmap_sintetico(nx: int = 11, ny: int = 11, step: float = 1.0) -> dict:
+    """Plano inclinado z = 0.5*x (x em [0, 10]), com um buraco (None) em (5, 5)."""
+    z = []
+    for j in range(ny):
+        for i in range(nx):
+            z.append(None if (i, j) == (5, 5) else 0.5 * i * step)
+    return {"x0": 0.0, "y0": 0.0, "step": step, "nx": nx, "ny": ny, "z": z}
+
+
+# ----------------------------------------------------------------- heightmap
+def test_terrain_z_interpola_bilinear_e_respeita_bordas():
+    hm = heightmap_sintetico()
+    assert sp.terrain_z(hm, 4.0, 2.0) == pytest.approx(2.0)
+    assert sp.terrain_z(hm, 4.5, 2.3) == pytest.approx(2.25)
+    assert sp.terrain_z(hm, -1.0, 2.0, default=-9.0) == -9.0      # fora da grade
+    assert sp.terrain_z(hm, 5.2, 5.2, default=-9.0) == -9.0       # celula com buraco
+    assert sp.terrain_z(None, 1.0, 1.0, default=0.3) == 0.3
+
+
+def test_load_heightmap_valida_campos(tmp_path):
+    bad = tmp_path / "heightmap.json"
+    bad.write_text('{"x0": 0}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        sp.load_heightmap(bad)
+    assert sp.load_heightmap(tmp_path / "nao_existe.json") is None
+
+
+@pytest.mark.skipif(not (TERRAIN_DIR / "heightmap.json").exists(), reason="terreno nao gerado")
+def test_heightmap_real_da_encosta_sobe_para_x_positivo():
+    hm = sp.load_heightmap(TERRAIN_DIR / "heightmap.json")
+    assert sp.terrain_z(hm, 20.0, 0.0) > sp.terrain_z(hm, 0.0, 0.0) + 1.0
+
+
+# ---------------------------------------------------------------- amostragem
+def test_sample_zone_points_rodizio_distancia_e_filtro_z():
+    hm = heightmap_sintetico()
+    zones = [{"name": "baixa", "x": [0, 2], "y": [0, 10]}, {"name": "alta", "x": [8, 10], "y": [0, 10]}]
+    pts = sp.sample_zone_points(zones, 6, random.Random(1), hm, min_distance_m=1.5)
+    assert len(pts) == 6
+    assert [p.zone for p in pts] == ["baixa", "alta"] * 3          # rodizio entre zonas
+    for a in pts:
+        for b in pts:
+            if a is not b:
+                assert math.hypot(a.x - b.x, a.y - b.y) >= 1.5
+    assert all(p.z == pytest.approx(0.5 * p.x) for p in pts)        # z vem do heightmap
+
+    so_baixo = sp.sample_zone_points(zones, 4, random.Random(1), hm, min_distance_m=0.0, z_max=1.5)
+    assert so_baixo and all(p.zone == "baixa" for p in so_baixo)   # 'alta' (z>=4) descartada
+
+
+def test_sample_zone_points_e_deterministico_e_evita_pontos_ocupados():
+    zones = [{"name": "a", "x": [-5, 5], "y": [-5, 5]}]
+    p1 = sp.sample_zone_points(zones, 5, random.Random(7), None, min_distance_m=1.0)
+    p2 = sp.sample_zone_points(zones, 5, random.Random(7), None, min_distance_m=1.0)
+    assert p1 == p2
+    ocupado = [(0.0, 0.0, 0.0)]
+    pts = sp.sample_zone_points(zones, 20, random.Random(3), None, min_distance_m=2.0, avoid=ocupado)
+    assert all(math.hypot(p.x, p.y) >= 2.0 for p in pts)
+
+
+def test_sample_zone_points_zona_invalida_ou_pequena():
+    assert sp.sample_zone_points([{"name": "x", "x": [0], "y": [0, 1]}], 3, random.Random(0), None) == []
+    assert sp.sample_zone_points([], 3, random.Random(0), None) == []
+    minuscula = [{"name": "m", "x": [0, 0.1], "y": [0, 0.1]}]
+    assert len(sp.sample_zone_points(minuscula, 5, random.Random(0), None, min_distance_m=2.0)) == 1
+
+
+# ----------------------------------------------------------------- pedestres
+PEOPLE_CFG = {
+    "count": 4, "seed": 7, "min_distance_m": 2.0, "animated": True, "z": 0.0,
+    "spawn_zones": [{"name": "clareira", "x": [-12, 3], "y": [-12, 12]},
+                    {"name": "estrada", "x": [-40, -8], "y": [-40, -36]}],
+}
+
+
+def test_plan_pedestrians_cobre_todos_com_seed_e_exclusao_padrao():
+    plan = sp.plan_pedestrians(PEOPLE_CFG, None)
+    assert plan.count == 4 and plan.seed == 7 and plan.complete
+    assert [s.indice for s in plan.spawns] == [1, 2, 3, 4]
+    assert {s.zone for s in plan.spawns} == {"clareira", "estrada"}
+    assert all(0.0 <= s.yaw_deg < 360.0 for s in plan.spawns)
+    assert "Medical" in plan.asset_exclude and "Business" in plan.asset_exclude
+    assert sp.plan_pedestrians(PEOPLE_CFG, None) == plan                # deterministico
+
+
+def test_plan_pedestrians_sem_zonas_nao_quebra_e_exclusao_configuravel():
+    cfg = {**PEOPLE_CFG, "spawn_zones": [], "asset_exclude": ["foo"]}
+    plan = sp.plan_pedestrians(cfg, None)
+    assert plan.spawns == [] and not plan.complete and plan.asset_exclude == ("foo",)
+
+
+def test_apply_pedestrian_plan_preenche_template_do_ira():
+    template = {"isaacsim.replicator.agent": {"version": "1.6.0", "environment": {"base_stage_asset_path": ""},
+                                              "character": {"groups": {"pedestrians": {"num": 10, "routines": []}}}}}
+    plan = sp.plan_pedestrians(PEOPLE_CFG, None)
+    out = sp.apply_pedestrian_plan(template, plan, "C:/x/ira_env.usda")
+    ira = out["isaacsim.replicator.agent"]
+    g = ira["character"]["groups"]["pedestrians"]
+    assert ira["seed"] == 7 and ira["environment"]["base_stage_asset_path"] == "C:/x/ira_env.usda"
+    assert g["num"] == 4 and len(g["spawn_positions"]) == 4 and len(g["spawn_orientations"]) == 4
+    assert g["spawn_positions"][0] == (plan.spawns[0].x, plan.spawns[0].y, plan.spawns[0].z)
+
+
+# ------------------------------------------------------------------- vitimas
+VICTIMS_CFG = {
+    "z": 0.0,
+    "victims": {"count": 3, "seed": 7, "min_distance_m": 1.0, "pose": "deitada", "min_z_m": -1.0, "max_z_m": 9.0,
+                "assets": ["People/Characters/F_Medical_01/F_Medical_01.usd",
+                           "People/Characters/M_Medical_01/M_Medical_01.usd"],
+                "zones": [{"name": "encosta", "x": [6, 10], "y": [0, 10]}]},
+}
+
+
+def test_plan_victims_deitadas_assets_em_rodizio_e_zona():
+    hm = heightmap_sintetico()
+    vs = sp.plan_victims(VICTIMS_CFG, hm)
+    assert [v.prim for v in vs] == ["/World/Victims/victim_1", "/World/Victims/victim_2", "/World/Victims/victim_3"]
+    assert [v.asset_name for v in vs] == ["F_Medical_01.usd", "M_Medical_01.usd", "F_Medical_01.usd"]
+    assert all(v.pose == "deitada" and v.rotate_xyz_deg[:2] == (90.0, 0.0) and v.zone == "encosta" for v in vs)
+    assert all(3.0 <= v.z <= 5.0 for v in vs)                           # z da encosta (0.5*x, x em [6,10])
+
+
+def test_plan_victims_em_pe_offset_e_pose_invalida():
+    cfg = {"victims": {**VICTIMS_CFG["victims"], "pose": "em_pe", "z_offset_m": 0.2, "count": 1}}
+    v = sp.plan_victims(cfg, None)[0]
+    assert v.rotate_xyz_deg[:2] == (0.0, 0.0) and v.z == pytest.approx(0.2)
+    with pytest.raises(ValueError):
+        sp.plan_victims({"victims": {**VICTIMS_CFG["victims"], "pose": "sentada"}}, None)
+    assert sp.plan_victims({"victims": {"count": 0}}, None) == []
+
+
+def test_plan_victims_evita_pedestres():
+    plan = sp.plan_pedestrians({**PEOPLE_CFG, "spawn_zones": [{"name": "z", "x": [6, 10], "y": [0, 10]}]}, None)
+    vs = sp.plan_victims({**VICTIMS_CFG, "victims": {**VICTIMS_CFG["victims"], "min_distance_m": 3.0}}, None,
+                         avoid=[(s.x, s.y, s.z) for s in plan.spawns])
+    for v in vs:
+        assert all(math.hypot(v.x - s.x, v.y - s.y) >= 3.0 for s in plan.spawns)
+
+
+# -------------------------------------------------------------- ground truth
+def test_ground_truth_payload_schema_e_compatibilidade_com_run_manifest():
+    config = {"world": {"terrain": "cenario_deslizamento"}, "people": {**PEOPLE_CFG, **VICTIMS_CFG},
+              "drones": [{"position": [0.0, 0.0, 0.2]}]}
+    plan = sp.plan_pedestrians(config["people"], None)
+    vs = sp.plan_victims(config["people"], None)
+    gt = sp.ground_truth_payload(config, vs, plan.spawns)
+    assert gt["schema"] == sp.GROUND_TRUTH_SCHEMA and gt["seed"] == 7 and gt["terrain"] == "cenario_deslizamento"
+    assert len(gt["victims"]) == 3 and gt["victims"][0]["classe"] == "vitima" and gt["victims"][0]["zona"] == "encosta"
+    assert len(gt["pedestrians_spawn"]) == 4 and gt["pedestrians_spawn"][0]["classe"] == "pedestre"
+    assert gt["people_static"] == [] and gt["people_animated_count"] == 4 and gt["drone_spawn"] == [0.0, 0.0, 0.2]
+    assert sp.ground_truth_path("runs/ground_truth", gt).name == "ground_truth_7.json"
+
+    sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
+    from v2_vlm_drone import run_manifest as rm
+
+    pessoas = rm.pessoas_do_ground_truth(gt)
+    assert len(pessoas) == 3                                            # so vitimas contam como alvo
+
+
+def test_ground_truth_sem_vitimas_usa_seed_das_pessoas():
+    gt = sp.ground_truth_payload({"people": {"seed": 11, "count": 2}}, [], [], static_people=[(1, 2, 0), (3, 4, 0)])
+    assert gt["seed"] == 11 and [p["prim"] for p in gt["people_static"]] == ["/World/People/person_1", "/World/People/person_2"]

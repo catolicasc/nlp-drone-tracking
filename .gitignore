@@ -50,3 +50,7 @@ graphify-out/
 
 # venv commitado por engano (diretorio "..." e invalido no Windows)
 ros2_ws/.../
+.env.bak-*
+
+# Ground truth por seed (deterministico a partir de sim.yaml; regenerado a cada run)
+runs/ground_truth/

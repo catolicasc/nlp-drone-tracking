@@ -35,6 +35,9 @@ class PersonSpawnSpec:
 
     position: tuple[float, float, float]
 
+    rotate_xyz_deg: tuple[float, float, float] | None = None
+    """Rotacao XYZ em graus (ex.: (90, 0, yaw) deita o personagem); None = orientacao do asset."""
+
 
 def spawn_person(assets_root: str, spec: PersonSpawnSpec) -> bool:
     """Referencia o USD e aplica translate no prim. Retorna False se assets_root for inválido."""
@@ -60,6 +63,18 @@ def spawn_person(assets_root: str, spec: PersonSpawnSpec) -> bool:
 
     p = spec.position
     translate_op.Set(Gf.Vec3d(float(p[0]), float(p[1]), float(p[2])))
+    if spec.rotate_xyz_deg is not None:
+        rot_op = None
+        for op in xform.GetOrderedXformOps():
+            if op.GetOpType() == UsdGeom.XformOp.TypeRotateXYZ:
+                rot_op = op
+                break
+        if rot_op is None:
+            rot_op = xform.AddRotateXYZOp()
+        r = spec.rotate_xyz_deg
+        rot_op.Set(Gf.Vec3f(float(r[0]), float(r[1]), float(r[2])))
+        # ordem: translate, depois rotacao (a referencia do personagem nao traz xformOps)
+        xform.SetXformOpOrder([translate_op, rot_op])
     return True
 
 
