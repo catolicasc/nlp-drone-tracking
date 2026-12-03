@@ -65,6 +65,20 @@ def vitimas_configuradas(people_cfg: dict[str, Any] | None) -> bool:
     return count > 0 and bool(zones)
 
 
+def seed_vitimas(victims_cfg: dict[str, Any] | None) -> int:
+    """UNICA resolucao de `people.victims.seed`: ausente OU nula (`seed: null`) = `SEED_PADRAO_VITIMAS`.
+    O planejador de vitimas (`scenario_people.plan_victims`) e o GT usam esta funcao (issue #54, item 5)."""
+    v = (victims_cfg or {}).get("seed")
+    return SEED_PADRAO_VITIMAS if v is None else int(v)
+
+
+def seed_pedestres_plano(people_cfg: dict[str, Any] | None) -> int:
+    """UNICA resolucao da seed do PLANO de pedestres (`people.seed`; nula = `SEED_PADRAO_VITIMAS`, como o
+    planejador `plan_pedestrians`)."""
+    v = (people_cfg or {}).get("seed")
+    return SEED_PADRAO_VITIMAS if v is None else int(v)
+
+
 def seed_efetiva(people_cfg: dict[str, Any] | None) -> tuple[int | None, str]:
     """Seed que de fato alimenta o RNG das pessoas reais e a origem dela.
 
@@ -76,8 +90,8 @@ def seed_efetiva(people_cfg: dict[str, Any] | None) -> tuple[int | None, str]:
     if vitimas_configuradas(cfg):
         vic = cfg.get("victims") or {}
         if vic.get("seed") is None:
-            return SEED_PADRAO_VITIMAS, "victims.seed(default)"
-        return int(vic["seed"]), "victims.seed"
+            return seed_vitimas(vic), "victims.seed(default)"
+        return seed_vitimas(vic), "victims.seed"
     if cfg.get("seed") is not None:
         return int(cfg["seed"]), "people.seed"
     return None, "sem_seed"
@@ -94,9 +108,8 @@ def seeds_efetivas(people_cfg: dict[str, Any] | None) -> dict[str, Any]:
     raw = int(raw) if raw is not None else None
     vic = cfg.get("victims") or {}
     return {
-        "vitimas": (int(vic["seed"]) if vic.get("seed") is not None else SEED_PADRAO_VITIMAS)
-        if vitimas_configuradas(cfg) else None,
-        "pedestres_plano": (raw if raw is not None else SEED_PADRAO_VITIMAS) if animated else None,
+        "vitimas": seed_vitimas(vic) if vitimas_configuradas(cfg) else None,
+        "pedestres_plano": seed_pedestres_plano(cfg) if animated else None,
         "ira": (raw & 0xFFFFFFFF) if (animated and raw is not None) else None,
         "estaticas": raw if not animated else None,
         "people_seed_configurada": raw,
@@ -208,6 +221,20 @@ def publicar_sessao_ou_invalidar(path: Path, session_id: str, *, completo: bool,
         return False, f"falha ao publicar {Path(path).name} ({exc!r}); GT indisponivel para o recorder{resto}"
 
 
+class SessaoGtErro(RuntimeError):
+    """O marcador da sessao nao pode ser publicado/invalidado: nao ha GT "antigo aceitavel" (issue #54, item 1)."""
+
+
+def publicar_sessao_obrigatoria(path: Path, session_id: str, *, completo: bool, iniciado_em: float | None = None,
+                                pid: int | None = None) -> None:
+    """Como `publicar_sessao_ou_invalidar`, mas a falha e FATAL: levanta `SessaoGtErro` com mensagem clara. O app
+    Isaac aborta o boot em vez de seguir com um marcador/GT de boot anterior que o recorder aceitaria."""
+    ok, aviso = publicar_sessao_ou_invalidar(path, session_id, completo=completo, iniciado_em=iniciado_em, pid=pid)
+    if not ok:
+        raise SessaoGtErro(f"{aviso}. O boot do Isaac foi abortado: sem o marcador {SESSAO_ARQUIVO} o recorder nao "
+                           f"distingue o GT deste boot do de um boot anterior.")
+
+
 def ler_sessao(path: Path | None) -> tuple[dict[str, Any] | None, str]:
     """(sessao, problema): `problema` nao vazio quando o marcador nao existe, esta ilegivel ou incompleto."""
     if path is None or not Path(path).is_file():
@@ -275,7 +302,8 @@ def montar_payload(
     pedido que nao compos geometria (vai para `spawn.diagnostico`). `drone_spawn` = posicao EFETIVA
     aplicada; `drone_configurado` = `drones[0].position` do sim.yaml.
     `pedestres_pedidos`/`pedestres_efetivos`: personagens IRA pedidos e COMPOSTOS no stage (issue
-    #47); sem eles (chamadores antigos) vale `people.count` quando o IRA carregou. Se `people.animated`
+    #47); sem eles (chamadores antigos) vale `people.count` quando o IRA carregou. No fallback o censo medido e
+    preservado (issue #54, item 4). Se `people.animated`
     e o IRA nao carregou, as pessoas estaticas sao SUBSTITUTAS (`spawn.degradado=true`, classe
     `pedestre_substituto`) e nao representam a condicao pedida.
     """
@@ -293,9 +321,13 @@ def montar_payload(
         "people.animated=true mas o IRA nao carregou os pedestres (pessoas estaticas substitutas, "
         "classe pedestre_substituto)" if degradado else ""
     )
-    # Sem IRA carregado nao ha pedestres a contar (o fallback e `degradado`, nao `incompleto`).
-    if ira_carregado:
-        ped_ped = int(pedestres_pedidos) if pedestres_pedidos is not None else int(people.get("count", 0) or 0)
+    # Censo PRESERVADO tambem no fallback (issue #54, item 4): pedidos e efetivos do IRA aparecem como foram
+    # medidos (ex.: 10 pedidos, 0 compostos), `incompleto` fica verdadeiro e o `degradado` segue separado.
+    if pedestres_pedidos is not None:
+        ped_ped = int(pedestres_pedidos)
+        ped_efe = int(pedestres_efetivos) if pedestres_efetivos is not None else (ped_ped if ira_carregado else 0)
+    elif ira_carregado:
+        ped_ped = int(people.get("count", 0) or 0)
         ped_efe = int(pedestres_efetivos) if pedestres_efetivos is not None else ped_ped
     else:
         ped_ped = ped_efe = 0

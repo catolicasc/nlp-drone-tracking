@@ -497,3 +497,49 @@ def test_people_seed_ausente_no_cenario_b_e_erro_de_configuracao():
     src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
     assert src.index("_gt.erro_de_configuracao(") < src.index("simulation_app = SimulationApp(")
     assert "SystemExit(2)" in src
+
+
+# ------------------------------------------------------------------- #54 item 1: sessao canonica obrigatoria
+def test_falha_ao_publicar_ou_remover_o_marcador_aborta_o_boot(tmp_path, monkeypatch):
+    """Diretorio somente leitura: publicar e remover falham -> `SessaoGtErro` (o app sai com codigo 2)."""
+    antigo = SimDouble(tmp_path, cfg_deslizamento(), TERRENO_B, vitimas_ok=VIT5)
+    antigo.boot()
+
+    def quebra(*_a, **_k):
+        raise PermissionError("diretorio somente leitura")
+
+    monkeypatch.setattr(gt, "escrever_atomico", quebra)
+    monkeypatch.setattr(gt, "invalidar_sessao", lambda _p: False)                     # unlink tambem falhou
+    with pytest.raises(gt.SessaoGtErro, match="boot do Isaac foi abortado") as exc:
+        gt.publicar_sessao_obrigatoria(antigo.sessao_path, "nova", completo=False)
+    assert "somente leitura" in str(exc.value) and "NAO pode ser removido" in str(exc.value)
+    monkeypatch.undo()
+    gt.publicar_sessao_obrigatoria(antigo.sessao_path, "nova", completo=False)        # diretorio gravavel: normal
+    assert json.loads(antigo.sessao_path.read_text(encoding="utf-8"))["session_id"] == "nova"
+
+
+def test_main_aborta_o_boot_quando_o_marcador_nao_publica():
+    src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
+    assert "publicar_sessao_obrigatoria" in src and "except _gt.SessaoGtErro" in src and "raise SystemExit(2)" in src
+
+
+def test_gt_explicito_com_par_antigo_ao_lado_nao_vale_com_marcador_canonico_pendente(tmp_path):
+    """Caso do revisor: `ground_truth` explicito + marcador/snapshot antigos no MESMO diretorio dele."""
+    explicito = SimDouble(tmp_path / "outro", cfg_deslizamento(), TERRENO_B, vitimas_ok=VIT5)
+    p_antigo = explicito.boot()                                    # par antigo completo ao lado do arquivo explicito
+    assert explicito.carregar()[0] is not None                     # (a sessao ao lado o aceitaria)
+    canonico = SimDouble(tmp_path / "canon", cfg_deslizamento(), TERRENO_B, vitimas_ok=VIT5)
+    canon_sessao = gt.caminho_sessao(None, "", tmp_path / "canon")
+    assert canon_sessao == canonico.sessao_path
+    seed, _ = gt.seed_efetiva(canonico.people)
+    args = dict(seed=seed, terrain=TERRENO_B, cena_hash=canonico.cena_hash)
+    assert "nao publicada" in gt.carregar([p_antigo], sessao_path=canon_sessao, **args)[2]       # marcador canonico ausente
+    canonico.publicar_sessao(False)                                                              # boot novo pendente
+    lido, _, prob = gt.carregar([p_antigo], sessao_path=canon_sessao, **args)
+    assert lido is None and "andamento" in prob
+
+
+def test_recorder_resolve_a_sessao_sempre_no_marcador_canonico():
+    src = (ROOT / "ros2_ws" / "src" / "v2_vlm_drone" / "v2_vlm_drone" / "v2_run_recorder.py").read_text(encoding="utf-8")
+    metodo = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "_caminho_sessao")
+    assert "_gt_explicito" not in ast.unparse(metodo) and "caminho_sessao" in ast.unparse(metodo)

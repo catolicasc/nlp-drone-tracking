@@ -502,3 +502,154 @@ def test_main_nao_usa_o_rng_global_do_python():
     src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
     assert "random.seed(" not in src and "random.uniform(" not in src
     assert "random.Random(" in src
+
+
+# =========================================================== issue #54 (residuais do Codex na #41)
+# ---------------------------------------------- item 2: so malha ATIVA compoe vitima (inclusive sob SkelRoot)
+def test_first_active_mesh_ignora_skelroot_sozinho_e_malha_desativada():
+    assert sp.first_active_mesh([("/v/Skel", False, True)]) is None                   # SkelRoot sem malha
+    assert sp.first_active_mesh([("/v/Skel", False, True), ("/v/Skel/Body", True, False)]) is None
+    assert sp.first_active_mesh([("/v/Skel", False, True), ("/v/Skel/Body", True, True)]) == "/v/Skel/Body"
+
+
+def test_skelroot_sem_malha_ativa_vira_spawn_incompleto_no_gt():
+    gt, _ = _gt_module()
+    vs = sp.plan_victims(VICTIMS_CFG, None)
+    leituras = {v.prim: _leitura(v.prim, geometria=None) for v in vs[:2]}             # rig vazio / malha desativada
+    leituras[vs[2].prim] = _leitura(vs[2].prim, geometria="/World/Victims/victim_3/Skel/Body")
+    regs, falhas = sp.composed_people([(v.prim, v.position) for v in vs], leituras)
+    assert [r["prim"] for r in regs] == [vs[2].prim] and len(falhas) == 2
+    payload = gt.montar_payload(people_cfg={**PEOPLE_CFG, **VICTIMS_CFG}, world_cfg={}, drone_spawn=None, session_id="s",
+                                vitimas=regs, pessoas_estaticas=[], vitimas_pedidas=3, falhas_spawn=falhas, completo=True)
+    assert payload["spawn"]["incompleto"] is True and payload["spawn"]["vitimas_criadas"] == 1
+
+
+def test_openusd_em_memoria_so_malha_ativa_compoe_a_vitima():
+    pytest.importorskip("pxr")
+    from pxr import Usd, UsdGeom, UsdSkel
+
+    stage = Usd.Stage.CreateInMemory()
+    for nome, malha in (("ok", "ativa"), ("malha_desativada", "inativa"), ("rig_vazio", None)):
+        UsdGeom.Xform.Define(stage, f"/Assets/{nome}")
+        UsdSkel.Root.Define(stage, f"/Assets/{nome}/Skel")
+        if malha:
+            m = UsdGeom.Mesh.Define(stage, f"/Assets/{nome}/Skel/Body")
+            if malha == "inativa":
+                m.GetPrim().SetActive(False)
+    for i, nome in enumerate(("ok", "malha_desativada", "rig_vazio"), start=1):
+        v = UsdGeom.Xform.Define(stage, f"/World/Victims/victim_{i}")
+        v.GetPrim().GetReferences().AddInternalReference(f"/Assets/{nome}")
+        UsdGeom.XformCommonAPI(v).SetTranslate((float(i), 2.0, 0.5))
+    UsdGeom.Xform.Define(stage, "/World/Victims/victim_4")                              # Xform vazio (sem referencia)
+    lidas = [sp.read_prim(stage, f"/World/Victims/victim_{i}") for i in (1, 2, 3, 4)]
+    assert [r.composto for r in lidas] == [True, False, False, False]
+    assert lidas[0].geometria == "/World/Victims/victim_1/Skel/Body" and lidas[0].mundo == (1.0, 2.0, 0.5)
+    assert "sem UsdSkel.Root/Mesh" in lidas[1].motivo_falha() and "sem UsdSkel.Root/Mesh" in lidas[2].motivo_falha()
+
+
+# ------------------------------------- item 4: censo no fallback e exclusao por nome completo
+def test_fallback_estatico_completo_preserva_pedidos_e_efetivos_e_marca_incompleto():
+    gt, _ = _gt_module()
+    cfg = {**PEOPLE_CFG, "count": 10}
+    censo = sp.census_pedestrians(10, lambda p: False)                                  # zero rigs: IRA "terminou bem"
+    p = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None, session_id="s",
+                          vitimas=[], pessoas_estaticas=[(1.0, 1.0, 0.0)] * 10, pessoas_pedidas=10, ira_carregado=False,
+                          pedestres_pedidos=censo.pedidos, pedestres_efetivos=censo.efetivos, cena_hash=HASH_CENA,
+                          completo=True)
+    sp_ = p["spawn"]
+    assert (sp_["pedestres_pedidos"], sp_["pedestres_efetivos"]) == (10, 0)             # antes: 0 e 0
+    assert sp_["incompleto"] is True and sp_["degradado"] is True
+    assert any("0 compostos de 10" in d for d in sp_["diagnostico"])
+    assert p["people_animated_count"] == 0
+
+
+def test_asset_exclude_usd_nao_exclui_usda_e_colisao_e_detectada():
+    usd = "https://cdn/Isaac/People/Characters/F_Medical_01/F_Medical_01.usd"
+    usda = usd + "a"
+    assert sp.exact_excludes(usd, ["F_Medical_01/F_Medical_01.usd"]) is True
+    assert sp.exact_excludes(usda, ["F_Medical_01/F_Medical_01.usd"]) is False
+    assert sp.exact_excludes(usda, ["F_Medical_01/F_Medical_01.usd", "F_Medical_01/F_Medical_01.usda"]) is True
+    assert sp.exact_excludes(usd.replace("F_Medical_01.usd", "XF_Medical_01.usd"), ["F_Medical_01/F_Medical_01.usd"]) is False
+    # o filtro do IRA e por substring: a agulha do .usd pegaria o .usda -> colisao reportada (app aborta)
+    assert sp.needle_collisions([usd, usda], ["F_Medical_01/F_Medical_01.usd"]) == [usda]
+    assert sp.needle_collisions([usd, usda], ["F_Medical_01/F_Medical_01.usd", "F_Medical_01/F_Medical_01.usda"]) == []
+    assert sp.needle_collisions([usd], ["F_Medical_01/F_Medical_01.usd"]) == []
+
+
+# ----------------------------------------------------- item 5: seed nula nao lanca TypeError
+def test_victims_seed_nula_usa_o_mesmo_default_no_planejador_e_no_gt():
+    gt, _ = _gt_module()
+    nula = {**VICTIMS_CFG, "victims": {**VICTIMS_CFG["victims"], "seed": None}}
+    sete = {**VICTIMS_CFG, "victims": {**VICTIMS_CFG["victims"], "seed": 7}}
+    assert sp.plan_victims(nula, None) == sp.plan_victims(sete, None) and sp.plan_victims(nula, None)
+    assert gt.seed_efetiva({**PEOPLE_CFG, **nula})[0] == gt.SEED_PADRAO_VITIMAS == 7
+    ausente = {**VICTIMS_CFG, "victims": {k: v for k, v in VICTIMS_CFG["victims"].items() if k != "seed"}}
+    assert sp.plan_victims(ausente, None) == sp.plan_victims(sete, None)
+    # plano de pedestres: people.seed nula = mesmo default no RNG e no GT
+    sem = {k: v for k, v in PEOPLE_CFG.items() if k != "seed"}
+    assert sp.plan_pedestrians({**sem, "seed": None}, None).spawns == sp.plan_pedestrians({**PEOPLE_CFG, "seed": 7}, None).spawns
+    assert gt.seeds_efetivas({**sem, "seed": None})["pedestres_plano"] == 7
+
+
+# ---------------------------- item 6: caminho do censo e rig lido pelo Fabric, mesmo prim no diag
+def test_rig_imovel_com_offset_local_de_2m_nao_aparece_deslocado():
+    """Caso do revisor: posicao inicial lida no Xform da instancia e corrente no rig comparavam origens diferentes."""
+    inst = sp.pedestrian_prim_path(0)
+    rig = inst + "/male_01/ManRoot"
+    posicoes = {inst: (0.0, 0.0, 0.0), rig: (2.0, 0.0, 0.0)}                            # rig com offset local de 2 m
+    censo = sp.census_pedestrians(1, lambda p: rig if p == inst else False)
+    assert censo.caminhos[1] == inst and censo.rigs[1] == rig
+    plan = sp.plan_pedestrians({**PEOPLE_CFG, "count": 1}, None)
+    recs = sp.pedestrian_spawn_records(plan.spawns, censo, posicoes.get)
+    assert recs[0]["rig"] == rig and recs[0]["efetivo"] == {"x": 2.0, "y": 0.0, "z": 0.0}
+    iniciais = {r["indice"]: (r["efetivo"]["x"], r["efetivo"]["y"], r["efetivo"]["z"]) for r in recs}
+    mov = sp.pedestrian_motion([(rig, posicoes[rig])], iniciais)                        # o Fabric nao moveu o rig
+    assert mov[0].indice == 1 and mov[0].deslocamento_m == 0.0
+
+
+def test_grupo_renomeado_no_template_preserva_leitura_efetiva_e_afastamento():
+    grupo = "caminhantes"
+    caminho = sp.pedestrian_prim_path(0, grupo)
+    pos = {caminho: (-30.0, -30.0, 0.0)}
+    censo = sp.census_pedestrians(1, lambda p: p in pos, group=grupo)
+    assert censo.caminhos == {1: caminho} and censo.group == grupo
+    plan = sp.plan_pedestrians({**PEOPLE_CFG, "count": 1}, None)
+    recs = sp.pedestrian_spawn_records(plan.spawns, censo, pos.get)                     # sem reconstruir o caminho padrao
+    assert recs[0]["composto"] is True and recs[0]["efetivo"]["x"] == -30.0
+    assert sp.effective_pedestrian_points(recs) == [(-30.0, -30.0, 0.0)]
+    mov = sp.pedestrian_motion([(caminho, (-30.0, -30.0, 0.0))], {1: (-30.0, -30.0, 0.0)}, grupo)
+    assert mov[0].indice == 1 and mov[0].deslocamento_m == 0.0
+
+
+# ------------------------------------ item 7: validar o ponto DEPOIS do arredondamento enviado ao IRA
+class _RngSequencia:
+    """uniform() devolve valores pre-definidos (x, y, x, y, ...), para reproduzir a amostra do revisor."""
+    def __init__(self, valores):
+        self.v = list(valores)
+
+    def uniform(self, a, b):
+        return self.v.pop(0)
+
+    def choice(self, seq):
+        return seq[0]
+
+
+def test_ponto_valido_que_vira_celula_invalida_ao_arredondar_e_rejeitado_e_resorteado():
+    hm = heightmap_sintetico()                       # buraco no no (5,5): celulas com x,y em [4,6) sao invalidas
+    zona = [{"name": "z", "x": [0, 10], "y": [0, 10]}]
+    assert sp.terrain_z(hm, 3.997, 4.5) is not None and sp.terrain_z(hm, 4.0, 4.5) is None   # o caso do revisor
+    pts = sp.sample_zone_points(zona, 1, _RngSequencia([3.997, 4.5, 3.0, 4.5]), hm, min_distance_m=0.0, decimals=2)
+    assert [(p.x, p.y) for p in pts] == [(3.0, 4.5)]                                   # o 1o ponto arredondado caia no buraco
+    sem_arredondar = sp.sample_zone_points(zona, 1, _RngSequencia([3.997, 4.5]), hm, min_distance_m=0.0)
+    assert sem_arredondar[0].x == 3.997                                                # sem `decimals` mantem a precisao
+
+
+def test_plano_de_pedestres_junto_a_buraco_nunca_envia_ponto_em_celula_invalida():
+    hm = heightmap_sintetico()
+    cfg = {**PEOPLE_CFG, "count": 8, "min_distance_m": 0.0, "spawn_zones": [{"name": "borda", "x": [3.9, 4.1], "y": [4.2, 4.8]}]}
+    for seed in range(20):
+        plan = sp.plan_pedestrians({**cfg, "seed": seed}, hm)
+        assert plan.spawns, seed
+        for s in plan.spawns:                                     # (x, y) exatamente como vao ao IRA
+            assert sp.terrain_z(hm, s.x, s.y) is not None, (seed, s)
+            assert s.x == round(s.x, 2) and s.y == round(s.y, 2)

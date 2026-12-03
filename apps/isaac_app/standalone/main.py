@@ -61,19 +61,20 @@ _GT_SESSION = _gt.nova_sessao()
 _GT_SESSION_T0 = time.time()
 
 
-def _publicar_sessao(completo: bool) -> bool:
+def _publicar_sessao(completo: bool) -> None:
+    """Publica o marcador da sessao; a falha e FATAL (issue #54, item 1): nao ha GT "antigo aceitavel"."""
     world = (_bootstrap_config.get("world", {}) or {})
     path = _gt.caminho_sessao(os.environ.get("V2_GROUND_TRUTH_DIR"), world.get("ground_truth_dir"), _bootstrap_root)
-    ok, aviso = _gt.publicar_sessao_ou_invalidar(path, _GT_SESSION, completo=completo, iniciado_em=_GT_SESSION_T0)
-    if ok:
-        print(f"[ground_truth] sessao {_GT_SESSION[:8]} publicada ({'completa' if completo else 'em andamento'}) -> {path}",
-              flush=True)
-    else:
-        print(f"[ground_truth] ERRO: {aviso}; as runs desta sessao ficarao invalidas.", flush=True)
-    return ok
+    _gt.publicar_sessao_obrigatoria(path, _GT_SESSION, completo=completo, iniciado_em=_GT_SESSION_T0)
+    print(f"[ground_truth] sessao {_GT_SESSION[:8]} publicada ({'completa' if completo else 'em andamento'}) -> {path}",
+          flush=True)
 
 
-_publicar_sessao(False)
+try:
+    _publicar_sessao(False)
+except _gt.SessaoGtErro as _exc:
+    print(f"[ground_truth] ERRO FATAL: {_exc}", flush=True)
+    raise SystemExit(2)
 
 # Erro de configuracao ANTES de subir o Isaac (issue #49): no cenario B `people.seed` e obrigatoria (sem ela o
 # IRA sorteia a seed pelo relogio e a cena nao e reproduzivel numa campanha). A sessao fica `completo=false`.
@@ -169,17 +170,9 @@ def _terrain_heightmap(config: dict) -> dict | None:
 
 
 def _read_prim(prim_path: str) -> sp.PrimReading:
-    """O que o stage diz de um prim de pessoa DEPOIS do spawn: existe, tem geometria composta
-    (UsdSkel.Root ou Mesh descendente: um Xform vazio de camada sem defaultPrim nao conta) e a posicao
-    no MUNDO (`ComputeLocalToWorldTransform`), nao a planejada (issue #48)."""
-    from pxr import UsdSkel
-
-    prim = _get_stage().GetPrimAtPath(prim_path)
-    if not prim or not prim.IsValid():
-        return sp.PrimReading(prim_path)
-    geom = next((str(p.GetPath()) for p in Usd.PrimRange(prim) if p.IsA(UsdSkel.Root) or p.IsA(UsdGeom.Mesh)), None)
-    t = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
-    return sp.PrimReading(prim_path, True, geom, (float(t[0]), float(t[1]), float(t[2])))
+    """Leitura do stage de um prim de pessoa depois do spawn (regra em `sp.read_prim`): geometria = malha ATIVA
+    composta (nao basta SkelRoot), posicao no MUNDO."""
+    return sp.read_prim(_get_stage(), prim_path)
 
 
 def _read_world_position(prim_path: str):
@@ -421,7 +414,7 @@ class OracleVisionApp:
         finally:
             gravado = self._write_ground_truth(completo=ok)
             if ok and gravado:  # so agora a sessao fica `completo`: o recorder passa a aceitar este boot
-                _publicar_sessao(True)
+                _publicar_sessao(True)  # falha = SessaoGtErro: o boot aborta (a sessao fica pendente)
 
     def _setup_people_impl(self) -> None:
         self._setup_victims()
@@ -807,7 +800,8 @@ class OracleVisionApp:
             # da travessia: se o 1o rig faltar, os ordinais deslocam e o diag compararia com spawns de outros agentes.
             iniciais = {r["indice"]: (r["efetivo"]["x"], r["efetivo"]["y"], r["efetivo"]["z"])
                         for r in _IRA_PED_RECORDS if r.get("efetivo")}
-            mov = {m_.prim: m_ for m_ in sp.pedestrian_motion([(p_, pos_) for p_, _n, pos_, *_r in leituras], iniciais)}
+            mov = {m_.prim: m_ for m_ in sp.pedestrian_motion([(p_, pos_) for p_, _n, pos_, *_r in leituras], iniciais,
+                                                  _IRA_CENSUS.group if _IRA_CENSUS else sp.IRA_GROUP_NAME)}
             rows = []
             for caminho, nome, (x, y, z), spd, task, fonte in leituras:
                 m_ = mov.get(caminho)
@@ -1001,6 +995,7 @@ def _setup_ira_people(config: dict, project_root) -> bool:
                 "/ext/isaacsim.replicator.agent/character_asset_exclude"):
         settings.set(key, list(plan.ira_exclude))
     print(f"[ira] assets excluidos dos pedestres (nome exato): {', '.join(plan.asset_exclude)}")
+    _checar_colisao_de_exclusao(plan.asset_exclude)
     groups = data["isaacsim.replicator.agent"]["character"]["groups"]
     group_name = next(iter(groups))
     group = groups[group_name]
@@ -1032,9 +1027,12 @@ def _setup_ira_people(config: dict, project_root) -> bool:
 
     stage = _get_stage()
 
-    def _tem_personagem(caminho: str) -> bool:
+    def _tem_personagem(caminho: str) -> str | bool:
+        """Caminho do rig (1o UsdSkel.Root sob a instancia: o prim que o Fabric move) ou False."""
         prim = stage.GetPrimAtPath(caminho)
-        return bool(prim) and prim.IsValid() and any(p.IsA(UsdSkel.Root) for p in Usd.PrimRange(prim))
+        if not prim or not prim.IsValid():
+            return False
+        return next((str(p.GetPath()) for p in Usd.PrimRange(prim) if p.IsA(UsdSkel.Root)), False)
 
     global _IRA_CENSUS, _IRA_PEOPLE_LOADED, _IRA_PED_RECORDS
     _IRA_CENSUS = sp.census_pedestrians(int(group["num"]), _tem_personagem, group=group_name)
@@ -1053,6 +1051,29 @@ def _setup_ira_people(config: dict, project_root) -> bool:
         return False
     _IRA_PEOPLE_LOADED = True
     return True
+
+
+def _checar_colisao_de_exclusao(nomes) -> None:
+    """O filtro do IRA e por SUBSTRING (`agulha in url`): `/F_Medical_01.usd` tambem casaria `F_Medical_01.usda`.
+    Lista os assets de personagens existentes e recusa a configuracao se a agulha pegar um asset que nao e o
+    nome exato pedido (liste os dois nomes em `people.asset_exclude`). Sem listagem (offline) so avisa (issue #54)."""
+    try:
+        import omni.client
+
+        raiz = f"{get_assets_root_path()}/Isaac/People/Characters"
+        urls: list[str] = []
+        _r, pastas = omni.client.list(raiz)
+        for pasta in pastas or []:
+            nome = pasta.relative_path.strip("/")
+            _r2, arquivos = omni.client.list(f"{raiz}/{nome}")
+            urls += [f"{raiz}/{nome}/{a.relative_path}" for a in arquivos or []]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ira] AVISO: nao consegui listar os personagens para conferir colisao de asset_exclude ({exc!r})")
+        return
+    colisoes = sp.needle_collisions(urls, nomes)
+    if colisoes:
+        raise ValueError("people.asset_exclude: o filtro do IRA (substring) excluiria tambem " + ", ".join(colisoes)
+                         + "; liste esses nomes tambem em asset_exclude (ou remova-os do catalogo)")
 
 
 def main() -> None:
