@@ -49,6 +49,16 @@ class SemVlm:
     def chat(self, *_: Any, **__: Any) -> dict[str, Any]:
         raise VlmClientError("baseline varredura_fixa nao usa VLM")
 
+    def reset_stats(self) -> None:
+        pass
+
+    def stats(self) -> dict[str, Any]:
+        """Zero REAL de chamadas (o baseline nunca chama VLM), no mesmo formato do VlmClient."""
+        return {
+            "vlm_calls": 0, "vlm_latencies_ms": [], "vlm_calls_planning": 0, "vlm_calls_vision": 0,
+            "vlm_latencies_planning_ms": [], "vlm_latencies_vision_ms": [], "vlm_errors": {}, "vlm_attempts": [],
+        }
+
     @staticmethod
     def assistant_message(response: dict[str, Any]) -> dict[str, Any]:
         return {}
@@ -92,8 +102,10 @@ class BaselineVarredura(Node):
             return {"ok": False, "error": raw[:200]}
 
     def _finish(self, payload: dict[str, Any]) -> None:
-        self._publish({"event": "mission_stats", "vlm_calls": 0, "vlm_latencies_ms": [],
-                       "setpoints_clamped": int(self._tools.setpoints_clamped)})
+        elapsed, base = self._tools.mission_elapsed()
+        self._publish({"event": "mission_stats", **SemVlm().stats(),
+                       "setpoints_clamped": int(self._tools.setpoints_clamped),
+                       "mission_elapsed_s": round(elapsed, 2), "mission_elapsed_base": base})
         self._publish(payload)
 
     # ------------------------------------------------------------------ missao
@@ -105,9 +117,13 @@ class BaselineVarredura(Node):
             "max_steps": len(self._grade),
             "limits": {"min_alt_m": a.min_alt, "max_alt_m": a.max_alt, "max_radius_m": a.max_radius},
             "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+            "yolo_conf": self._tools.yolo_conf, "yolo_confirm_vlm": False,
+            "mission_deadline_s": a.deadline_s,
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
         })
+        # orcamento de tempo comum com o agente (600 s simulados, base /clock; senao parede)
+        self._tools.start_mission(a.deadline_s, a.wall_cap_s)
         # espera MAVROS/imagem como o agente faria via get_drone_status
         t0 = time.monotonic()
         while time.monotonic() - t0 < a.wait_ready:
@@ -168,6 +184,8 @@ def main() -> int:
     ap.add_argument("--max-radius", type=float, default=15.0)
     ap.add_argument("--timeout", type=float, default=600.0, help="tempo maximo da varredura (s)")
     ap.add_argument("--wait-ready", type=float, default=30.0, help="espera MAVROS conectar (s)")
+    ap.add_argument("--deadline-s", type=float, default=600.0, help="orcamento da missao (s, base /clock se houver; protocolo c01: 600)")
+    ap.add_argument("--wall-cap-s", type=float, default=3600.0, help="teto de parede de seguranca (clock congelado)")
     ap.add_argument("--no-stop-on-found", dest="stop_on_found", action="store_false")
     args, ros_args = ap.parse_known_args()
 

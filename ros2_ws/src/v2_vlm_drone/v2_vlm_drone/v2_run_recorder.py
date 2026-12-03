@@ -82,6 +82,10 @@ class RunRecorder(Node):
         self.declare_parameter("pose_topic", "/mavros/local_position/pose")
         self.declare_parameter("range_topic", "/drone/range_down")
         self.declare_parameter("pose_hz", 5.0)
+        # Protocolo c01: orcamento de 600 s de simulacao e YOLO conf >= 0,5. Em pilotos (c00) use
+        # `-p yolo_conf_min:=0.0` para nao invalidar runs com YOLO_CONF menor.
+        self.declare_parameter("orcamento_s", 600.0)
+        self.declare_parameter("yolo_conf_min", 0.5)
 
         self._root = _project_root()
         campanha = str(self.get_parameter("campanha").value)
@@ -106,6 +110,8 @@ class RunRecorder(Node):
             carregar_gt=self._carregar_ground_truth,
             fp_raio_m=float(self.get_parameter("fp_raio_m").value),
             pose_period_s=1.0 / max(float(self.get_parameter("pose_hz").value), 0.1),
+            orcamento_s=float(self.get_parameter("orcamento_s").value),
+            yolo_conf_min=(float(self.get_parameter("yolo_conf_min").value) or None),
             log=self.get_logger().info,
         )
 
@@ -151,7 +157,7 @@ class RunRecorder(Node):
 
     # ------------------------------------------------------------ callbacks
     def _on_clock(self, msg: Any) -> None:
-        self._core.on_clock(msg.clock.sec + msg.clock.nanosec * 1e-9)
+        self._core.on_clock(msg.clock.sec + msg.clock.nanosec * 1e-9, time.monotonic())
 
     def _on_pose(self, msg: PoseStamped) -> None:
         p = msg.pose.position
@@ -166,7 +172,7 @@ class RunRecorder(Node):
         except json.JSONDecodeError:
             self.get_logger().warn(f"JSON invalido em /v2/status: {msg.data[:120]!r}")
             return
-        self._core.on_status(ev, time.time())
+        self._core.on_status(ev, time.time(), time.monotonic())
 
     def shutdown(self) -> None:
         self._core.shutdown()

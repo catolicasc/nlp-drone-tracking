@@ -49,13 +49,15 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
     t._search_timeout_sec = 180.0
     t._min_battery_pct = 15.0
     t.setpoints_clamped = 0
+    t._task_done = False
+    t._task_result = None
     t.calls = {"yolo": 0, "vlm": 0}
 
-    def yolo():
+    def yolo(image=None):
         t.calls["yolo"] += 1
         return {"ok": True, "found": yolo_found, "count": int(yolo_found), "best": {"confidence": 0.8} if yolo_found else None}
 
-    def vlm(description=""):
+    def vlm(description="", image=None):
         t.calls["vlm"] += 1
         return {"ok": True, "found": vlm_found, "confidence": "high", "description": f"vlm:{description}"}
 
@@ -145,3 +147,96 @@ def test_detect_person_in_frame_respeita_modo():
     t = make_tools("hybrid", yolo_found=True, vlm_found=False, confirm_env=True)
     r = json.loads(t.detect_person_in_frame({"confirm_vlm": False}))
     assert r["found"] is True and r["vlm_confirmed"] is False and t.calls["vlm"] == 0
+
+
+# ---------------------------------------------------------------- rigor da confirmacao (issue #33)
+@pytest.mark.parametrize("resposta,found,valido", [
+    ('{"found": true, "confidence": "high", "description": "x"}', True, True),
+    ('{"found": false}', False, True),
+    ('{"found": "false"}', False, True),          # string "false" NAO vira verdadeiro
+    ('{"found": "true"}', True, True),
+    ('{"found": "talvez"}', False, False),       # ambiguo nao confirma
+    ('```json\n{"found": true}\n```', True, True),
+    ('Claro! {"found": true, "description": "pessoa"} espero ter ajudado', True, True),
+    ('Ha uma pessoa no centro da imagem.', False, False),  # texto livre nao confirma
+    ('nao vejo pessoa', False, False),
+])
+def test_parser_do_vlm_exige_found_booleano(resposta, found, valido):
+    r = V2RosTools._parse_person_detection(resposta)
+    assert r["found"] is found and r["parse_ok"] is valido
+
+
+def test_vlm_only_found_string_false_nao_confirma():
+    t = make_tools("vlm_only", yolo_found=False, vlm_found=False)
+    t._vlm_person_confirmation = lambda description="", image=None: {
+        "ok": True, **V2RosTools._parse_person_detection('{"found": "false"}')}
+    r = t._perceive_person("x")
+    assert r["found"] is False and r["vlm_confirmed"] is False
+
+
+def test_complete_task_invalido_nao_encerra_a_missao():
+    t = make_tools("hybrid", yolo_found=False, vlm_found=False)
+    for args in ({}, {"summary": "x"}, {"success": True}, {"summary": 3, "success": True}, {"summary": "x", "success": "sim"}):
+        r = json.loads(t.complete_task(args))
+        assert r["ok"] is False and t.task_done is False and t.task_result is None
+    ok = json.loads(t.complete_task({"summary": "feito", "success": True}))
+    assert ok["ok"] is True and t.task_done and t.task_result["terminal_tool"] == "complete_task"
+
+
+def test_pose_so_quando_medida_nunca_o_setpoint():
+    from geometry_msgs.msg import PoseStamped
+
+    t = make_tools("yolo_only", yolo_found=True, vlm_found=False)
+    t._cmd_x, t._cmd_y, t._cmd_z = 12.0, 3.0, 5.0  # setpoint comandado != posicao medida
+    r = t._perceive_person("x")
+    assert r["pose"] is None and r["pose_medida"] is False and "frame_t_wall" in r
+    t._pose = PoseStamped()
+    t._pose.pose.position.x, t._pose.pose.position.y, t._pose.pose.position.z = 1.0, 2.0, 3.0
+    t._pose.pose.orientation.w = 1.0
+    t._have_pose = True
+    r = t._perceive_person("x")
+    assert r["pose_medida"] is True and (r["pose"]["x"], r["pose"]["y"], r["pose"]["z"]) == (1.0, 2.0, 3.0)
+
+
+def test_pose_do_frame_nao_e_a_de_depois_da_inferencia():
+    """A pose e fotografada junto com a imagem; se o drone se mover durante a inferencia, vale a do frame."""
+    from geometry_msgs.msg import PoseStamped
+
+    t = make_tools("yolo_only", yolo_found=True, vlm_found=False)
+    t._pose = PoseStamped()
+    t._pose.pose.position.x = 1.0
+    t._pose.pose.orientation.w = 1.0
+    t._have_pose = True
+    orig = t._run_yolo_detection
+
+    def yolo_e_move(image=None):
+        t._pose.pose.position.x = 99.0  # o drone anda enquanto o YOLO roda
+        return orig(image)
+
+    t._run_yolo_detection = yolo_e_move
+    assert t._perceive_person("x")["pose"]["x"] == 1.0
+
+
+def test_orcamento_de_tempo_na_base_simulada_e_teto_de_parede():
+    import time as _t
+
+    t = make_tools("hybrid", yolo_found=False, vlm_found=False)
+    assert t.deadline_exceeded() == (False, "")  # missao nao iniciada
+    t._sim_now, t._sim_recv_wall = 100.0, _t.monotonic()
+    t.start_mission(deadline_s=600.0, wall_cap_s=3600.0)
+    t._sim_now = 100.0 + 599.0
+    t._sim_recv_wall = _t.monotonic()
+    assert t.mission_elapsed()[1] == "simulacao" and t.deadline_exceeded()[0] is False
+    t._sim_now = 100.0 + 601.0
+    estourou, motivo = t.deadline_exceeded()
+    assert estourou and "601" in motivo and "simulacao" in motivo
+    # /clock parado: sem sim vivo, vale a parede; e o teto de parede pega o clock congelado
+    t._sim_recv_wall = _t.monotonic() - 60.0
+    assert t.mission_elapsed()[1] == "parede"
+    # /clock publicando um valor congelado (sim avanca 10 s em 4000 s de parede): so o teto de parede pega
+    t._sim_now, t._sim_recv_wall = 100.0 + 10.0, _t.monotonic()
+    t._mission_t0_mono = _t.monotonic() - 4000.0
+    assert t.mission_elapsed() == (pytest.approx(10.0), "simulacao")
+    assert "teto de parede" in t.deadline_exceeded()[1]
+    ok, motivo = t._safety_check(_t.monotonic())
+    assert ok is False and motivo.startswith("timeout_tempo")

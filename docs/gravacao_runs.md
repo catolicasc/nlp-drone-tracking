@@ -51,21 +51,54 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 
 ## O que o manifest decide
 
-- **`resultado.sucesso`** segue o critério do protocolo c01: alguma confirmação
-  positiva (`search_for_target`/`scan_for_people`/`detect_person_in_frame`
-  com `found=true`) com o drone a ≤ `fp_raio_m` (15 m) de uma pessoa real
-  **e** término por `complete_task`. `sucesso_agente` guarda o que o VLM
-  declarou, para medir a divergência.
-- **Falso positivo** = confirmação a > 15 m de qualquer pessoa do ground
-  truth. Sem ground truth a run é inválida (ver acima), não cai no autorrelato.
-- **`termino`**: `complete_task` | `land_seguranca` (safe_abort) | `falha_decolagem` |
-  `timeout_passos` | `sem_tool_call` | `timeout_tempo` | `erro`.
-- **Tempo**: parede sempre; se `/clock` publica, `t_missao_s` e
-  `t_primeira_deteccao_s` passam a tempo de simulação e `config.sim_rate`
-  registra a razão sim/parede.
-- **Segurança**: `agl_min_m` do range (ignora leituras < 0,3 m, antes da
+Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente.
+
+- **`resultado.sucesso`** = run válida **e** `termino=complete_task` **e** ≥ 1 confirmação
+  *elegível* a ≤ `fp_raio_m` (15 m, comparado em precisão integral, sem arredondar) de uma
+  pessoa estática real **e** missão dentro do orçamento (`config.orcamento_s`, 600 s na
+  base de tempo da run). `sucesso_agente` guarda o que o VLM declarou, para medir a divergência.
+- **`termino`** olha o **resultado** das tools (`ok=true`), não só o nome: `complete_task`
+  (executado com `ok`) | `land_seguranca` (`safe_abort` com `ok`) | `abort_recusado` (RTL e
+  LAND recusados) | `falha_decolagem` | `timeout_passos` | `timeout_tempo` (orçamento ou
+  `finished.timeout="tempo"`) | `sem_tool_call` | `erro`. `complete_task` com argumentos
+  inválidos devolve `ok=false` e **não** encerra a missão.
+- **Confirmação elegível** (por observação positiva, com a pose **medida** do próprio frame,
+  nunca `observations[-1]` nem o setpoint): `vlm_only`/`hybrid` exigem `vlm_confirmed=true`
+  (o parser do VLM exige `found` booleano em JSON; `"false"` e texto livre não confirmam);
+  `yolo_only`/baseline exigem confiança YOLO numérica ≥ 0,5. O resto vira
+  `deteccao.candidatos_nao_pontuados` (ex.: caixa YOLO com `confirm_vlm=false`). Sem pose
+  medida → `deteccao.sem_pose_medida`, sem classificação espacial.
+- **Classificação** de cada confirmação elegível (`deteccao.confirmacoes[].classe`):
+  `verdadeira` (≤ 15 m de pessoa estática) | `falso_positivo` (> 15 m, cenário **sem**
+  pedestres) | `nao_verificavel` (> 15 m, cenário **com** pedestres IRA: regra provisória da
+  issue #36 — nem TP nem FP, contada em `deteccao.nao_verificaveis`; o sucesso exige vítima
+  estática). `pessoas_animadas` registra a contagem do GT.
+- **Run inválida** (`valida=false`, `motivo_invalida`; excluída pelo `agregar_runs.py`):
+  ground truth ausente/de outra seed-terreno-sessão/incompleto (#32); `/clock` visto mas
+  regressivo, congelado ou sem avanço (duração/TTD/orçamento indeterminados na base
+  simulada); `yolo_conf` efetivo < `yolo_conf_min` (0,5 do protocolo) ou não registrado
+  em `started` (use `-p yolo_conf_min:=0.0` no recorder só em pilotos); recorder encerrado
+  antes de `finished`.
+- **Tempo** (campos com base explícita): `config.tempo_base` = `simulacao(/clock)` |
+  `parede` (nunca houve `/clock`) | `indeterminado`. `resultado.t_missao_s` e
+  `t_primeira_deteccao_s` estão **na mesma base**; `t_missao_sim_s`, `t_missao_parede_s` e
+  `t_primeira_deteccao_parede_s` ficam sempre à parte; `t_primeira_verdadeira_s` é o TTD da
+  primeira confirmação verdadeira. O TTD usa o instante do **frame** (`frame_t_wall`/`frame_t_sim`),
+  não a chegada do resultado. `config.clock` traz mensagens, regressões e segundos
+  congelado. Intervalos de parede usam relógio monotônico. `config.sim_rate` = sim/parede.
+- **Orçamento**: o agente (`mission_deadline_s`, padrão 600) e o baseline
+  (`--deadline-s`, padrão 600) encerram com `timeout_tempo` na base `/clock` quando vivo
+  (parede senão), com teto de parede de segurança (`mission_wall_cap_s`/`--wall-cap-s`,
+  3600 s) para `/clock` congelado; o scorer confere de novo.
+- **VLM** (`manifest.vlm`): `chamadas` = **tentativas HTTP** (sucesso, erro HTTP, timeout,
+  resposta inválida), com `chamadas_planejamento` (laço do agente) × `chamadas_visao`
+  (tools que olham a imagem), latências por tipo e `erros` por desfecho. `chamadas=null` +
+  `telemetria_ausente=true` quando falta `mission_stats` (diferente de 0 chamadas).
+- **Segurança**: `agl_min_m` do range (só valores finitos ≥ 0,3 m, ignora o solo antes da
   decolagem); `setpoints_clampados` (limites aplicados por projeção);
   `obst_min_m`/`colisoes` ficam `null` até o guard de obstáculos (RF-20).
+- **YOLO**: `YOLO_CONF` padrão passou a **0,5** (protocolo c01); o limiar efetivo vai em
+  `started.yolo_conf` e `manifest.config.yolo_conf`.
 
 ## Limitações conhecidas
 
@@ -75,7 +108,10 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 - Uma execução por missão: um segundo `started` sem `finished` fecha o
   anterior como `erro`.
 - O recorder encerrado (Ctrl-C) com run aberto grava manifest parcial com
-  `valida=false`.
+  `valida=false` (no diretório do próprio run).
+- Pedestres animados (IRA) não têm posição no ground truth: no cenário B as confirmações
+  longe das vítimas estáticas ficam `nao_verificavel` (regra provisória, issue #36); a
+  alternativa completa é o app publicar as poses dos agentes IRA a 2 Hz.
 
 ## Modo de percepção (`perception_mode`, issue #2)
 

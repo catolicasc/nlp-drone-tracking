@@ -32,6 +32,10 @@ class V2VlmAgentNode(Node):
         self.declare_parameter("pre_setpoints_sec", 5.0)
         self.declare_parameter("search_timeout_sec", 180.0)
         self.declare_parameter("min_battery_pct", 15.0)
+        # Orcamento de tempo da missao (protocolo c01: 600 s de SIMULACAO, base /clock; sem /clock vale
+        # a parede) e teto de parede de seguranca para o caso de /clock congelado.
+        self.declare_parameter("mission_deadline_s", 600.0)
+        self.declare_parameter("mission_wall_cap_s", 3600.0)
         # Modo de percepcao das tools (protocolo c01): hybrid | yolo_only | vlm_only.
         self.declare_parameter("perception_mode", os.environ.get("PERCEPTION_MODE", "hybrid"))
 
@@ -119,12 +123,18 @@ class V2VlmAgentNode(Node):
                     "max_radius_m": float(self.get_parameter("max_radius_m").value),
                 },
                 "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+                "yolo_conf": self._tools.yolo_conf,
+                "yolo_confirm_vlm": self._tools.yolo_confirm_vlm,
+                "mission_deadline_s": float(self.get_parameter("mission_deadline_s").value),
                 "perception_mode": self._tools.perception_mode,
             }
         )
-        self._vlm.calls = 0
-        self._vlm.latencies_ms = []
+        self._vlm.reset_stats()
         self._tools.setpoints_clamped = 0
+        self._tools.start_mission(
+            float(self.get_parameter("mission_deadline_s").value),
+            float(self.get_parameter("mission_wall_cap_s").value),
+        )
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -141,6 +151,12 @@ class V2VlmAgentNode(Node):
         try:
             max_steps = int(self.get_parameter("max_steps").value)
             for step in range(1, max_steps + 1):
+                estourou, motivo = self._tools.deadline_exceeded()
+                if estourou:
+                    self._publish_status({"event": "timeout_tempo", "motivo": motivo})
+                    self._finish({"event": "finished", "success": False, "timeout": "tempo",
+                                  "summary": f"Missão encerrada por orçamento de tempo: {motivo}"})
+                    return
                 self._publish_status({"event": "vlm_step", "step": step, "max_steps": max_steps})
                 response = self._chat_for_next_tool(messages)
                 assistant = self._vlm.assistant_message(response)
@@ -205,12 +221,14 @@ class V2VlmAgentNode(Node):
 
     def _finish(self, payload: dict[str, Any]) -> None:
         """Publica as estatisticas da missao (consumidas pelo v2_run_recorder) e o evento final."""
+        elapsed, base = self._tools.mission_elapsed()
         self._publish_status(
             {
                 "event": "mission_stats",
-                "vlm_calls": int(getattr(self._vlm, "calls", 0)),
-                "vlm_latencies_ms": list(getattr(self._vlm, "latencies_ms", [])),
+                **self._vlm.stats(),
                 "setpoints_clamped": int(getattr(self._tools, "setpoints_clamped", 0)),
+                "mission_elapsed_s": round(elapsed, 2),
+                "mission_elapsed_base": base,
             }
         )
         self._publish_status(payload)

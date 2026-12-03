@@ -197,7 +197,7 @@ def _gt_valido(seed=7, terrain=TERRENO_B, session="abc123"):
 
 def _eventos_basicos():
     return [
-        {"event": "started", "task": "t", "max_steps": 25},
+        {"event": "started", "task": "t", "max_steps": 25, "perception_mode": "hybrid", "yolo_conf": 0.5},
         {"event": "tool_result", "tool": "takeoff", "result": json.dumps({"ok": True})},
         {"event": "finished", "success": False, "summary": "x"},
     ]
@@ -235,7 +235,7 @@ def test_recorder_core_shutdown_marca_o_proprio_run_e_nao_o_ultimo_por_ordem_de_
         campanha_dir=camp, campanha="c", seed=7, condicao="hibrido", config={}, commit="abc",
         carregar_gt=lambda: (_gt_valido(), tmp_path / "gt.json", ""),
     )
-    core.on_status({"event": "started", "task": "t"}, 10.0)
+    core.on_status({"event": "started", "task": "t", "perception_mode": "hybrid", "yolo_conf": 0.5}, 10.0)
     assert core.run_dir.name == "run_1000_7"
     core.shutdown()
     novo = json.loads((camp / "run_1000_7" / "manifest.json").read_text(encoding="utf-8"))
