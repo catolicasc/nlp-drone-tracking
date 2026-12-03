@@ -205,7 +205,8 @@ def test_detect_person_in_frame_respeita_modo():
     assert r["found"] and r["backend"] == "vlm" and r["perception_mode"] == "vlm_only" and "pose" in r
     t = make_tools("hybrid", yolo_found=True, vlm_found=False, confirm_env=True)
     r = json.loads(t.detect_person_in_frame({"confirm_vlm": False}))
-    assert r["found"] is True and r["vlm_confirmed"] is False and t.calls["vlm"] == 0
+    # c02 (#96): hybrid sem veredito do VLM = candidato do YOLO, nunca confirmacao
+    assert r["found"] is False and r["vlm_confirmed"] is False and t.calls["vlm"] == 0
 
 
 # ---------------------------------------------------------------- rigor da confirmacao (issues #33, #50 C7, #92)
@@ -393,7 +394,7 @@ def test_hibrido_candidato_sem_confirmacao_e_found_string_false_nao_sao_confirma
     # confirm_vlm=false: candidato YOLO, sem chamada VLM, nao confirmado pelo backend do c01
     t = make_real_tools("hybrid")
     r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": False}))
-    assert r["found"] is True and r["vlm_confirmed"] is False and r["backend"] == "yolo"
+    assert r["found"] is False and r["vlm_confirmed"] is False and r["backend"] == "yolo"
     assert r["candidato_sem_confirmacao"] is True and t._vlm.chamadas == []
     from v2_vlm_drone.run_manifest import elegibilidade
     assert elegibilidade(r, "hybrid", 0.5)[0] is False
@@ -696,9 +697,9 @@ def test_callback_intercalado_durante_a_selecao_nao_troca_o_frame():
     t._pose_hist.add(reg_a.t_mono + 5.0, 50.0, 50.0, 3.0, 0.0)    # pose do drone ja no frame B
     orig = t._pose_do_frame
 
-    def pose_e_chega_frame_b(t_frame):
+    def pose_e_chega_frame_b(t_frame, *resto):
         registra_frame(t, _imagem(200), t_sim=777.0)               # callback intercala no meio da selecao
-        return orig(t_frame)
+        return orig(t_frame, *resto)
 
     t._pose_do_frame = pose_e_chega_frame_b
     r = t._perceive_person("x")
@@ -1159,7 +1160,20 @@ def test_hibrido_sem_confirmacao_do_vlm_usa_a_mesma_regra_de_postura():
     assert r["found"] is False and r["confirmacao"]["posture"] == "standing" and t._vlm.chamadas == []
     _yolo_com(t, [CAIXA_DEITADA])
     r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": False}))
-    assert r["found"] is True and r["candidato_sem_confirmacao"] is True and r["vlm_confirmed"] is False
+    # deitada pela regra do YOLO, mas sem veredito do VLM: CANDIDATA (found=false), motivo proprio
+    assert r["found"] is False and r["candidato_sem_confirmacao"] is True and r["vlm_confirmed"] is False
+    assert r["confirmacao"]["posture"] == "lying" and r["confirmacao"]["motivo"] == "sem_veredito_vlm"
+
+
+def test_hibrido_sem_veredito_vlm_nao_encerra_a_busca():
+    """#96 item 3: inspecoes so-YOLO ficam candidatas; target_found continua false em search_for_target e scan."""
+    t = make_real_tools("hybrid")
+    _yolo_com(t, [CAIXA_DEITADA])
+    r = json.loads(t.execute("search_for_target", {"target_description": "x", "sweeps": 1, "step_deg": 120,
+                                                   "confirm_vlm": False}))
+    assert r["found"] is False and t.target_found is False and t._vlm.chamadas == []
+    s = json.loads(t.execute("scan_for_people", {"sweeps": 1, "step_deg": 120, "confirm_vlm": False}))
+    assert s["found"] is False
 
 
 @pytest.mark.parametrize("tool,args", [
@@ -1198,3 +1212,85 @@ def test_elegibilidade_yolo_only_usa_a_confianca_da_caixa_escolhida():
     assert r["found"] and r["confirmacao"]["box_conf"] == 0.8
     assert elegibilidade(r, "yolo_only", 0.5)[0] is True
     assert elegibilidade(r, "yolo_only", 0.85)[0] is False          # 0,8 < 0,85 mesmo com a best em 0,9
+
+
+# ---------------------------------------------------------------- #96: politica por modo (falha do VLM, candidato) e carimbos
+def _vlm_fora(t):
+    t._perguntar_vlm = lambda *a, **k: {"ok": False, "error": "vlm fora do ar"}
+
+
+@pytest.mark.parametrize("mode,esperado", [
+    # (found, abstain, motivo) quando o VLM FALHA com uma caixa YOLO deitada no quadro
+    ("yolo_only", (True, False, "")),                      # o VLM nunca participa: a regra do YOLO decide
+    ("hybrid", (False, True, "resposta_invalida")),        # falha do VLM = ABSTENCAO
+])
+def test_falha_do_vlm_por_braco_com_caixa_deitada(mode, esperado):
+    t = make_real_tools(mode)
+    _vlm_fora(t)
+    r = t._perceive_person("x")
+    assert r["ok"] is True and (r["confirmacao"]["found"], r["confirmacao"]["abstain"], r["confirmacao"]["motivo"]) == esperado
+
+
+def test_falha_do_vlm_no_vlm_only_e_erro_da_percepcao_sem_confirmacao():
+    t = make_real_tools("vlm_only")
+    _vlm_fora(t)
+    r = t._perceive_person("x")
+    assert r["ok"] is False and r["found"] is False and r["confirmacao"]["found"] is False and r["backend"] == "vlm"
+
+
+@pytest.mark.parametrize("mode", ["yolo_only", "hybrid", "vlm_only"])
+def test_sem_deteccao_nao_confirma_em_nenhum_braco(mode):
+    t = make_real_tools(mode, yolo_found=False, vlm_resposta=resposta_vlm(mode, False))
+    r = t._perceive_person("x")
+    assert r["found"] is False and r["confirmacao"]["found"] is False and r["confirmacao"]["posture"] != "lying"
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "vlm_only"])
+def test_vlm_que_se_abstem_vira_abstencao_declarada(mode):
+    t = make_real_tools(mode, vlm_resposta=json.dumps({"posture": "unknown", "abstain": True, "box_id": None, "box": None}))
+    r = t._perceive_person("x")
+    assert r["found"] is False and r["confirmacao"]["abstain"] is True and r["confirmacao"]["motivo"] == "vlm_absteve"
+
+
+@pytest.mark.parametrize("mode,fonte", [("yolo_only", "yolo"), ("hybrid", "yolo"), ("vlm_only", "vlm")])
+def test_fonte_da_caixa_do_contrato_vem_da_politica(mode, fonte):
+    assert make_real_tools(mode)._contrato()["confirmacao"]["box_origem"] == fonte
+
+
+def _imagem_960():
+    from sensor_msgs.msg import Image
+
+    img = Image()
+    img.width, img.height, img.step, img.encoding, img.data = 960, 540, 2880, "rgb8", bytes(2880 * 540)
+    return img
+
+
+def test_frame_t_sim_e_o_carimbo_de_origem_quando_em_tempo_simulado_e_nao_o_ultimo_clock():
+    """Sondagem do revisor: imagem de carimbo 42 com /clock em 50 (e pose de carimbo 55) nao se mistura."""
+    import time as _t
+
+    t = make_real_tools("hybrid")
+    t._frame_reg = FrameRegistro(image=_imagem_960(), t_mono=_t.monotonic(), t_wall=_t.time(), t_sim=50.0,
+                                 t_origem=42.0, base_origem="simulacao")
+    t._pose_hist = PoseBuffer()
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 7.0, 0.0, 3.0, 0.0, t_origem=41.5)    # origem anterior ao frame
+    t._pose_hist.add(t._frame_reg.t_mono - 0.2, 99.0, 0.0, 3.0, 0.0, t_origem=55.0)   # recebida ANTES, origem POSTERIOR
+    r = t._perceive_person("x")
+    assert r["frame_t_sim"] == 42.0 and r["frame_t_sim_fonte"] == "origem" and r["frame_t_origem_s"] == 42.0
+    assert r["pose"]["x"] == 7.0 and r["pose"]["associacao"] == "origem" and r["pose"]["t_origem_s"] == 41.5
+    assert r["pose"]["idade_s"] == pytest.approx(0.5) and r["pose"]["t_recepcao_mono_s"] is not None
+
+
+def test_sem_base_comum_a_pose_cai_na_recepcao_e_o_clock_de_recepcao_fica_declarado():
+    import time as _t
+
+    t = make_real_tools("hybrid")
+    t._frame_reg = FrameRegistro(image=_imagem_960(), t_mono=_t.monotonic(), t_wall=_t.time(), t_sim=50.0,
+                                 t_origem=42.0, base_origem="simulacao")
+    t._pose_hist = PoseBuffer()
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 3.0, 0.0, 3.0, 0.0, t_origem=1.7e9)   # MAVROS em tempo de parede
+    pose, motivo = t._pose_do_frame(t._frame_reg.t_mono, (42.0, "simulacao"))
+    assert motivo == "" and pose["x"] == 3.0 and pose["associacao"] == "recepcao" and pose["base_origem"] == "parede"
+    t._frame_reg = FrameRegistro(image=_imagem_960(), t_mono=_t.monotonic(), t_wall=_t.time(), t_sim=50.0)
+    quadro = t._capture_frame()
+    assert quadro["t_sim"] == 50.0 and quadro["t_sim_fonte"] == "recepcao"
