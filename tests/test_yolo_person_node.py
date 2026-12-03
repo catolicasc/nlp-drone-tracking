@@ -18,8 +18,8 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 pytest.importorskip("rclpy")
 
 from v2_vlm_drone.tool_defs import ERRO_DETECTOR_INDISPONIVEL, ERRO_IMAGEM_INVALIDA  # noqa: E402
-from v2_vlm_drone.yolo_detector import DetectorIndisponivel, ImagemInvalida  # noqa: E402
-from v2_vlm_drone.yolo_person_node import YoloPersonNode, classificar_falha_detector  # noqa: E402
+from v2_vlm_drone.yolo_detector import DetectorIndisponivel, ImagemInvalida, classificar_falha_detector  # noqa: E402
+from v2_vlm_drone.yolo_person_node import YoloPersonNode  # noqa: E402
 
 
 class _Log:

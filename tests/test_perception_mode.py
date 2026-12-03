@@ -824,6 +824,21 @@ def test_falha_apos_iniciar_a_inferencia_mantem_backend_yolo():
     r = t._perceive_person("x")
     assert r["ok"] is False and r["backend"] == "yolo" and "erro_percepcao" not in r
 
+
+def test_imagem_invalida_vira_erro_percepcao_pelo_mesmo_helper_do_no_avulso():
+    """#75: `ros_tools` e o no avulso traduzem a excecao do detector por `yolo_detector.classificar_falha_detector`."""
+    from v2_vlm_drone.yolo_detector import ImagemInvalida, classificar_falha_detector
+    t = make_real_tools("yolo_only")
+    del t._run_yolo_detection
+
+    class _Invalida:
+        def detect(self, image):
+            raise ImagemInvalida("encoding xyz")
+
+    t._yolo = _Invalida()
+    assert t._run_yolo_detection() == classificar_falha_detector(ImagemInvalida("encoding xyz"))
+    assert t._run_yolo_detection()["erro_percepcao"] == "imagem_invalida"
+
 # ---------------------------------------------------------------- #61 item 2: FrameRegistro e o unico estado do frame
 def test_last_image_deriva_do_registro_e_nao_ha_segundo_estado():
     t = make_real_tools("yolo_only", image=False)

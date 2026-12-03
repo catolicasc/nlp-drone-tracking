@@ -10,19 +10,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from .tool_defs import ERRO_DETECTOR_INDISPONIVEL, ERRO_IMAGEM_INVALIDA
-from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector
-
-
-def classificar_falha_detector(exc: Exception) -> dict | None:
-    """Mapeia falha do detector no vocabulario `tool_defs.ERRO_*`; `None` se a excecao nao e do detector."""
-    if isinstance(exc, ImagemInvalida):
-        codigo = ERRO_IMAGEM_INVALIDA
-    elif isinstance(exc, DetectorIndisponivel):
-        codigo = ERRO_DETECTOR_INDISPONIVEL
-    else:
-        return None
-    return {"ok": False, "error": str(exc), "erro_percepcao": codigo}
+from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector
 
 
 class YoloPersonNode(Node):

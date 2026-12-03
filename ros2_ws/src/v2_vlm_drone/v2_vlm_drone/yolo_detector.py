@@ -9,6 +9,7 @@ from typing import Any
 from sensor_msgs.msg import Image
 
 from .image_utils import image_msg_to_bgr_numpy
+from .tool_defs import ERRO_DETECTOR_INDISPONIVEL, ERRO_IMAGEM_INVALIDA
 
 PERSON_CLASS_IDS = {0}
 
@@ -35,6 +36,18 @@ class DetectorIndisponivel(RuntimeError):
 
 class ImagemInvalida(ValueError):
     """A imagem de ENTRADA nao pode ser convertida: a inferencia nao comecou (o contrato mapeia para `erro_percepcao`)."""
+
+
+def classificar_falha_detector(exc: Exception) -> dict[str, Any] | None:
+    """Mapeia a falha do detector no vocabulario `tool_defs.ERRO_*`; `None` se a excecao nao e do detector.
+    Unico lugar dessa traducao: as cascas (`ros_tools`, `yolo_person_node`) so a chamam."""
+    if isinstance(exc, ImagemInvalida):
+        codigo = ERRO_IMAGEM_INVALIDA
+    elif isinstance(exc, DetectorIndisponivel):
+        codigo = ERRO_DETECTOR_INDISPONIVEL
+    else:
+        return None
+    return {"ok": False, "error": str(exc), "erro_percepcao": codigo}
 
 
 class YoloPersonDetector:
