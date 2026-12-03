@@ -666,3 +666,97 @@ def test_agregador_rejeita_motivo_ttd_sim_nulo_fora_do_vocabulario_do_escritor(t
     (camp / "run_001_7" / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
     out = _agregar(camp, "--validar")
     assert "motivo_nulo" in out.stdout + out.stderr and "motivo_inventado" in out.stdout + out.stderr
+
+
+# ---------------------------------------------------------------- #68: termino do aborto, clock reconstruido, vocabularios espelhados
+def _aborto(**resultado):
+    base = eventos_sucesso()[:3]
+    return base + [_tool(30, "safe_abort", {"aborted": True, "terminal_tool": "safe_abort", **resultado}),
+                   {"event": "finished", "success": False, "aborted": True, "terminal_tool": "safe_abort", "_t": T0 + 31}]
+
+
+@pytest.mark.parametrize("resultado,esperado", [
+    ({"ok": True, "rtl_aceito": True, "rtl_confirmado_px4": True}, rm.TERMINO_LAND_SEGURANCA),
+    ({"ok": True, "rtl_aceito": False, "land_aceito": True, "land_confirmado_px4": True}, rm.TERMINO_LAND_SEGURANCA),
+    # aceito pelo servico, nenhum modo observado no PX4
+    ({"ok": False, "rtl_aceito": True, "rtl_confirmado_px4": False, "land_aceito": True, "land_confirmado_px4": False},
+     rm.TERMINO_ABORT_NAO_CONFIRMADO),
+    ({"ok": False, "rtl_aceito": False, "land_aceito": True, "land_confirmado_px4": False}, rm.TERMINO_ABORT_NAO_CONFIRMADO),
+    ({"ok": False, "aceito_pelo_servico": True}, rm.TERMINO_ABORT_NAO_CONFIRMADO),
+    # nenhum aceito: recusado ou excecao do servico
+    ({"ok": False, "rtl_aceito": False, "land_aceito": False, "rtl_erro_servico": "caiu"}, rm.TERMINO_ABORT_RECUSADO),
+    ({"ok": False, "rtl_aceito": False, "land_aceito": None}, rm.TERMINO_ABORT_RECUSADO),
+    ({"ok": False}, rm.TERMINO_ABORT_RECUSADO),  # resultado sem os campos (log antigo)
+])
+def test_termino_do_aborto_distingue_confirmado_aceito_sem_confirmacao_e_recusado(resultado, esperado):
+    m = _build(_aborto(**resultado))
+    assert m["resultado"]["termino"] == esperado and esperado in rm.TERMINOS
+    assert m["resultado"]["sucesso"] is False
+
+
+def test_termino_com_aborto_declarado_sem_tool_result_legivel_e_recusado():
+    ev = eventos_sucesso()[:3] + [{"event": "finished", "success": False, "aborted": True, "abort_recusado": True, "_t": T0 + 31}]
+    assert _build(ev)["resultado"]["termino"] == rm.TERMINO_ABORT_RECUSADO
+
+
+def test_o_vocabulario_do_termino_cobre_o_que_o_builder_emite():
+    assert {rm.TERMINO_LAND_SEGURANCA, rm.TERMINO_ABORT_NAO_CONFIRMADO, rm.TERMINO_ABORT_RECUSADO} <= rm.TERMINOS
+    emitidos = {_build(eventos_sucesso())["resultado"]["termino"], _build(_aborto(ok=False))["resultado"]["termino"]}
+    assert emitidos <= rm.TERMINOS
+
+
+def test_avaliar_clock_considera_t1_sim_como_evidencia_de_clock():
+    # /clock iniciado depois de `started`: sem t0_sim, mas com t1_sim -> houve /clock, base nao confiavel
+    assert rm.avaliar_clock({"mensagens": 0}, None, 5.0) == ("indeterminado", rm.PROBLEMA_CLOCK_SEM_AVANCO)
+    assert rm.avaliar_clock({"mensagens": 0}, None, None) == ("parede", "")  # nunca houve /clock
+    sem_tel = {"mensagens": 0, rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True}
+    assert rm.avaliar_clock(sem_tel, None, 5.0) == ("indeterminado", rm.PROBLEMA_CLOCK_SEM_TELEMETRIA)
+    assert rm.avaliar_clock(sem_tel, 0.0, 5.0) == ("indeterminado", rm.PROBLEMA_CLOCK_SEM_TELEMETRIA)
+
+
+def test_todo_problema_de_clock_emitido_esta_em_problemas_clock():
+    casos = [({"mensagens": 5, "regressoes": 1}, 0.0, 9.0), ({"mensagens": 5}, 0.0, 0.0), ({"mensagens": 5, "congelado_s": 10.0}, 0.0, 9.0),
+             ({"mensagens": 5, "pausa_max_s": 10.0}, 0.0, 9.0), ({"mensagens": 5, rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True}, 0.0, 9.0),
+             ({"mensagens": 5}, 0.0, 9.0), ({}, None, None)]
+    assert {rm.avaliar_clock(*c)[1] for c in casos} == rm.PROBLEMAS_CLOCK
+
+
+def test_o_campo_do_clock_reconstruido_chega_ao_manifest_e_o_motivo_usa_as_constantes():
+    m = _build(eventos_sucesso(), t0_sim=0.0, t1_sim=53.0, clock={**CLOCK_SIM_OK, rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True})
+    assert m["config"]["clock"][rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA] is True
+    assert m["config"]["clock"]["problema"] == rm.PROBLEMA_CLOCK_SEM_TELEMETRIA and m["valida"] is False
+    gt = _build(eventos_sucesso(), gt=None, gt_problema="")
+    assert gt["motivo_invalida"].startswith(f"{rm.PREFIXO_MOTIVO_GT}ausente")
+    dois = _build(eventos_sucesso(), gt=None, invalida_motivo="outro")
+    assert dois["motivo_invalida"].split(rm.SEPARADOR_MOTIVOS)[:2] == ["outro", f"{rm.PREFIXO_MOTIVO_GT}ausente"]
+
+
+def _agregador():
+    import importlib.util
+
+    script = ROOT.parent / ".zcode" / "skills" / "analise-resultados" / "scripts" / "agregar_runs.py"
+    if not script.is_file():
+        pytest.skip("repositorio pai (npl-drone-mestrado) nao disponivel")
+    spec = importlib.util.spec_from_file_location("agregar_runs_espelho", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_agregador_espelha_os_vocabularios_do_escritor():
+    ar = _agregador()
+    assert ar.SEPARADOR_MOTIVOS == rm.SEPARADOR_MOTIVOS and ar.PREFIXO_MOTIVO_GT == rm.PREFIXO_MOTIVO_GT
+    assert set(ar.PROBLEMAS_CLOCK) == set(rm.PROBLEMAS_CLOCK) and set(ar.TERMINOS) == set(rm.TERMINOS)
+    assert ar.PREFIXO_INFRA_VLM == rm.MOTIVO_INFRA_VLM
+
+
+def test_validar_aditivos_confere_tipo_e_vocabulario_do_clock_e_do_termino():
+    ar = _agregador()
+    ok = _build(eventos_sucesso(), t0_sim=0.0, t1_sim=53.0, clock={**CLOCK_SIM_OK, rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True})
+    assert ar.validar_aditivos(json.loads(json.dumps(ok)))[0] == []
+    ruim = json.loads(json.dumps(ok))
+    ruim["config"]["clock"][rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA] = "sim"
+    ruim["config"]["clock"]["problema"] = "inventado"
+    ruim["resultado"]["termino"] = "abortou"
+    prob = " ".join(ar.validar_aditivos(ruim)[0])
+    assert "reconstruido_sem_telemetria" in prob and "clock.problema" in prob and "resultado.termino" in prob

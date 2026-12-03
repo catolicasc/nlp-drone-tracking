@@ -17,10 +17,7 @@ from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
 from .status_events import ERRO_TIPO_INFRA_VLM
-from .vlm_client import (
-    PrazoMissaoExcedido, VlmClient, VlmClientError, VlmIndisponivelError, VlmRequisicaoError,
-    redigir_segredos,
-)
+from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmClientError, VlmEncerraMissao, VlmIndisponivelError, VlmRequisicaoError
 
 
 class V2VlmAgentNode(Node):
@@ -93,9 +90,20 @@ class V2VlmAgentNode(Node):
         if self._mission_id and "mission_id" not in payload and payload.get("event") != "ready":
             payload = {**payload, "mission_id": self._mission_id}
         msg = String()
-        msg.data = json.dumps(payload, ensure_ascii=False)
+        # ponto unico de saida (topico + log): nenhum texto com chave sai daqui, qualquer que seja a origem (#68)
+        msg.data = json.dumps(self._sem_segredos(payload), ensure_ascii=False)
         self._status_pub.publish(msg)
         self.get_logger().info(msg.data)
+
+    def _sem_segredos(self, valor: Any) -> Any:
+        """Copia de `valor` (dict/list/str aninhados) com os textos passados por `VlmClient.redigir`."""
+        if isinstance(valor, str):
+            return self._vlm.redigir(valor)
+        if isinstance(valor, dict):
+            return {k: self._sem_segredos(v) for k, v in valor.items()}
+        if isinstance(valor, (list, tuple)):
+            return [self._sem_segredos(v) for v in valor]
+        return valor
 
     @staticmethod
     def _is_emergency_land(text: str) -> bool:
@@ -174,7 +182,7 @@ class V2VlmAgentNode(Node):
         except VlmIndisponivelError as exc:
             self._finish_infra_vlm(exc)
         except Exception as exc:  # noqa: BLE001
-            self._finish({"event": "error", "success": False, "error": redigir_segredos(str(exc))})
+            self._finish({"event": "error", "success": False, "error": str(exc)})
         finally:
             with self._lock:
                 self._busy = False
@@ -183,7 +191,7 @@ class V2VlmAgentNode(Node):
         """Passos VLM -> tools ate `complete_task`/`safe_abort`, orcamento de tempo ou `max_steps`."""
         max_steps = int(self.get_parameter("max_steps").value)
         for step in range(1, max_steps + 1):
-            if self._prazo_estourado():
+            if self._encerrar_se_prazo_estourou():
                 return
             self._publish_status({"event": "vlm_step", "step": step, "max_steps": max_steps})
             response = self._chat_for_next_tool(messages)
@@ -213,8 +221,8 @@ class V2VlmAgentNode(Node):
                 }
             )
 
-    def _prazo_estourado(self) -> bool:
-        """Confere o orcamento da missao; se estourou, encerra com `timeout_tempo` e devolve True."""
+    def _encerrar_se_prazo_estourou(self) -> bool:
+        """Confere o orcamento da missao; se estourou, ENCERRA com `timeout_tempo` (+ `finished`) e devolve True."""
         estourou, motivo = self._tools.deadline_exceeded()
         if estourou:
             self._encerrar_por_prazo(motivo)
@@ -230,7 +238,7 @@ class V2VlmAgentNode(Node):
     def _despachar_tools(self, tool_calls: list[dict[str, Any]], messages: list[dict[str, Any]]) -> bool:
         """Executa as tools do passo; devolve True se a missao terminou (fim da tarefa ou prazo)."""
         for call in tool_calls:
-            if self._prazo_estourado():  # o prazo pode ter estourado durante o chat/backoff: nao despacha
+            if self._encerrar_se_prazo_estourou():  # o prazo pode ter estourado durante o chat/backoff: nao despacha
                 return True
             function = call.get("function") or {}
             name = str(function.get("name", ""))
@@ -267,15 +275,13 @@ class V2VlmAgentNode(Node):
 
         O manifest invalida a run (`infra: vlm indisponivel`) em vez de contar fracasso da condicao.
         """
-        self.get_logger().error(f"VLM indisponivel ({exc.tipo}): {exc}")
+        self.get_logger().error(f"VLM indisponivel ({exc.tipo}): {self._vlm.redigir(str(exc))}")
         try:
             self._executar_tool("safe_abort", {"reason": f"VLM indisponivel ({exc.tipo})"})
         except Exception as abort_exc:  # noqa: BLE001 - o encerramento da missao nao pode depender do aborto
-            self.get_logger().warning(f"safe_abort apos falha do VLM falhou: {abort_exc}")
-            self._publicar_tool_result(
-                "safe_abort", json.dumps({"ok": False, "error": redigir_segredos(str(abort_exc))}, ensure_ascii=False)
-            )
-        self._finish({"event": "error", "success": False, "error": redigir_segredos(str(exc)),
+            self.get_logger().warning(f"safe_abort apos falha do VLM falhou: {self._vlm.redigir(str(abort_exc))}")
+            self._publicar_tool_result("safe_abort", json.dumps({"ok": False, "error": str(abort_exc)}, ensure_ascii=False))
+        self._finish({"event": "error", "success": False, "error": str(exc),
                       "erro_tipo": ERRO_TIPO_INFRA_VLM, "vlm_tipo": exc.tipo})
 
     def _finish(self, payload: dict[str, Any]) -> None:
@@ -304,7 +310,7 @@ class V2VlmAgentNode(Node):
         if self._native_tools_supported:
             try:
                 return self._vlm.chat(messages, tools=tool_schemas(self._tools.perception_mode))
-            except (VlmIndisponivelError, PrazoMissaoExcedido):
+            except VlmEncerraMissao:
                 raise  # infra e prazo encerram a missao; o texto do 5xx nunca aciona a troca de protocolo
             except VlmClientError as exc:
                 if not self._tools_not_supported(exc):

@@ -20,7 +20,7 @@ from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM, ERROS_TIPO  # noqa: 
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.v2_vlm_agent_node import V2VlmAgentNode  # noqa: E402
 from v2_vlm_drone.vlm_client import (  # noqa: E402
-    PrazoMissaoExcedido, VlmClientError, VlmIndisponivelError, VlmRequisicaoError,
+    PrazoMissaoExcedido, VlmClientError, VlmIndisponivelError, VlmRequisicaoError, redigir_segredos,
 )
 
 PARAMS = {"max_steps": 25, "min_alt_m": 0.5, "max_alt_m": 10.0, "max_radius_m": 15.0,
@@ -57,6 +57,7 @@ class VlmFalso:
         return {"choices": [{"message": self.roteiro.pop(0)}]}
 
     assistant_message = staticmethod(lambda r: r["choices"][0]["message"])
+    redigir = staticmethod(redigir_segredos)
 
     def stats(self):
         return {"vlm_calls": self.calls, "vlm_latencies_ms": list(self.latencies_ms), "vlm_calls_planning": self.calls,
@@ -269,3 +270,61 @@ def test_erro_do_laco_sai_em_status_sem_token_com_aparencia_de_chave():
     node = _no(VlmFalso([RuntimeError(f"algo falhou com {segredo}")]), ToolsFalsas())
     node._run_task("procure pessoas")
     assert segredo not in json.dumps(node.eventos) and "[chave]" in node.eventos[-1]["error"]
+
+
+# ------------------------------------------------------------ #68: ponto unico de saida, aborto, nome do predicado
+def test_publish_status_e_o_ponto_unico_de_saida_sem_chave_em_qualquer_evento():
+    segredo = "AIzaSyFICTICIA0123456789abcdefghijk"
+    node = _no(VlmFalso([]), ToolsFalsas())
+    node._publish_status({"event": "tool_result", "tool": "x", "result": json.dumps({"ok": False, "error": f"401 {segredo}"}),
+                          "aninhado": {"lista": [f"Bearer {segredo}"]}})
+    texto = json.dumps(node.eventos)
+    assert segredo not in texto and "[chave]" in node.eventos[0]["result"] and node.eventos[0]["aninhado"]["lista"] == ["[chave]"]
+
+
+def test_tool_que_devolve_chave_no_resultado_nao_a_publica_no_tool_result():
+    segredo = "AIzaSyFICTICIA0123456789abcdefghijk"
+
+    class ToolQueVaza(ToolsFalsas):
+        def execute(self, name, args):
+            if name == "takeoff":
+                return json.dumps({"ok": False, "error": f"MAVROS devolveu {segredo}"})
+            return super().execute(name, args)
+
+    node = _no(VlmFalso([chamada("takeoff", z=3), chamada("complete_task", summary="ok", success=True)]), ToolQueVaza())
+    node._run_task("procure pessoas")
+    assert segredo not in json.dumps(node.eventos)
+    assert any(e["event"] == "tool_result" and "[chave]" in e["result"] for e in node.eventos)
+
+
+def test_falha_do_safe_abort_apos_infra_nao_loga_nem_publica_chave():
+    segredo = "AIzaSyFICTICIA0123456789abcdefghijk"
+    avisos = []
+
+    class ToolsAbortaMal(ToolsFalsas):
+        def execute(self, name, args):
+            raise RuntimeError(f"servico caiu: {segredo}")
+
+    node = _no(VlmFalso([VlmIndisponivelError("VLM indisponivel (http_503)", "http_503")]), ToolsAbortaMal())
+    node.get_logger = lambda: SimpleNamespace(info=lambda *_: None, error=lambda *_: None, warning=lambda m: avisos.append(m))
+    node._run_task("procure pessoas")
+    assert avisos and all(segredo not in a for a in avisos) and segredo not in json.dumps(node.eventos)
+    assert node.eventos[-1]["erro_tipo"] == ERRO_TIPO_INFRA_VLM
+
+
+def test_o_predicado_que_encerra_a_missao_tem_nome_de_acao():
+    assert not hasattr(V2VlmAgentNode, "_prazo_estourado") and hasattr(V2VlmAgentNode, "_encerrar_se_prazo_estourou")
+    node = _no(VlmFalso([]), ToolsFalsas(estoura_no_passo=1))
+    assert node._encerrar_se_prazo_estourou() is True
+    assert node.eventos[-1]["event"] == "finished" and node.eventos[-1]["timeout"] == "tempo"
+    ok = _no(VlmFalso([]), ToolsFalsas())
+    assert ok._encerrar_se_prazo_estourou() is False and ok.eventos == []
+
+
+def test_prazo_cruzado_na_ultima_falha_do_cliente_encerra_como_timeout_tempo_e_nao_como_infra():
+    """#68 item 2, ponta do agente: a excecao de prazo (e nao a de infra) chega e vira `timeout_tempo`."""
+    tools = ToolsFalsas()
+    node = _no(VlmFalso([PrazoMissaoExcedido("orcamento de tempo excedido (601s simulacao > 600s)")]), tools)
+    node._run_task("procure pessoas")
+    assert not any(e.get("erro_tipo") for e in node.eventos) and not hasattr(tools, "chamadas")  # sem safe_abort
+    assert any(e["event"] == "timeout_tempo" for e in node.eventos)

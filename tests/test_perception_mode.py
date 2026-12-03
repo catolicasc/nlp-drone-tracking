@@ -22,7 +22,9 @@ pytest.importorskip("mavros_msgs")
 
 from v2_vlm_drone.frame_pose import FrameRegistro, PoseBuffer  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
-from v2_vlm_drone.ros_tools import V2RosTools  # noqa: E402
+from v2_vlm_drone.ros_tools import (  # noqa: E402
+    ABORT_ACAO_LAND, ABORT_ACAO_NENHUMA, ABORT_ACAO_RTL, MODO_LAND, MODO_RTL, V2RosTools,
+)
 from v2_vlm_drone.tool_defs import (  # noqa: E402
     ERRO_DETECTOR_INDISPONIVEL,
     ERRO_IMAGEM_DESATUALIZADA,
@@ -30,7 +32,9 @@ from v2_vlm_drone.tool_defs import (  # noqa: E402
     ERRO_SEM_IMAGEM,
     ERROS_PERCEPCAO,
 )
-from v2_vlm_drone.vlm_client import VlmClient  # noqa: E402
+from v2_vlm_drone.vlm_client import (  # noqa: E402
+    PrazoMissaoExcedido, VlmClient, VlmEncerraMissao, VlmIndisponivelError, redigir_segredos,
+)
 
 
 class _State:
@@ -55,6 +59,7 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
     t._perception_mode = V2RosTools.normalize_perception_mode(mode)
     t._memory = V2Memory()
     t._yolo_confirm_vlm = confirm_env
+    t._vlm = _VlmEspia()
     t._yolo_save_evidence = False
     t._frame_reg = None
     t._pose_hist = PoseBuffer()
@@ -295,6 +300,7 @@ class _VlmEspia:
         return {"choices": [{"message": {"role": "assistant", "content": self.resposta}}]}
 
     assistant_message = staticmethod(VlmClient.assistant_message)
+    redigir = staticmethod(redigir_segredos)
 
 
 def make_real_tools(mode: str, *, yolo_found=True, vlm_resposta=None, confirm_env=True, image=True):
@@ -510,17 +516,17 @@ def test_deteccao_recusa_imagem_desatualizada():
 
 
 @pytest.mark.parametrize("rtl,rtl_conf,land,land_conf,ok,acao", [
-    (True, True, None, None, True, "AUTO.RTL"),
-    (True, False, True, True, True, "AUTO.LAND (fallback)"),      # RTL aceito sem confirmacao => LAND
-    (True, False, True, False, False, "AUTO.LAND (fallback)"),    # LAND aceito mas nao observado: ok=false
-    (False, False, True, True, True, "AUTO.LAND (fallback)"),
-    (False, False, False, False, False, "nenhuma"),
+    (True, True, None, None, True, ABORT_ACAO_RTL),
+    (True, False, True, True, True, ABORT_ACAO_LAND),      # RTL aceito sem confirmacao => LAND
+    (True, False, True, False, False, ABORT_ACAO_LAND),    # LAND aceito mas nao observado: ok=false
+    (False, False, True, True, True, ABORT_ACAO_LAND),
+    (False, False, False, False, False, ABORT_ACAO_NENHUMA.split(":")[0]),
 ])
 def test_safe_abort_so_e_ok_com_modo_observado_no_px4(rtl, rtl_conf, land, land_conf, ok, acao):
     t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
     pedidos = []
-    aceita = {"AUTO.RTL": rtl, "AUTO.LAND": land}
-    confirma = {"AUTO.RTL": rtl_conf, "AUTO.LAND": land_conf}
+    aceita = {MODO_RTL: rtl, MODO_LAND: land}
+    confirma = {MODO_RTL: rtl_conf, MODO_LAND: land_conf}
 
     def set_mode(mode):
         pedidos.append(mode)
@@ -534,7 +540,7 @@ def test_safe_abort_so_e_ok_com_modo_observado_no_px4(rtl, rtl_conf, land, land_
     assert t.task_done is True and t.task_result["terminal_tool"] == "safe_abort"
     assert t.task_result["abort_recusado"] is (not ok) and r["rtl_aceito"] is rtl
     assert r["rtl_confirmado_px4"] is rtl_conf
-    assert pedidos == (["AUTO.RTL"] if rtl_conf else ["AUTO.RTL", "AUTO.LAND"])
+    assert pedidos == ([MODO_RTL] if rtl_conf else [MODO_RTL, MODO_LAND])
 
 
 def test_safe_abort_tenta_land_quando_o_servico_rtl_lanca_excecao():
@@ -543,15 +549,15 @@ def test_safe_abort_tenta_land_quando_o_servico_rtl_lanca_excecao():
 
     def set_mode(mode):
         pedidos.append(mode)
-        if mode == "AUTO.RTL":
+        if mode == MODO_RTL:
             raise RuntimeError("servico MAVROS caiu")
         t._state.mode = mode
         return True, "mode_sent=True"
 
     t._set_mode = set_mode
     r = json.loads(t.safe_abort({"reason": "teste"}))   # a tool real, sem simular _set_mode_confirmado
-    assert pedidos == ["AUTO.RTL", "AUTO.LAND"]
-    assert r["ok"] is True and r["action"] == "AUTO.LAND (fallback)" and r["confirmado_px4"] is True
+    assert pedidos == [MODO_RTL, MODO_LAND]
+    assert r["ok"] is True and r["action"] == ABORT_ACAO_LAND and r["confirmado_px4"] is True
     assert r["rtl_aceito"] is False and "servico MAVROS caiu" in r["rtl_erro_servico"]
     assert t._stream_setpoints is False
 
@@ -919,3 +925,59 @@ def test_excecao_de_predict_mantem_backend_yolo_sem_erro_de_entrada(monkeypatch,
     assert r["ok"] is False and r["backend"] == "yolo" and r["found"] is False
     assert "erro_percepcao" not in r and str(exc) in r["error"]
     assert t._vlm.chamadas == []
+
+
+# ---------------------------------------------------------------- #68: excecoes terminais, redacao e `land`
+@pytest.mark.parametrize("exc", [
+    PrazoMissaoExcedido("orcamento de tempo excedido (601s simulacao > 600s)"),
+    VlmIndisponivelError("VLM indisponivel (http_503)", "http_503"),
+])
+def test_execute_propaga_as_excecoes_que_encerram_a_missao(exc):
+    """Guardiao 5: nenhuma exceção `VlmEncerraMissao` vira `{"ok": false}` (o drone seguiria voando depois do prazo)."""
+    assert isinstance(exc, VlmEncerraMissao)
+
+    class VlmQueEncerra(_VlmEspia):
+        def chat(self, messages, **kw):
+            raise exc
+
+    t = make_real_tools("hybrid")
+    t._vlm = VlmQueEncerra()
+    with pytest.raises(type(exc)):
+        t.execute("inspect_camera", {"question": "o que ha?"})
+
+
+def test_excecao_comum_de_tool_vira_ok_false_sem_chave_no_tool_result():
+    segredo = "AIzaSyFICTICIA0123456789abcdefghijk"
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+
+    def quebra(args):
+        raise RuntimeError(f"servico respondeu 401 para {segredo} e Bearer abc.def-123")
+
+    t._handlers = {"land": quebra}
+    r = json.loads(t.execute("land", {}))
+    assert r["ok"] is False and segredo not in json.dumps(r) and "Bearer abc" not in json.dumps(r) and "[chave]" in r["error"]
+    assert all(segredo not in a for a in t._memory.actions)
+
+
+def test_land_usa_a_constante_do_modo_e_safe_abort_documenta_o_contrato():
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    pedidos = []
+    t._set_mode = lambda mode: (pedidos.append(mode), (True, "mode_sent=True"))[1]
+    t._memory.confirm_target()
+    t.land({})
+    assert pedidos == [MODO_LAND]
+    assert "CONFIRMADO" in V2RosTools.safe_abort.__doc__ and "abort_recusado" in V2RosTools.safe_abort.__doc__
+
+
+def test_prazo_restante_considera_o_teto_de_parede_como_deadline_exceeded():
+    import time as _t
+
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    assert t.deadline_remaining() is None  # antes de start_mission
+    t.start_mission(600.0, 3600.0)
+    assert 590.0 < t.deadline_remaining() <= 600.0
+    t._mission_t0_mono = _t.monotonic() - 3590.0  # 3590 s de parede; o orcamento (parede, /clock ausente) ja estourou
+    t._mission_deadline_s = 4000.0
+    assert t.deadline_remaining() <= 10.0  # manda o teto de parede, nao o orcamento folgado
+    t.start_mission(None, 120.0)
+    assert 0.0 < t.deadline_remaining() <= 120.0  # sem orcamento: so o teto

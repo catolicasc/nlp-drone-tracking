@@ -574,3 +574,101 @@ def test_timeout_ao_ler_o_corpo_do_503_continua_http_503_e_e_retentado(monkeypat
         c.chat(MSG)
     assert ei.value.tipo == "http_503" and rel.dormiu == [2.0]  # retentou; o 5xx ja conhecido foi mantido
     assert [a["outcome"] for a in c.attempts] == ["http_503", "http_503"]
+
+
+# ---------------------------------------------------------------- #68: timeout limitado pelo prazo, ultima falha, nomes de campo
+
+def _resposta_ok_falsa(corpo=OK_BODY):
+    import io
+
+    class R(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    return R(json.dumps(corpo).encode())
+
+
+def test_timeout_da_requisicao_e_o_menor_entre_o_do_backend_e_o_prazo_restante(monkeypatch):
+    vistos = []
+
+    def abre(req, timeout=None):
+        vistos.append(timeout)
+        return _resposta_ok_falsa()
+
+    _patch_urlopen(monkeypatch, abre)
+    c, _ = pool_infra("http://x/v1", ["KEY-A"], timeout=120.0)
+    c.chat(MSG)  # sem prazo ligado: o do backend
+    c.prazo_restante = lambda: 1.0
+    c.chat(MSG)  # 1 s restante: a requisicao nao passa disso
+    c.prazo_restante = lambda: 500.0
+    c.chat(MSG)  # prazo folgado: o do backend
+    c.prazo_restante = lambda: 0.0
+    c.chat(MSG)  # (a guarda e quem recusa; aqui so o piso: urlopen nunca recebe 0)
+    assert vistos[0] == 120.0 and vistos[1] == 1.0 and vistos[2] == 120.0 and 0 < vistos[3] <= 0.05
+
+
+def test_ultima_falha_que_cruza_o_prazo_vira_prazo_excedido_e_nao_indisponivel(monkeypatch):
+    """#68 item 2: o 503 final chega aos 601 s; a causa e o tempo (`timeout_tempo`), nao a indisponibilidade."""
+    import io
+    import urllib.error
+
+    agora = {"sim": 599.0}
+
+    def abre(req, timeout=None):
+        agora["sim"] = 601.0  # a requisicao levou 2 s e o ultimo 503 chegou depois do prazo
+        raise urllib.error.HTTPError("http://x", 503, "Service Unavailable", {}, io.BytesIO(b"{}"))
+
+    _patch_urlopen(monkeypatch, abre)
+    c, _ = pool_infra("http://x/v1", ["KEY-A"], retentativas=0)
+    c.guarda_prazo = lambda: (agora["sim"] > 600.0, f"orcamento de tempo excedido ({agora['sim']:.0f}s simulacao > 600s)")
+    c.prazo_restante = lambda: 600.0 - agora["sim"]
+    with pytest.raises(PrazoMissaoExcedido, match="601s"):
+        c.chat(MSG)
+    assert [a["outcome"] for a in c.attempts] == ["http_503"]
+
+
+def test_ultima_falha_dentro_do_prazo_continua_indisponivel(monkeypatch):
+    import io
+    import urllib.error
+
+    def abre(req, timeout=None):
+        raise urllib.error.HTTPError("http://x", 503, "Service Unavailable", {}, io.BytesIO(b"{}"))
+
+    _patch_urlopen(monkeypatch, abre)
+    c, _ = pool_infra("http://x/v1", ["KEY-A"], retentativas=0)
+    c.guarda_prazo = lambda: (False, "")
+    c.prazo_restante = lambda: 300.0
+    with pytest.raises(VlmIndisponivelError):
+        c.chat(MSG)
+
+
+@pytest.mark.parametrize("chave,campo", [
+    ("k3y-x1", "k3y-x1"),                      # igual, curta demais para o padrao generico
+    ("segredo-curto-9", "xx_segredo-curto-9"),  # contida no nome do campo
+    ("sekret-abcdef", "sekret-ab"),            # nome de campo que e PREFIXO da chave
+])
+def test_nome_de_campo_igual_a_chave_configurada_nao_chega_ao_diagnostico(fake, chave, campo):
+    srv = fake([(200, {campo: 1, "outro": 2}, 0)])
+    c, _ = pool_infra(srv.url, [chave], retentativas=0)
+    with pytest.raises(VlmClientError) as ei:
+        c.chat(MSG)
+    texto = str(ei.value)
+    assert campo not in texto and chave not in texto and "campos:" in texto and "outro" in texto
+    assert [a["outcome"] for a in c.attempts] == ["resposta_invalida"]
+
+
+def test_redigir_do_cliente_cobre_chaves_configuradas_e_prefixo_minimo():
+    c, _ = pool_infra("http://x/v1", ["sekret-abcdef"])
+    assert c.redigir("a sekret-abcdef b") == "a [chave] b"
+    assert c.redigir("campo sekret-ab") == "campo [chave]"
+    assert c.redigir("sekre") == "sekre"  # abaixo do prefixo minimo (PREFIXO_CHAVE_MIN) nao e redigido
+
+
+def test_vlm_encerra_missao_e_a_base_das_excecoes_terminais():
+    from v2_vlm_drone.vlm_client import VlmEncerraMissao
+
+    assert issubclass(PrazoMissaoExcedido, VlmEncerraMissao) and issubclass(VlmIndisponivelError, VlmEncerraMissao)
+    assert issubclass(VlmEncerraMissao, VlmClientError)

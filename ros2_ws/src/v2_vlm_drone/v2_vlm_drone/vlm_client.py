@@ -43,6 +43,16 @@ HTTP_ROTACIONA = (429, 401)
 DESFECHO_TIMEOUT = "timeout"
 DESFECHO_URL_ERROR = "url_error"
 DESFECHOS_INFRA_FIXOS = (DESFECHO_TIMEOUT, DESFECHO_URL_ERROR)
+# Demais desfechos de `vlm_attempts[].outcome` (documentados em docs/gravacao_runs.md): `ok` so depois de validar a
+# resposta; `http_<codigo>` (4xx/5xx) e dinamico.
+DESFECHO_OK = "ok"
+DESFECHO_ERRO_INESPERADO = "erro_inesperado"  # valor inicial: excecao fora das tratadas (ex. Ctrl-C, bug) antes de um desfecho
+DESFECHO_RESPOSTA_NAO_JSON = "resposta_nao_json"
+DESFECHO_RESPOSTA_INVALIDA = "resposta_invalida"
+# Prefixo minimo de uma chave para a redacao por PREFIXO (um nome de campo que seja o comeco de uma chave configurada).
+PREFIXO_CHAVE_MIN = 6
+# Piso do timeout de uma requisicao quando o prazo restante e quase zero (urlopen nao aceita 0).
+TIMEOUT_MIN_S = 0.05
 
 
 # Token com aparencia de chave de API (#63 item 3): prefixos conhecidos e qualquer sequencia longa sem separador.
@@ -76,7 +86,13 @@ class VlmRequisicaoError(VlmClientError):
         self.status = status
 
 
-class PrazoMissaoExcedido(VlmClientError):
+class VlmEncerraMissao(VlmClientError):
+    """Base das falhas do cliente que ENCERRAM a missao (prazo estourado, VLM indisponivel). Quem captura
+    `VlmClientError`/`Exception` em volta de uma chamada ao VLM deve fazer `except VlmEncerraMissao: raise` antes,
+    para elas nunca virarem "a tool falhou" e o drone seguir voando (#68, guardiao 5)."""
+
+
+class PrazoMissaoExcedido(VlmEncerraMissao):
     """O orcamento de tempo da missao estourou antes/durante uma tentativa ou backoff (#63 item 2).
 
     `motivo` e o texto da guarda do prazo (base simulacao ou parede)."""
@@ -86,7 +102,7 @@ class PrazoMissaoExcedido(VlmClientError):
         self.motivo = motivo
 
 
-class VlmIndisponivelError(VlmClientError):
+class VlmIndisponivelError(VlmEncerraMissao):
     """Provedor fora do ar (5xx/timeout/conexao) mesmo apos retentativas e rotacao de chave/backend.
 
     `tipo` e o desfecho da ultima tentativa (`http_503`, `timeout`, `url_error`).
@@ -216,14 +232,22 @@ class VlmClient:
             except Exception:  # noqa: BLE001 - publicar nao pode derrubar a chamada
                 log.exception("on_event do pool falhou")
 
-    def _redigir(self, texto: str) -> str:
-        """Tira valores de chave de qualquer texto que vire log/erro (provedores as ecoam em 401): as chaves
-        configuradas por igualdade e qualquer token com aparencia de chave por padrao (`redigir_segredos`)."""
-        for b in self._backends:
-            for k in b.api_keys:
-                if k and k in texto:
-                    texto = texto.replace(k, SEGREDO_REDIGIDO)
-        return redigir_segredos(texto)
+    def redigir(self, texto: str) -> str:
+        """Tira valores de chave de qualquer texto que vire log/erro/status (provedores as ecoam em 401).
+
+        1. as chaves configuradas, por igualdade/contido (qualquer tamanho, mesmo curtas demais para o padrao);
+        2. por PREFIXO: um token (>= `PREFIXO_CHAVE_MIN` caracteres) que seja o comeco de uma chave configurada;
+        3. qualquer token com aparencia de chave (`redigir_segredos`)."""
+        texto = str(texto)
+        chaves = [k for b in self._backends for k in b.api_keys if k]
+        for k in sorted(chaves, key=len, reverse=True):
+            texto = texto.replace(k, SEGREDO_REDIGIDO)
+
+        def _por_prefixo(m: re.Match[str]) -> str:
+            t = m.group(0)
+            return SEGREDO_REDIGIDO if len(t) >= PREFIXO_CHAVE_MIN and any(k.startswith(t) for k in chaves) else t
+
+        return redigir_segredos(re.sub(r"[A-Za-z0-9_\-]+", _por_prefixo, texto))
 
     def _checar_prazo(self) -> None:
         """Levanta `PrazoMissaoExcedido` se a guarda do prazo (quando ligada) diz que estourou."""
@@ -256,11 +280,11 @@ class VlmClient:
         erros_chave: dict[str, dict[str, int]] = {}
         for a in self.attempts:
             por_tipo.setdefault(a["kind"], []).append(a["ms"])
-            if a["outcome"] != "ok":
+            if a["outcome"] != DESFECHO_OK:
                 erros[a["outcome"]] = erros.get(a["outcome"], 0) + 1
                 por = erros_chave.setdefault(f"{a['backend']}:{a['key']}", {})
                 por[a["outcome"]] = por.get(a["outcome"], 0) + 1
-        ok = [a for a in self.attempts if a["outcome"] == "ok"]
+        ok = [a for a in self.attempts if a["outcome"] == DESFECHO_OK]
         backends_usados = list(dict.fromkeys(a["backend"] for a in ok))
         modelos_usados = list(dict.fromkeys(a["model"] for a in ok))
         trocas_chave = trocas_backend = 0
@@ -482,13 +506,15 @@ class VlmClient:
             )
         assert ultimo is not None
         if isinstance(ultimo, _FalhaInfra):
+            # a ULTIMA falha (retentativas esgotadas) pode ter cruzado o prazo: a causa e o tempo, nao o provedor (#68)
+            self._checar_prazo()
             raise VlmIndisponivelError(
-                f"VLM indisponivel ({ultimo.tipo}): {self._redigir(ultimo.detail)} "
+                f"VLM indisponivel ({ultimo.tipo}): {self.redigir(ultimo.detail)} "
                 f"(retentativas e rotacao esgotadas apos {tentativas} chave(s)/backend(s) tentado(s))",
                 ultimo.tipo,
             )
         raise VlmClientError(
-            f"VLM HTTP {ultimo.status}: {self._redigir(ultimo.detail)} "
+            f"VLM HTTP {ultimo.status}: {self.redigir(ultimo.detail)} "
             f"(pool esgotado apos {tentativas} tentativa(s); quarentena: {sorted(self.chaves_em_quarentena())})"
         )
 
@@ -508,6 +534,13 @@ class VlmClient:
                 self._dormir(espera)
         raise AssertionError("inalcancavel")  # pragma: no cover
 
+    def _timeout_da_requisicao(self, backend: VlmBackend) -> float:
+        """`min(timeout do backend, prazo restante da missao)`: a requisicao nunca ultrapassa o orcamento (#68)."""
+        restante = self.prazo_restante() if self.prazo_restante is not None else None
+        if restante is None:
+            return backend.timeout_sec
+        return min(backend.timeout_sec, max(float(restante), TIMEOUT_MIN_S))
+
     def _tentativa(self, backend: VlmBackend, key: int, body: dict[str, Any], kind: str) -> dict[str, Any]:
         """Uma tentativa HTTP com a chave `key` do backend."""
         req = urllib.request.Request(
@@ -520,26 +553,27 @@ class VlmClient:
             method="POST",
         )
         t0 = time.monotonic()
-        outcome = "erro_inesperado"  # `ok` so depois de validar a resposta (#63 item 5)
+        outcome = DESFECHO_ERRO_INESPERADO  # `ok` so depois de validar a resposta (#63 item 5)
         try:
-            with urllib.request.urlopen(req, timeout=backend.timeout_sec) as resp:
+            with urllib.request.urlopen(req, timeout=self._timeout_da_requisicao(backend)) as resp:
                 raw = resp.read().decode("utf-8")
             try:
                 data = json.loads(raw)
             except json.JSONDecodeError as exc:
-                outcome = "resposta_nao_json"
+                outcome = DESFECHO_RESPOSTA_NAO_JSON
                 # sem corpo bruto: a mensagem vai a /v2/status e ao log (#63 item 3)
                 raise VlmClientError(f"VLM respondeu algo que nao e JSON ({len(raw)} bytes; corpo omitido)") from exc
             try:
                 self.assistant_message(data)
-            except VlmClientError:
-                outcome = "resposta_invalida"
-                raise
-            outcome = "ok"
+            except VlmClientError as exc:
+                outcome = DESFECHO_RESPOSTA_INVALIDA
+                # a forma da resposta vai a /v2/status: nomes de campo podem conter a chave configurada (#68)
+                raise VlmClientError(self.redigir(str(exc))) from exc
+            outcome = DESFECHO_OK
             return data
         except urllib.error.HTTPError as exc:
             outcome = f"http_{exc.code}"
-            detail = self._redigir(self._ler_corpo_erro(exc))
+            detail = self.redigir(self._ler_corpo_erro(exc))
             if exc.code in HTTP_ROTACIONA:
                 retry = None
                 try:

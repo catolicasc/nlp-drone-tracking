@@ -32,7 +32,7 @@ from .tool_defs import (
     ERRO_SEM_IMAGEM,
     VISUAL_VLM_TOOLS,
 )
-from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmIndisponivelError
+from .vlm_client import VlmClient, VlmEncerraMissao
 from .waits import esperar
 from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector
 
@@ -238,10 +238,15 @@ class V2RosTools:
         return False, ""
 
     def deadline_remaining(self) -> float | None:
-        """Segundos que restam do orcamento da missao (base do relogio da missao); None sem orcamento."""
-        if self._mission_t0_mono is None or self._mission_deadline_s is None:
+        """Segundos que restam: o MENOR entre o orcamento (base do relogio da missao) e o teto de parede; None antes
+        de `start_mission`."""
+        if self._mission_t0_mono is None:
             return None
-        return self._mission_deadline_s - self.mission_elapsed()[0]
+        # o mesmo orcamento de `deadline_exceeded`: o menor entre o que resta do orcamento e o do teto de parede
+        restos = [self._mission_wall_cap_s - (time.monotonic() - self._mission_t0_mono)]
+        if self._mission_deadline_s is not None:
+            restos.append(self._mission_deadline_s - self.mission_elapsed()[0])
+        return min(restos)
 
     def _mark_search(self) -> float:
         """Inicio de uma busca/varredura: devolve o t0 monotonico (o que `_safety_status` recebe) e guarda
@@ -280,14 +285,15 @@ class V2RosTools:
             result = handler(args)
             self._memory.add_action(f"{name}({args}) -> {result[:220]}")
             return result
-        except (VlmIndisponivelError, PrazoMissaoExcedido):
-            raise  # VLM fora do ar / prazo estourado nao viram "tool falhou": o agente encerra a missao (#62, #63)
+        except VlmEncerraMissao:
+            raise  # VLM fora do ar / prazo estourado nao viram "tool falhou": o agente encerra a missao (#62, #63, #68)
         except Exception as exc:  # noqa: BLE001
-            erro: dict[str, Any] = {"ok": False, "error": str(exc)}
+            texto_erro = self._vlm.redigir(str(exc))  # o erro vira tool_result e vai de volta ao VLM: sem chave (#68)
+            erro: dict[str, Any] = {"ok": False, "error": texto_erro}
             if name in DETECTION_TOOLS:  # excecao tambem segue o contrato estavel das tools de deteccao
                 erro = self._contrato(**erro)
             result = json.dumps(erro, ensure_ascii=False)
-            self._memory.add_action(f"{name} FAILED: {exc}")
+            self._memory.add_action(f"{name} FAILED: {texto_erro}")
             return result
 
     def _on_state(self, msg: State) -> None:
@@ -1213,7 +1219,7 @@ class V2RosTools:
                 ensure_ascii=False,
             )
         self._stream_setpoints = False
-        r = self._set_mode_confirmado("AUTO.LAND")
+        r = self._set_mode_confirmado(MODO_LAND)
         self._wait(1.0)
         return json.dumps(
             {
@@ -1229,8 +1235,11 @@ class V2RosTools:
     def safe_abort(self, args: dict[str, Any]) -> str:
         """Aborto por condição de segurança: para setpoints, tenta RTL e cai para LAND.
 
-        `ok` so e verdadeiro se RTL ou LAND foi ACEITO; se os dois foram recusados, `ok=false` e
-        `abort_recusado=true` (a missao encerra, mas nao como pouso de seguranca bem-sucedido).
+        `ok` so e verdadeiro se RTL ou LAND foi CONFIRMADO em `/mavros/state` (desde #63): aceito pelo servico nao
+        basta. Sem nenhum modo confirmado (recusado, excecao do servico ou aceito sem confirmacao) `ok=false` e
+        `abort_recusado=true` (nome historico: cobre os tres casos; a missao encerra, mas nao como pouso de seguranca).
+        Quem distingue recusado de aceito-sem-confirmacao e o manifest, pelos campos `rtl_aceito`/`land_aceito`
+        deste resultado (`resultado.termino`: `abort_recusado` x `abort_nao_confirmado`).
         """
         reason = str(args.get("reason", "condição de segurança acionada"))
         self._memory.add_action(f"SAFE_ABORT: {reason}")

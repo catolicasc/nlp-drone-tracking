@@ -185,6 +185,12 @@ três formas: evento `vlm_failover` em `/v2/status` (`chave_trocada` / `backend_
 - A telemetria por tentativa (`vlm_attempts`) leva `kind`, `outcome`, `ms`, `backend`, `key`
   (índice) e `model`; nenhum valor de chave aparece em estatística, evento, `repr` ou mensagem de
   erro (o detalhe devolvido pelo provedor é redigido antes de virar log).
+- Vocabulário de `vlm_attempts[].outcome` (constantes `DESFECHO_*` em `vlm_client.py`; infra = `http_5xx`,
+  `timeout`, `url_error`): `ok` (só depois de validar a resposta) | `http_<código>` (429/401 rotacionam a chave;
+  5xx é infra; os demais 4xx sobem) | `timeout` | `url_error` (conexão, reset, SSL, desconexão) |
+  `resposta_nao_json` | `resposta_invalida` (200 sem `choices[0].message`) | `erro_inesperado` (valor
+  inicial de uma tentativa: sobra se uma exceção fora das tratadas, p.ex. `KeyboardInterrupt` ou bug, interromper a
+  tentativa antes de qualquer desfecho; não é falha do provedor nem de infra).
 
 Testes: `tests/test_vlm_client.py` (servidor HTTP local fake: 429/401 → próxima chave, todas 429 →
 fallback registrado, quarentena, backoff, chaves fora dos logs; 503 → retentativa 2/4/8 s → rotação →
@@ -221,10 +227,14 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   pessoa estática real **e** missão dentro do orçamento (`config.orcamento_s`, 600 s na
   base de tempo da run). `sucesso_agente` guarda o que o VLM declarou, para medir a divergência.
 - **`termino`** olha o **resultado** das tools (`ok=true`), não só o nome: `complete_task`
-  (executado com `ok`) | `land_seguranca` (`safe_abort` com `ok`) | `abort_recusado` (RTL e
-  LAND recusados) | `falha_decolagem` | `timeout_passos` | `timeout_tempo` (orçamento ou
+  (executado com `ok`) | `land_seguranca` (`safe_abort` com `ok`: RTL ou LAND **confirmado** em `/mavros/state`) |
+  `abort_nao_confirmado` (`safe_abort`, nenhum modo confirmado, mas ao menos um comando **aceito** pelo serviço) |
+  `abort_recusado` (`safe_abort`, nenhum comando aceito: recusado ou exceção do serviço; também o aborto declarado sem
+  `tool_result` legível) | `falha_decolagem` | `timeout_passos` | `timeout_tempo` (orçamento ou
   `finished.timeout="tempo"`) | `sem_tool_call` | `erro`. `complete_task` com argumentos
-  inválidos devolve `ok=false` e **não** encerra a missão.
+  inválidos devolve `ok=false` e **não** encerra a missão. **Mudança de semântica (#63, 2026-12-03):** antes,
+  `land_seguranca` significava RTL/LAND *aceito* pelo serviço; desde a #63 é *confirmado* no PX4, e o aceito sem
+  confirmação passou a `abort_nao_confirmado` (#68). Nenhuma run gravada (c01) tem aborto.
 - **Confirmação elegível** (por observação positiva, com a pose **medida** do próprio frame,
   nunca `observations[-1]` nem o setpoint): `vlm_only`/`hybrid` exigem `vlm_confirmed=true`
   (o parser do VLM exige `found` **booleano JSON** — `true`/`false`; `"yes"`, `"sim"`, `1`, `"true"`
@@ -318,24 +328,35 @@ sucesso=false`, contando como fracasso da condição (viés contra `vlm_only`/`h
   (`action="AUTO.LAND (fallback)"`). `ok` só é verdadeiro com o **modo observado** no PX4
   (`confirmado_px4`); `aceito_pelo_servico` e `confirmado_px4` (da ação usada) vão separados, junto de
   `rtl_*`/`land_*` (`*_aceito`, `*_confirmado_px4`, `*_erro_servico`). Sem confirmação de nenhum dos dois:
-  `action="nenhuma: RTL e LAND nao confirmados"`, `ok=false`, `abort_recusado=true`.
+  `action="nenhuma: RTL e LAND nao confirmados"`, `ok=false`, `abort_recusado=true` no resultado da tool (nome
+  histórico: cobre recusado, exceção do serviço e aceito sem confirmação). O **manifest** distingue os casos em
+  `resultado.termino` pelos campos `rtl_aceito`/`land_aceito`: `abort_nao_confirmado` x `abort_recusado`.
 - **Prazo da missão dentro das retentativas** (`VlmClient.guarda_prazo`/`prazo_restante`, ligadas pelo agente):
   o cliente confere o orçamento antes de cada tentativa e antes/depois de cada backoff (espera limitada ao
-  prazo restante) e levanta `PrazoMissaoExcedido`; o agente também reconfere antes de despachar **cada** tool.
+  prazo restante) e levanta `PrazoMissaoExcedido`; o agente também reconfere antes de despachar **cada** tool. O timeout de cada
+  requisição HTTP é `min(timeout do backend, prazo restante)` (piso 0,05 s), e a **última** falha de infra, esgotadas as
+  retentativas, reavalia o prazo: se ele cruzou, a causa é o tempo e vale `timeout_tempo`, não `infra_vlm`/`safe_abort`.
+  `prazo_restante` é o menor entre o orçamento (base do relógio da missão) e o teto de parede.
   Ao exceder: evento `timeout_tempo` com `motivo` e `base` (`simulacao`/`parede`), `mission_stats` (desfechos
   VLM preservados) e `finished.timeout="tempo"`; nenhuma tool roda depois do prazo.
 - **Sem corpo bruto nem chave em `/v2/status`**: resposta HTTP 200 malformada (JSON sem `choices`, corpo não-JSON)
-  gera diagnóstico só com tamanho/nomes de campo; todo texto de erro passa por `redigir_segredos` (chaves
-  configuradas e qualquer token com aparência de chave: `sk-…`, `AIza…`, `Bearer …`, sequências longas), inclusive
-  o `error` publicado pelo agente.
+  gera diagnóstico só com tamanho/nomes de campo. A redação (`VlmClient.redigir`) troca as chaves configuradas
+  (igualdade, contida em um token ou **prefixo** de ≥ 6 caracteres de uma chave) e, por `redigir_segredos`, qualquer
+  token com aparência de chave (`sk-…`, `AIza…`, `Bearer …`, sequências longas); vale também para os nomes de campo
+  do JSON malformado. É aplicada em **um ponto de saída**, `_publish_status` do agente (tópico e log), no erro de
+  tool de `ros_tools.execute` (que volta ao VLM como `tool_result`) e no aviso do aborto.
 - **Infra antes do modo JSON**: o texto `does not support tools` só aciona a troca de protocolo em
-  `VlmRequisicaoError` 4xx; `VlmIndisponivelError` e `PrazoMissaoExcedido` sobem antes disso.
+  `VlmRequisicaoError` 4xx; `VlmEncerraMissao` (base de `VlmIndisponivelError` e `PrazoMissaoExcedido`) sobe antes disso, e `ros_tools.execute`
+  também a propaga em vez de devolver `{"ok": false}`.
 - **Transporte**: `RemoteDisconnected`, reset e timeout (na abertura **ou** na leitura do corpo, inclusive do 5xx)
   são infra (`url_error`/`timeout`; o 5xx já conhecido é mantido); `outcome="ok"` só depois de validar a resposta.
-- **Reconstrução**: sem o manifest anterior e com evidência de `/clock` (`_ts`), `config.clock` leva
-  `telemetria_ausente=true` e o relógio sai `indeterminado` (`problema="sem_telemetria"`, motivo
-  `clock_sim: sem_telemetria …`, run inválida); com o manifest anterior vale o limite inclusivo de 10 s. Motivo
-  `ground_truth: …` do manifest anterior é repassado como `gt_problema`; a `condicao` vem do manifest anterior,
+- **Reconstrução**: sem o manifest anterior e com evidência de `/clock` (`_ts` de `started` **ou** do terminal),
+  `config.clock` leva `reconstruido_sem_telemetria=true` e o relógio sai `indeterminado` (`problema="sem_telemetria"`,
+  motivo `clock_sim: sem_telemetria …`, run inválida); o campo é **preservado** ao reconstruir de novo um manifest já
+  reconstruído; com o manifest anterior e telemetria vale o limite inclusivo de 10 s. Um `/clock` iniciado depois de
+  `started` (só `t1_sim`) não vira base de parede. Em manifest anterior à #66, os motivos `ground_truth: …` do
+  manifest anterior só são repassados como `gt_problema` se o builder **não** os recalcula (ausente, spawn e sem
+  pessoas são recalculados: GT presente agora deixa de invalidar); a `condicao` vem do manifest anterior,
   do `started` ou de `--condicao` (nunca adivinhada do `perception_mode`).
 - **`agl_min_m`**: o recorder arredonda o range a 3 casas **antes** de pontuar, a mesma precisão do
   `range_down.csv` (0,2996 m → 0,3 m nos dois caminhos). `range_down.csv` **legado** gravado antes disso já
