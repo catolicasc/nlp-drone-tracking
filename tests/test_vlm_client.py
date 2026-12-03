@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
-from v2_vlm_drone.vlm_client import VlmClient, VlmClientError, VlmConfig  # noqa: E402
+from v2_vlm_drone.vlm_client import VlmBackend, VlmClient, VlmClientError, VlmConfig  # noqa: E402
 
 OK_BODY = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
 
@@ -25,8 +25,9 @@ OK_BODY = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
 class FakeServer:
     """Responde conforme um roteiro (lista de (status, corpo|None, atraso_s)); registra cabecalhos recebidos."""
 
-    def __init__(self, roteiro):
+    def __init__(self, roteiro=(), regra=None):
         self.roteiro = list(roteiro)
+        self.regra = regra  # (token, corpo) -> (status, resp, atraso[, cabecalhos]); vence o roteiro
         self.requisicoes: list[dict] = []
         outer = self
 
@@ -34,10 +35,17 @@ class FakeServer:
             def do_POST(self):  # noqa: N802
                 n = int(self.headers.get("Content-Length", 0))
                 corpo = json.loads(self.rfile.read(n) or b"{}")
-                outer.requisicoes.append({"auth": self.headers.get("Authorization"), "body": corpo})
-                status, resp, atraso = outer.roteiro.pop(0) if outer.roteiro else (200, OK_BODY, 0)
+                auth = self.headers.get("Authorization") or ""
+                outer.requisicoes.append({"auth": auth, "body": corpo})
+                if outer.regra:
+                    r = outer.regra(auth.removeprefix("Bearer "), corpo)
+                else:
+                    r = outer.roteiro.pop(0) if outer.roteiro else (200, OK_BODY, 0)
+                status, resp, atraso, *resto = r
                 time.sleep(atraso)
                 self.send_response(status)
+                for k, v in (resto[0] if resto else {}).items():
+                    self.send_header(k, v)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 if isinstance(resp, (dict, list)):
@@ -60,8 +68,8 @@ class FakeServer:
 def fake():
     servers = []
 
-    def make(roteiro):
-        s = FakeServer(roteiro)
+    def make(roteiro=(), regra=None):
+        s = FakeServer(roteiro, regra)
         servers.append(s)
         return s
 
@@ -129,3 +137,225 @@ def test_conexao_recusada_conta_como_url_error():
     with pytest.raises(VlmClientError):
         c.chat(MSG)
     assert c.calls == 1 and c.attempts[0]["outcome"] == "url_error"
+
+
+# ---------------------------------------------------------------- pool de chaves e fallback (issue #38)
+
+class Relogio:
+    """Relogio e sleep falsos: a quarentena e o backoff ficam deterministicos e sem espera real."""
+
+    def __init__(self):
+        self.t = 1000.0
+        self.dormiu: list[float] = []
+
+    def agora(self):
+        return self.t
+
+    def dorme(self, s):
+        self.dormiu.append(s)
+        self.t += s
+
+
+def pool(url, chaves, *, fallbacks=(), rel=None, quarentena=300.0, eventos=None, model="gemini-x"):
+    rel = rel or Relogio()
+    cfg = VlmConfig(
+        api_base=url, api_key=chaves[0], model=model, timeout_sec=5.0, api_keys_extra=tuple(chaves[1:]),
+        fallbacks=tuple(fallbacks), quarantine_s=quarentena, backoff_s=0.5, backoff_max_s=2.0,
+    )
+    c = VlmClient(cfg, sleep=rel.dorme, clock=rel.agora, on_event=(eventos.append if eventos is not None else None))
+    return c, rel
+
+
+def esgotada(chaves_ruins, status=429):
+    """Servidor onde as chaves em `chaves_ruins` recebem `status`; as demais, 200."""
+    return lambda tok, corpo: (status, {"error": {"message": f"quota exceeded for {tok}"}}, 0) if tok in chaves_ruins else (200, OK_BODY, 0)
+
+
+@pytest.mark.parametrize("status", [429, 401])
+def test_pool_429_ou_401_rotaciona_para_a_proxima_chave_com_backoff(fake, status):
+    srv = fake(regra=esgotada({"KEY-A"}, status))
+    c, rel = pool(srv.url, ["KEY-A", "KEY-B", "KEY-C"])
+    c.chat(MSG)
+    assert [r["auth"] for r in srv.requisicoes] == ["Bearer KEY-A", "Bearer KEY-B"]
+    assert [(a["key"], a["outcome"]) for a in c.attempts] == [(0, f"http_{status}"), (1, "ok")]
+    assert rel.dormiu == [0.5]  # backoff curto entre a chave rejeitada e a proxima
+    st = c.stats()
+    assert st["vlm_trocas_chave"] == 1 and st["vlm_trocas_backend"] == 0 and st["vlm_backend_trocado"] is False
+    assert st["vlm_backend_usado"] == "primary" and st["vlm_chaves_usadas"] == [1]
+    assert st["vlm_erros_por_chave"] == {"primary:0": {f"http_{status}": 1}} and st["vlm_calls"] == 2
+
+
+def test_pool_chave_rejeitada_fica_em_quarentena_e_volta_depois_de_n_minutos(fake):
+    srv = fake(regra=esgotada({"KEY-A"}))
+    eventos: list = []
+    c, rel = pool(srv.url, ["KEY-A", "KEY-B"], quarentena=300.0, eventos=eventos)
+    c.chat(MSG)
+    assert c.chaves_em_quarentena() == {"primary:0": 299.5}  # 300 s menos o backoff de 0,5 s ja dormido
+    srv.requisicoes.clear()
+    c.chat(MSG)
+    c.chat(MSG)
+    assert [r["auth"] for r in srv.requisicoes] == ["Bearer KEY-B", "Bearer KEY-B"]  # nem tenta a chave esgotada
+    # passados 300 s a chave A fica elegivel; como a B continua boa e e a "sticky", a A so volta quando a B falhar
+    rel.t += 301
+    assert c.chaves_em_quarentena() == {}
+    srv.regra = esgotada({"KEY-B"})
+    srv.requisicoes.clear()
+    c.chat(MSG)
+    assert [r["auth"] for r in srv.requisicoes] == ["Bearer KEY-B", "Bearer KEY-A"]
+    assert [e["tipo"] for e in eventos] == ["chave_trocada", "chave_trocada"]
+    assert eventos[0] == {"tipo": "chave_trocada", "backend": "primary", "de": 0, "para": 1, "http": 429}
+
+
+def test_pool_retry_after_maior_que_a_quarentena_prevalece(fake):
+    srv = fake(regra=lambda tok, b: (429, {"error": "x"}, 0, {"Retry-After": "900"}) if tok == "KEY-A" else (200, OK_BODY, 0))
+    c, _ = pool(srv.url, ["KEY-A", "KEY-B"], quarentena=60.0)
+    c.chat(MSG)
+    assert c.chaves_em_quarentena() == {"primary:0": 899.5}
+
+
+def test_pool_todas_429_vai_para_o_fallback_e_registra_a_troca(fake):
+    primario = fake(regra=esgotada({"KEY-A", "KEY-B"}))
+    reserva = fake(regra=lambda tok, b: (200, {"choices": [{"message": {"role": "assistant", "content": "da reserva"}}]}, 0))
+    fb = VlmBackend(nome="fallback_0", api_base=reserva.url, api_keys=("OPENAI-KEY",), model="gpt-4o-mini", timeout_sec=5.0)
+    eventos: list = []
+    c, rel = pool(primario.url, ["KEY-A", "KEY-B"], fallbacks=[fb], eventos=eventos)
+    r = c.chat(MSG, kind="visao")
+    assert VlmClient.assistant_message(r)["content"] == "da reserva"
+    # o fallback recebeu o MODELO do fallback e a chave do fallback (nao as do pool)
+    assert reserva.requisicoes[0]["auth"] == "Bearer OPENAI-KEY" and reserva.requisicoes[0]["body"]["model"] == "gpt-4o-mini"
+    assert [q["body"]["model"] for q in primario.requisicoes] == ["gemini-x", "gemini-x"]
+    st = c.stats()
+    assert st["vlm_backend_trocado"] is True and st["vlm_backend_usado"] == "fallback_0"
+    assert st["vlm_modelos_usados"] == ["gpt-4o-mini"] and st["vlm_trocas_backend"] == 1 and st["vlm_trocas_chave"] == 1
+    assert st["vlm_calls"] == 3 and st["vlm_calls_vision"] == 3
+    assert [a["outcome"] for a in c.attempts] == ["http_429", "http_429", "ok"]
+    tipos = [e["tipo"] for e in eventos]
+    assert tipos == ["chave_trocada", "backend_trocado"]  # nunca silencioso
+    assert eventos[1]["para"] == "fallback_0" and eventos[1]["modelo"] == "gpt-4o-mini"
+    # as chamadas seguintes vao direto ao fallback (chaves do pool em quarentena) sem novo 429
+    primario.requisicoes.clear()
+    c.chat(MSG)
+    assert primario.requisicoes == [] and len(reserva.requisicoes) == 2 and [e["tipo"] for e in eventos] == tipos
+    # quarentena vencida e primario voltou: o retorno tambem e anunciado
+    primario.regra = lambda tok, b: (200, OK_BODY, 0)
+    rel.t += 301
+    c.chat(MSG)
+    assert c.attempts[-1]["backend"] == "primary" and eventos[-1]["tipo"] == "backend_trocado" and eventos[-1]["para"] == "primary"
+
+
+def test_pool_e_fallback_esgotados_falham_com_erro_claro_sem_vazar_chaves(fake):
+    primario = fake(regra=esgotada({"KEY-A", "KEY-B"}, 429))
+    reserva = fake(regra=esgotada({"OPENAI-KEY"}, 401))
+    fb = VlmBackend(nome="fallback_0", api_base=reserva.url, api_keys=("OPENAI-KEY",), model="gpt-4o-mini", timeout_sec=5.0)
+    c, _ = pool(primario.url, ["KEY-A", "KEY-B"], fallbacks=[fb])
+    with pytest.raises(VlmClientError) as exc:
+        c.chat(MSG)
+    msg = str(exc.value)
+    assert "HTTP 401" in msg and "pool esgotado apos 3 tentativa(s)" in msg
+    # o provedor ecoou a chave no corpo do erro: nada disso pode sair em mensagem, stats, repr ou eventos
+    for segredo in ("KEY-A", "KEY-B", "OPENAI-KEY"):
+        assert segredo not in msg
+        assert segredo not in json.dumps(c.stats()) and segredo not in repr(c.config) and segredo not in repr(c._backends)
+        assert segredo not in json.dumps(c.eventos_pool)
+    # com tudo em quarentena e sem tentativas possiveis, o erro diz isso
+    with pytest.raises(VlmClientError, match="todas as chaves.*quarentena"):
+        c.chat(MSG)
+
+
+def test_pool_so_rotaciona_em_429_e_401_outros_erros_sobem_sem_trocar_de_chave(fake):
+    for status in (400, 500, 403):
+        srv = fake(regra=lambda tok, b, s=status: (s, {"error": "x"}, 0))
+        c, rel = pool(srv.url, ["KEY-A", "KEY-B"])
+        with pytest.raises(VlmClientError, match=f"HTTP {status}"):
+            c.chat(MSG)
+        assert len(srv.requisicoes) == 1 and rel.dormiu == [] and c.chaves_em_quarentena() == {}
+
+
+def test_backoff_cresce_e_tem_teto(fake):
+    srv = fake(regra=esgotada({"K1", "K2", "K3", "K4"}))
+    c, rel = pool(srv.url, ["K1", "K2", "K3", "K4", "K5"])
+    c.chat(MSG)
+    assert rel.dormiu == [0.5, 1.0, 2.0, 2.0]  # 0,5 -> 1 -> 2 -> teto de 2 s
+
+
+def test_quarentena_persiste_entre_missoes_mas_a_telemetria_zera(fake):
+    srv = fake(regra=esgotada({"KEY-A"}))
+    c, _ = pool(srv.url, ["KEY-A", "KEY-B"])
+    c.chat(MSG)
+    c.reset_stats()  # nova missao
+    assert c.calls == 0 and c.stats()["vlm_trocas_chave"] == 0 and c.eventos_pool == []
+    assert c.chaves_em_quarentena() == {"primary:0": 299.5}
+
+
+# ---------------------------------------------------------------- configuracao por ambiente
+ENV_LIMPO = ("LVLM_API_KEY", "LVLM_API_KEYS_EXTRA", "LVLM_API_BASE", "LVLM_MODEL", "LVLM_FALLBACKS", "OPENAI_API_KEY",
+             "OPENAI_API_BASE", "OPENAI_MODEL", "LVLM_KEY_QUARANTINE_S", "LVLM_KEY_BACKOFF_S", "LVLM_EXTRA_BODY",
+             "LVLM_MAX_TOKENS", "LVLM_TIMEOUT_S", "MINHA_CHAVE_RESERVA")
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    for k in ENV_LIMPO:
+        monkeypatch.delenv(k, raising=False)
+    return monkeypatch
+
+
+def test_from_env_monta_o_pool_com_extras_sem_vazios_nem_duplicatas(env):
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_API_KEYS_EXTRA", " k2, ,k3,k1 ,k2")
+    env.setenv("LVLM_API_BASE", "https://gen.example/v1/")
+    env.setenv("LVLM_MODEL", "gemini-2.5-flash")
+    env.setenv("LVLM_KEY_QUARANTINE_S", "120")
+    c = VlmClient.from_env()
+    assert c._backends[0].api_keys == ("k1", "k2", "k3") and c.config.quarantine_s == 120.0
+    assert c.describe() == [{"nome": "primary", "api_base": "https://gen.example/v1", "model": "gemini-2.5-flash", "chaves": 3}]
+    assert c.model == "gemini-2.5-flash" and len(c._backends) == 1  # sem fallback configurado
+
+
+def test_from_env_fallback_openai_so_quando_o_principal_e_outro(env):
+    env.setenv("LVLM_API_KEY", "local")
+    env.setenv("LVLM_API_BASE", "http://127.0.0.1:8000/v1")
+    env.setenv("OPENAI_API_KEY", "sk-reserva")
+    env.setenv("OPENAI_MODEL", "gpt-4.1-mini")
+    c = VlmClient.from_env()
+    assert [b.nome for b in c._backends] == ["primary", "fallback_0"]
+    fb = c._backends[1]
+    assert (fb.api_base, fb.model, fb.api_keys) == ("https://api.openai.com/v1", "gpt-4.1-mini", ("sk-reserva",))
+    assert fb.extra_body is None  # o extra_body do vLLM local nao vaza para o fallback
+    # legado: sem LVLM_API_KEY, OPENAI_API_KEY e o principal e nao ha fallback duplicado
+    env.delenv("LVLM_API_KEY")
+    c2 = VlmClient.from_env()
+    assert len(c2._backends) == 1 and c2._backends[0].api_keys == ("sk-reserva",)
+
+
+def test_from_env_lista_json_de_fallbacks_com_api_key_env(env):
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("MINHA_CHAVE_RESERVA", "r1,r2")
+    env.setenv("LVLM_FALLBACKS", json.dumps([
+        {"api_base": "https://b.example/v1", "model": "modelo-b", "api_key_env": "MINHA_CHAVE_RESERVA", "max_tokens": 500},
+        {"model": "modelo-c", "api_key": "c1"},
+    ]))
+    c = VlmClient.from_env()
+    assert [b.nome for b in c._backends] == ["primary", "fallback_0", "fallback_1"]
+    assert c._backends[1].api_keys == ("r1", "r2") and c._backends[1].max_tokens == 500
+    assert c._backends[2].api_base == "https://api.openai.com/v1" and c._backends[2].model == "modelo-c"
+    assert "r1" not in repr(c._backends[1]) and "c1" not in repr(c._backends[2])
+
+
+@pytest.mark.parametrize("valor,trecho", [
+    ("nao e json", "LVLM_FALLBACKS não é JSON"),
+    ('{"a": 1}', "lista JSON"),
+    ('["x"]', "não é um objeto"),
+    ('[{"model": "m"}]', "sem chave"),
+    ('[{"model": "m", "api_key_env": "VAZIA_XYZ"}]', "sem chave"),
+])
+def test_from_env_fallbacks_invalidos_falham_cedo(env, valor, trecho):
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_FALLBACKS", valor)
+    with pytest.raises(VlmClientError, match=trecho):
+        VlmClient.from_env()
+
+
+def test_from_env_sem_nenhuma_chave_falha(env):
+    with pytest.raises(VlmClientError, match="LVLM_API_KEY ou OPENAI_API_KEY"):
+        VlmClient.from_env()

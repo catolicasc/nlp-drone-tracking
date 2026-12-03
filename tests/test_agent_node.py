@@ -35,6 +35,11 @@ class VlmFalso:
         self.roteiro = list(roteiro)
         self.reset_stats()
 
+    on_event = None
+
+    def describe(self):
+        return [{"nome": "primary", "api_base": "http://x", "model": "m", "chaves": 1}]
+
     def reset_stats(self):
         self.calls, self.latencies_ms, self.attempts = 0, [], []
 

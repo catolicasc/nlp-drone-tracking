@@ -363,3 +363,24 @@ def test_isolamento_yolo_only_e_baseline_invalida_run_com_chamada_de_visao():
     assert _build(base)["valida"] is True
     base[-2] = {**base[-2], "vlm_calls": 1, "vlm_calls_planning": 1}
     assert "baseline sem VLM" in _build(base)["motivo_invalida"]
+
+
+def test_manifest_marca_backend_trocado_e_nao_vaza_chaves():
+    """#38: a run que usou o fallback fica marcada (`vlm.backend_trocado`) para a analise excluir/separar."""
+    ev = eventos_sucesso()
+    ev[0]["vlm_pool"] = [{"nome": "primary", "api_base": "https://g/v1", "model": "gemini", "chaves": 2},
+                         {"nome": "fallback_0", "api_base": "https://o/v1", "model": "gpt-4o-mini", "chaves": 1}]
+    ev[-2].update(vlm_backend_trocado=True, vlm_backend_usado="fallback_0", vlm_modelos_usados=["gpt-4o-mini"],
+                  vlm_trocas_chave=1, vlm_trocas_backend=1, vlm_chaves_usadas=[0],
+                  vlm_erros_por_chave={"primary:0": {"http_429": 2}},
+                  vlm_eventos_pool=[{"tipo": "backend_trocado", "de": "primary", "para": "fallback_0", "modelo": "gpt-4o-mini"}])
+    m = _build(ev)
+    v = m["vlm"]
+    assert v["backend_trocado"] is True and v["backend_usado"] == "fallback_0" and v["modelos_usados"] == ["gpt-4o-mini"]
+    assert (v["trocas_chave"], v["trocas_backend"], v["chaves_usadas"]) == (1, 1, [0])
+    assert v["erros_por_chave"] == {"primary:0": {"http_429": 2}} and v["eventos_pool"][0]["tipo"] == "backend_trocado"
+    assert m["config"]["vlm_pool"][1]["model"] == "gpt-4o-mini" and m["valida"] is True  # sinalizada, nao invalidada
+    limpo = _build(eventos_sucesso())["vlm"]
+    assert limpo["backend_trocado"] is False and limpo["trocas_chave"] == 0
+    sem_stats = _build([e for e in eventos_sucesso() if e["event"] != "mission_stats"])["vlm"]
+    assert sem_stats["backend_trocado"] is None and sem_stats["trocas_chave"] is None  # ausente != falso

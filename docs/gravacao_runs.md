@@ -49,6 +49,43 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 - Falha ao gravar o arquivo no app imprime `[ground_truth] ERRO` explícito (não derruba o
   simulador); o recorder então invalida as runs por GT ausente.
 
+## Pool de chaves do VLM e fallback declarado (issue #38)
+
+Chaves gratuitas (Gemini AI Studio, OpenAI de teste) esgotam a cota no meio de uma campanha.
+`VlmClient` (`vlm_client.py`) aceita um **pool** do mesmo provedor/modelo e um **fallback**
+explícito. Configuração no `.env` (as chaves ficam só lá; ver `.env.example`):
+
+| Variável | Papel |
+| --- | --- |
+| `LVLM_API_KEY` + `LVLM_API_KEYS_EXTRA` | pool do mesmo provedor/modelo (extras separadas por vírgula; vazios e duplicadas são ignorados) |
+| `LVLM_KEY_QUARANTINE_S` (300) / `LVLM_KEY_BACKOFF_S` (0,5) | quarentena da chave rejeitada / backoff entre chaves (dobra a cada troca, teto 5 s) |
+| `OPENAI_API_BASE` / `OPENAI_API_KEY` / `OPENAI_MODEL` | fallback OpenAI (só vale com `LVLM_API_KEY` definida; sem ela `OPENAI_API_KEY` é o backend principal, como antes) |
+| `LVLM_FALLBACKS` | lista JSON de fallbacks `{api_base, model, api_key \| api_key_env, max_tokens?, extra_body?}` (prefira `api_key_env`) |
+
+**Rotação.** HTTP 429 ou 401 → a chamada é refeita com a próxima chave (começa pela última que
+funcionou); a chave rejeitada fica em quarentena por `LVLM_KEY_QUARANTINE_S` (ou `Retry-After`,
+se maior) e a quarentena vale entre missões. Outros erros (400, 403, 5xx, timeout) **não** trocam
+de chave: sobem como antes (inclusive o 400 de "não suporta tools" que alterna o agente para o
+protocolo JSON). Com todas as chaves em quarentena e sem fallback a chamada falha com erro claro.
+
+**Fallback, nunca silencioso.** Só quando todas as chaves do pool falharam. O modelo do
+fallback **não é o do protocolo** (`LVLM_MODEL` é fixo no c01), então a troca é registrada de
+três formas: evento `vlm_failover` em `/v2/status` (`chave_trocada` / `backend_trocado`, só com
+**índices**), aviso no log e, no fim da missão, `mission_stats` → `manifest.vlm`:
+
+- `backend_trocado` (`true` se alguma resposta veio de backend de fallback), `backend_usado`,
+  `modelos_usados`, `trocas_chave`, `trocas_backend`, `chaves_usadas` (índices),
+  `erros_por_chave` (`"primary:0": {"http_429": 2}`), `eventos_pool`; e `config.vlm_pool`
+  (nome, `api_base`, modelo e nº de chaves de cada backend, vindo de `started`).
+- A run **não** é invalidada: a análise deve **excluir ou separar** as runs com
+  `vlm.backend_trocado=true` (trocar de chave dentro do mesmo modelo não é troca de backend).
+- A telemetria por tentativa (`vlm_attempts`) leva `kind`, `outcome`, `ms`, `backend`, `key`
+  (índice) e `model`; nenhum valor de chave aparece em estatística, evento, `repr` ou mensagem de
+  erro (o detalhe devolvido pelo provedor é redigido antes de virar log).
+
+Testes: `tests/test_vlm_client.py` (servidor HTTP local fake: 429/401 → próxima chave, todas 429 →
+fallback registrado, quarentena, backoff, chaves fora dos logs).
+
 ## Correlação de eventos por missão (issue #35)
 
 - O agente e o baseline publicam `mission_id` em **todos** os eventos da missão

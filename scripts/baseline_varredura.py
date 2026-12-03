@@ -58,6 +58,9 @@ class SemVlm:
         return {
             "vlm_calls": 0, "vlm_latencies_ms": [], "vlm_calls_planning": 0, "vlm_calls_vision": 0,
             "vlm_latencies_planning_ms": [], "vlm_latencies_vision_ms": [], "vlm_errors": {}, "vlm_attempts": [],
+            "vlm_backend_usado": None, "vlm_backends_usados": [], "vlm_modelos_usados": [], "vlm_trocas_chave": 0,
+            "vlm_trocas_backend": 0, "vlm_backend_trocado": False, "vlm_chaves_usadas": [], "vlm_erros_por_chave": {},
+            "vlm_eventos_pool": [],
         }
 
     @staticmethod

@@ -450,6 +450,7 @@ def build_manifest(
             "vlm_model": config.get("vlm_model") or started.get("model") or "",
             "yolo_model": config.get("yolo_model") or started.get("yolo_model") or "",
             "yolo_conf": started.get("yolo_conf"),
+            "vlm_pool": started.get("vlm_pool"),
             "yolo_confirm_vlm": started.get("yolo_confirm_vlm"),
             "limites": config.get("limites") or started.get("limits") or {},
             "max_steps": max_steps,
@@ -486,6 +487,16 @@ def build_manifest(
             "latencias_visao_ms": list(st.get("vlm_latencies_vision_ms") or []),
             "erros": dict(erros_vlm),
             "telemetria_ausente": stats is None,
+            # pool de chaves (issue #38): indices, nunca valores. `backend_trocado=true` => a run usou um
+            # backend/modelo de fallback: a analise deve EXCLUIR ou SEPARAR esta run.
+            "backend_trocado": bool(st.get("vlm_backend_trocado")) if stats else None,
+            "backend_usado": st.get("vlm_backend_usado") if stats else None,
+            "modelos_usados": list(st.get("vlm_modelos_usados") or []),
+            "trocas_chave": int(st.get("vlm_trocas_chave", 0) or 0) if stats else None,
+            "trocas_backend": int(st.get("vlm_trocas_backend", 0) or 0) if stats else None,
+            "chaves_usadas": list(st.get("vlm_chaves_usadas") or []),
+            "erros_por_chave": dict(st.get("vlm_erros_por_chave") or {}),
+            "eventos_pool": list(st.get("vlm_eventos_pool") or []),
         },
         "trajetoria": {"distancia_m": distancia_trajetoria(pose_rows), "arquivo": "pose.csv", "amostras": len(pose_rows)},
         "seguranca": {

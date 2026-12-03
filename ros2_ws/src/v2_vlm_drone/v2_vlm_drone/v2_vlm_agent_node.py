@@ -47,6 +47,8 @@ class V2VlmAgentNode(Node):
             raise
 
         self._memory = V2Memory()
+        # trocas de chave e de backend/modelo do pool viram eventos em /v2/status (nunca silenciosas)
+        self._vlm.on_event = lambda ev: self._publish_status({"event": "vlm_failover", **ev})
         self._status_pub = self.create_publisher(
             String,
             self.get_parameter("status_topic").get_parameter_value().string_value,
@@ -121,6 +123,7 @@ class V2VlmAgentNode(Node):
                 "event": "started",
                 "task": task,
                 "model": self._vlm.model,
+                "vlm_pool": self._vlm.describe(),
                 "max_steps": int(self.get_parameter("max_steps").value),
                 "limits": {
                     "min_alt_m": float(self.get_parameter("min_alt_m").value),

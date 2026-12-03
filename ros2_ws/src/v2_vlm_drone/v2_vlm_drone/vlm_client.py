@@ -1,58 +1,180 @@
-"""OpenAI-compatible VLM client for Oracle Vision V2."""
+"""OpenAI-compatible VLM client for Oracle Vision V2.
+
+Pool de chaves (issue #38): chaves gratuitas esgotam a cota no meio de uma campanha.
+
+* `LVLM_API_KEY` + `LVLM_API_KEYS_EXTRA` (separadas por virgula) formam um pool do MESMO
+  provedor/modelo. Em HTTP 429 (cota/rate limit) ou 401 a chamada e refeita com a proxima chave,
+  com backoff curto; a chave rejeitada fica em quarentena por `LVLM_KEY_QUARANTINE_S` (padrao 300 s).
+* Backends de fallback (`LVLM_FALLBACKS` em JSON ou `OPENAI_API_BASE`/`OPENAI_API_KEY`/`OPENAI_MODEL`)
+  so entram quando TODAS as chaves do pool falharam — e nunca em silencio: evento `vlm_failover`,
+  log de aviso e, em `stats()`, `vlm_backend_trocado=true` + backend/modelo usados + trocas.
+* Telemetria por tentativa carrega o INDICE da chave, nunca o valor. Valores de chave nao aparecem
+  em `repr`, estatisticas, eventos nem mensagens de erro.
+"""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+log = logging.getLogger(__name__)
+
+PRIMARY = "primary"
+# Codigos HTTP que indicam chave/cota (rotacionam); os demais erros sobem sem trocar de chave.
+HTTP_ROTACIONA = (429, 401)
 
 
 class VlmClientError(RuntimeError):
     pass
 
 
+class _ChaveRejeitada(Exception):
+    """429/401: a chave (nao o pedido) foi recusada. Interno ao pool."""
+
+    def __init__(self, status: int, detail: str, retry_after: float | None) -> None:
+        super().__init__(f"VLM HTTP {status}: {detail}")
+        self.status = status
+        self.detail = detail
+        self.retry_after = retry_after
+
+
+def _chat_url(api_base: str) -> str:
+    return api_base if api_base.endswith("/chat/completions") else f"{api_base}/chat/completions"
+
+
 @dataclass(frozen=True)
-class VlmConfig:
+class VlmBackend:
+    """Um provedor/modelo com seu pool de chaves (as chaves nunca aparecem no repr)."""
+
+    nome: str
     api_base: str
-    api_key: str
+    api_keys: tuple[str, ...] = field(repr=False)
     model: str
     timeout_sec: float = 120.0
     max_tokens: int | None = None
     extra_body: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class VlmConfig:
+    api_base: str
+    api_key: str = field(repr=False)
+    model: str = ""
+    timeout_sec: float = 120.0
+    max_tokens: int | None = None
+    extra_body: dict[str, Any] | None = None
+    api_keys_extra: tuple[str, ...] = field(default=(), repr=False)
+    fallbacks: tuple[VlmBackend, ...] = ()
+    quarantine_s: float = 300.0
+    backoff_s: float = 0.5
+    backoff_max_s: float = 5.0
+
+
+def _split_keys(valor: str | None) -> list[str]:
+    """`k1, k2,,k1` -> [k1, k2] (sem vazios nem duplicatas, ordem preservada)."""
+    out: list[str] = []
+    for k in (valor or "").split(","):
+        k = k.strip()
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
 class VlmClient:
-    def __init__(self, config: VlmConfig) -> None:
-        # Telemetria para o gravador de execucoes (v2_run_recorder). Conta TENTATIVAS HTTP
-        # (sucesso, erro HTTP, timeout, resposta invalida), nao so as respostas decodificadas:
-        # uma condicao com muitas falhas nao pode parecer mais economica (C11 do parecer).
+    def __init__(
+        self,
+        config: VlmConfig,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.config = config
+        self._sleep = sleep
+        self._clock = clock
+        self.on_event = on_event  # o agente publica os eventos do pool em /v2/status
+        chaves = [config.api_key, *config.api_keys_extra]
+        primario = VlmBackend(
+            nome=PRIMARY, api_base=config.api_base,
+            api_keys=tuple(dict.fromkeys(k for k in chaves if k)),
+            model=config.model, timeout_sec=config.timeout_sec, max_tokens=config.max_tokens,
+            extra_body=config.extra_body,
+        )
+        self._backends: list[VlmBackend] = [primario, *config.fallbacks]
+        self._sticky: dict[int, int] = {}  # backend -> indice da chave que funcionou por ultimo
+        self._quarentena: dict[tuple[int, int], float] = {}  # (backend, chave) -> libera em (clock)
+        self._ultimo_backend = 0  # backend que atendeu a ultima chamada (para anunciar trocas)
         self.reset_stats()
 
     # ------------------------------------------------------------ telemetria
     def reset_stats(self) -> None:
+        """Zera a telemetria da missao. A quarentena das chaves NAO zera (vale entre missoes)."""
         self.calls = 0  # tentativas HTTP, todos os tipos
         self.latencies_ms: list[float] = []
-        self.attempts: list[dict[str, Any]] = []  # {"kind", "outcome", "ms"}
+        self.attempts: list[dict[str, Any]] = []  # {"kind","outcome","ms","backend","key","model"}
+        self.eventos_pool: list[dict[str, Any]] = []
 
-    def _registrar(self, kind: str, outcome: str, ms: float) -> None:
+    def _registrar(self, kind: str, outcome: str, ms: float, backend: VlmBackend, key: int) -> None:
         self.calls += 1
         self.latencies_ms.append(ms)
-        self.attempts.append({"kind": kind, "outcome": outcome, "ms": ms})
+        self.attempts.append(
+            {"kind": kind, "outcome": outcome, "ms": ms, "backend": backend.nome, "key": key, "model": backend.model}
+        )
+
+    def _emitir(self, tipo: str, **campos: Any) -> None:
+        ev = {"tipo": tipo, **campos}
+        self.eventos_pool.append(ev)
+        log.warning("VLM pool: %s", ev)
+        if self.on_event is not None:
+            try:
+                self.on_event(ev)
+            except Exception:  # noqa: BLE001 - publicar nao pode derrubar a chamada
+                log.exception("on_event do pool falhou")
+
+    def _redigir(self, texto: str) -> str:
+        """Tira valores de chave de qualquer texto que vire log/erro (provedores as ecoam em 401)."""
+        for b in self._backends:
+            for k in b.api_keys:
+                if k and k in texto:
+                    texto = texto.replace(k, "[chave]")
+        return texto
+
+    def describe(self) -> list[dict[str, Any]]:
+        """Pool configurado, sem chaves: o que o `started` registra para auditoria."""
+        return [
+            {"nome": b.nome, "api_base": b.api_base, "model": b.model, "chaves": len(b.api_keys)}
+            for b in self._backends
+        ]
 
     def stats(self) -> dict[str, Any]:
-        """Campos de `mission_stats` (planejamento do agente x visao das tools; erros por desfecho)."""
-        por_tipo = {"planejamento": [], "visao": []}  # type: dict[str, list[float]]
+        """Campos de `mission_stats`: planejamento x visao, erros por desfecho e uso do pool."""
+        por_tipo: dict[str, list[float]] = {"planejamento": [], "visao": []}
         erros: dict[str, int] = {}
+        erros_chave: dict[str, dict[str, int]] = {}
         for a in self.attempts:
             por_tipo.setdefault(a["kind"], []).append(a["ms"])
             if a["outcome"] != "ok":
                 erros[a["outcome"]] = erros.get(a["outcome"], 0) + 1
+                por = erros_chave.setdefault(f"{a['backend']}:{a['key']}", {})
+                por[a["outcome"]] = por.get(a["outcome"], 0) + 1
+        ok = [a for a in self.attempts if a["outcome"] == "ok"]
+        backends_usados = list(dict.fromkeys(a["backend"] for a in ok))
+        modelos_usados = list(dict.fromkeys(a["model"] for a in ok))
+        trocas_chave = trocas_backend = 0
+        anterior: dict[str, Any] | None = None
+        for a in self.attempts:
+            if anterior is not None and a["backend"] != anterior["backend"]:
+                trocas_backend += 1
+            elif anterior is not None and a["key"] != anterior["key"]:
+                trocas_chave += 1
+            anterior = a
         return {
             "vlm_calls": int(self.calls),
             "vlm_latencies_ms": list(self.latencies_ms),
@@ -62,28 +184,30 @@ class VlmClient:
             "vlm_latencies_vision_ms": por_tipo["visao"],
             "vlm_errors": erros,
             "vlm_attempts": [dict(a) for a in self.attempts],
+            # pool de chaves / backend (issue #38): indices, nunca valores
+            "vlm_backend_usado": backends_usados[-1] if backends_usados else None,
+            "vlm_backends_usados": backends_usados,
+            "vlm_modelos_usados": modelos_usados,
+            "vlm_trocas_chave": trocas_chave,
+            "vlm_trocas_backend": trocas_backend,
+            "vlm_backend_trocado": any(b != PRIMARY for b in backends_usados),
+            "vlm_chaves_usadas": sorted({a["key"] for a in ok}),
+            "vlm_erros_por_chave": erros_chave,
+            "vlm_eventos_pool": [dict(e) for e in self.eventos_pool],
         }
 
+    # ------------------------------------------------------------ configuracao
     @classmethod
     def from_env(cls) -> VlmClient:
-        api_key = (
-            os.environ.get("LVLM_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        ).strip()
-        if not api_key:
-            raise VlmClientError(
-                "LVLM_API_KEY ou OPENAI_API_KEY não configurado."
-            )
+        legado = (os.environ.get("OPENAI_API_KEY") or "").strip()
+        principal = (os.environ.get("LVLM_API_KEY") or "").strip()
+        chaves = _split_keys(principal or legado) + _split_keys(os.environ.get("LVLM_API_KEYS_EXTRA"))
+        chaves = list(dict.fromkeys(chaves))
+        if not chaves:
+            raise VlmClientError("LVLM_API_KEY ou OPENAI_API_KEY não configurado.")
 
-        api_base = (
-            os.environ.get("LVLM_API_BASE")
-            or "https://api.openai.com/v1"
-        ).strip()
-        model = (
-            os.environ.get("LVLM_MODEL")
-            or "gpt-4o-mini"
-        ).strip()
+        api_base = (os.environ.get("LVLM_API_BASE") or "https://api.openai.com/v1").strip()
+        model = (os.environ.get("LVLM_MODEL") or "gpt-4o-mini").strip()
         timeout = float(os.environ.get("LVLM_TIMEOUT_S") or 120.0)
         # LVLM_MAX_TOKENS: limite de saída (modelos com raciocínio gastam tokens
         # antes da resposta). LVLM_EXTRA_BODY: JSON mesclado no corpo da requisição,
@@ -95,12 +219,60 @@ class VlmClient:
             extra_body = json.loads(extra_env) if extra_env else None
         except json.JSONDecodeError as exc:
             raise VlmClientError(f"LVLM_EXTRA_BODY não é JSON válido: {exc}") from exc
+
+        fallbacks = cls._fallbacks_do_env(
+            primario_base=api_base.rstrip("/"), primario_chaves=chaves, tem_lvlm_key=bool(principal), timeout=timeout,
+        )
         return cls(
             VlmConfig(
-                api_base=api_base.rstrip("/"), api_key=api_key, model=model,
+                api_base=api_base.rstrip("/"), api_key=chaves[0], model=model,
                 timeout_sec=timeout, max_tokens=max_tokens, extra_body=extra_body,
+                api_keys_extra=tuple(chaves[1:]), fallbacks=tuple(fallbacks),
+                quarantine_s=float(os.environ.get("LVLM_KEY_QUARANTINE_S") or 300.0),
+                backoff_s=float(os.environ.get("LVLM_KEY_BACKOFF_S") or 0.5),
             )
         )
+
+    @staticmethod
+    def _fallbacks_do_env(
+        *, primario_base: str, primario_chaves: list[str], tem_lvlm_key: bool, timeout: float
+    ) -> list[VlmBackend]:
+        out: list[VlmBackend] = []
+        bruto = (os.environ.get("LVLM_FALLBACKS") or "").strip()
+        if bruto:
+            try:
+                itens = json.loads(bruto)
+            except json.JSONDecodeError as exc:
+                raise VlmClientError(f"LVLM_FALLBACKS não é JSON válido: {exc}") from exc
+            if not isinstance(itens, list):
+                raise VlmClientError("LVLM_FALLBACKS deve ser uma lista JSON de objetos")
+            for i, item in enumerate(itens):
+                if not isinstance(item, dict):
+                    raise VlmClientError(f"LVLM_FALLBACKS[{i}] não é um objeto")
+                if item.get("api_key_env"):  # prefira apontar para uma variavel a gravar a chave no JSON
+                    chaves = _split_keys(os.environ.get(str(item["api_key_env"])))
+                else:
+                    chaves = _split_keys(str(item.get("api_key", "")))
+                if not chaves:
+                    raise VlmClientError(f"LVLM_FALLBACKS[{i}] sem chave (api_key ou api_key_env com valor)")
+                out.append(VlmBackend(
+                    nome=f"fallback_{len(out)}",
+                    api_base=str(item.get("api_base") or "https://api.openai.com/v1").rstrip("/"),
+                    api_keys=tuple(chaves), model=str(item.get("model") or "gpt-4o-mini"),
+                    timeout_sec=float(item.get("timeout_s") or timeout),
+                    max_tokens=int(item["max_tokens"]) if item.get("max_tokens") else None,
+                    extra_body=item.get("extra_body") if isinstance(item.get("extra_body"), dict) else None,
+                ))
+        # OPENAI_*: so e um fallback quando o principal e outro (LVLM_API_KEY definida); senao seria ele mesmo
+        openai_keys = _split_keys(os.environ.get("OPENAI_API_KEY"))
+        if tem_lvlm_key and openai_keys:
+            base = (os.environ.get("OPENAI_API_BASE") or "https://api.openai.com/v1").strip().rstrip("/")
+            if not (base == primario_base and openai_keys == primario_chaves):
+                out.append(VlmBackend(
+                    nome=f"fallback_{len(out)}", api_base=base, api_keys=tuple(openai_keys),
+                    model=(os.environ.get("OPENAI_MODEL") or "gpt-4o-mini").strip(), timeout_sec=timeout,
+                ))
+        return out
 
     @property
     def model(self) -> str:
@@ -112,9 +284,47 @@ class VlmClient:
 
     @property
     def chat_completions_url(self) -> str:
-        if self.config.api_base.endswith("/chat/completions"):
-            return self.config.api_base
-        return f"{self.config.api_base}/chat/completions"
+        return _chat_url(self.config.api_base)
+
+    # ------------------------------------------------------------ pool
+    def _ordem_chaves(self, b_idx: int) -> list[int]:
+        """Chaves do backend fora de quarentena, comecando pela ultima que funcionou."""
+        agora = self._clock()
+        n = len(self._backends[b_idx].api_keys)
+        inicio = self._sticky.get(b_idx, 0) % max(n, 1)
+        ordem: list[int] = []
+        for k in [(inicio + d) % n for d in range(n)]:
+            ate = self._quarentena.get((b_idx, k))
+            if ate is not None and ate > agora:
+                continue
+            self._quarentena.pop((b_idx, k), None)
+            ordem.append(k)
+        return ordem
+
+    def _quarentena_s(self, retry_after: float | None) -> float:
+        base = max(float(self.config.quarantine_s), 0.0)
+        return max(base, retry_after) if retry_after else base
+
+    def chaves_em_quarentena(self) -> dict[str, float]:
+        """`backend:indice` -> segundos restantes (so indices)."""
+        agora = self._clock()
+        return {
+            f"{self._backends[b].nome}:{k}": round(ate - agora, 1)
+            for (b, k), ate in sorted(self._quarentena.items()) if ate > agora
+        }
+
+    def _corpo(
+        self, backend: VlmBackend, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, temperature: float
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"model": backend.model, "messages": messages, "temperature": temperature}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        if backend.max_tokens:
+            body["max_tokens"] = backend.max_tokens
+        if backend.extra_body:
+            body.update(backend.extra_body)
+        return body
 
     def chat(
         self,
@@ -124,33 +334,69 @@ class VlmClient:
         temperature: float = 0.2,
         kind: str = "planejamento",
     ) -> dict[str, Any]:
-        """Uma tentativa HTTP. `kind`: `planejamento` (laco do agente) ou `visao` (tools que olham a imagem)."""
-        body: dict[str, Any] = {
-            "model": self.config.model,
-            "messages": messages,
-            "temperature": temperature,
-        }
-        if tools:
-            body["tools"] = tools
-            body["tool_choice"] = "auto"
-        if self.config.max_tokens:
-            body["max_tokens"] = self.config.max_tokens
-        if self.config.extra_body:
-            body.update(self.config.extra_body)
+        """Uma chamada logica: rotaciona chaves (429/401) e, esgotado o pool, usa o fallback declarado.
 
+        `kind`: `planejamento` (laco do agente) ou `visao` (tools que olham a imagem). Cada tentativa
+        HTTP entra na telemetria.
+        """
+        ultimo: _ChaveRejeitada | None = None
+        tentativas = 0
+        em_quarentena_total = True
+        for b_idx, backend in enumerate(self._backends):
+            ordem = self._ordem_chaves(b_idx)
+            if not ordem:
+                continue
+            em_quarentena_total = False
+            body = self._corpo(backend, messages, tools, temperature)
+            for pos, k in enumerate(ordem):
+                if pos > 0:
+                    self._sleep(min(self.config.backoff_s * (2 ** (pos - 1)), self.config.backoff_max_s))
+                tentativas += 1
+                try:
+                    data = self._tentativa(backend, k, body, kind)
+                except _ChaveRejeitada as rej:
+                    ultimo = rej
+                    self._quarentena[(b_idx, k)] = self._clock() + self._quarentena_s(rej.retry_after)
+                    if pos + 1 < len(ordem):
+                        self._emitir("chave_trocada", backend=backend.nome, de=k, para=ordem[pos + 1], http=rej.status)
+                    continue
+                self._sticky[b_idx] = k
+                if b_idx != self._ultimo_backend:  # nunca silencioso: troca de backend/modelo vira evento
+                    self._emitir(
+                        "backend_trocado", de=self._backends[self._ultimo_backend].nome, para=backend.nome,
+                        modelo=backend.model,
+                        motivo="chaves do backend anterior falharam (429/401) ou em quarentena"
+                        if b_idx > self._ultimo_backend else "backend principal voltou a responder",
+                    )
+                    self._ultimo_backend = b_idx
+                return data
+        if em_quarentena_total:
+            esp = self.chaves_em_quarentena()
+            raise VlmClientError(
+                f"VLM: todas as chaves dos {len(self._backends)} backend(s) estao em quarentena "
+                f"({len(esp)} chave(s); a primeira libera em {min(esp.values(), default=0):.0f}s)"
+            )
+        assert ultimo is not None
+        raise VlmClientError(
+            f"VLM HTTP {ultimo.status}: {self._redigir(ultimo.detail)} "
+            f"(pool esgotado apos {tentativas} tentativa(s); quarentena: {sorted(self.chaves_em_quarentena())})"
+        )
+
+    def _tentativa(self, backend: VlmBackend, key: int, body: dict[str, Any], kind: str) -> dict[str, Any]:
+        """Uma tentativa HTTP com a chave `key` do backend."""
         req = urllib.request.Request(
-            self.chat_completions_url,
+            _chat_url(backend.api_base),
             data=json.dumps(body).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.config.api_key}",
+                "Authorization": f"Bearer {backend.api_keys[key]}",
             },
             method="POST",
         )
         t0 = time.monotonic()
         outcome = "ok"
         try:
-            with urllib.request.urlopen(req, timeout=self.config.timeout_sec) as resp:
+            with urllib.request.urlopen(req, timeout=backend.timeout_sec) as resp:
                 raw = resp.read().decode("utf-8")
             try:
                 data = json.loads(raw)
@@ -165,7 +411,14 @@ class VlmClient:
             return data
         except urllib.error.HTTPError as exc:
             outcome = f"http_{exc.code}"
-            detail = exc.read().decode("utf-8", errors="replace")
+            detail = self._redigir(exc.read().decode("utf-8", errors="replace"))
+            if exc.code in HTTP_ROTACIONA:
+                retry = None
+                try:
+                    retry = float(exc.headers.get("Retry-After")) if exc.headers.get("Retry-After") else None
+                except (TypeError, ValueError):
+                    retry = None
+                raise _ChaveRejeitada(exc.code, detail[:300], retry) from exc
             raise VlmClientError(f"VLM HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             outcome = "timeout" if isinstance(exc.reason, (socket.timeout, TimeoutError)) else "url_error"
@@ -174,7 +427,7 @@ class VlmClient:
             outcome = "timeout"
             raise VlmClientError(f"VLM request timeout: {exc}") from exc
         finally:
-            self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1))
+            self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1), backend, key)
 
     @staticmethod
     def assistant_message(response: dict[str, Any]) -> dict[str, Any]:
