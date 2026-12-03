@@ -29,7 +29,20 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 
 ## Ground truth: proveniência (issue #32)
 
-- **Seed efetiva**: com vítimas configuradas vale `people.victims.seed` (default **7**,
+- **Seeds efetivas e cena** (#49): o GT grava `seeds` = `{vitimas, pedestres_plano, ira, estaticas,
+  people_seed_configurada}` (a `ira` é a seed entregue ao IRA, `people.seed` em 32 bits; `null` =
+  o IRA sortearia pelo relógio) e `cena_hash` = sha256 do bloco `people` do `sim.yaml` + `heightmap.json`
+  do terreno (JSON canônico: independe de comentários/EOL). O recorder recalcula o hash do **seu**
+  `sim.yaml`/heightmap (`config.cena_hash`) e **recusa** o GT de outra cena mesmo com a mesma seed
+  (`cena do ground truth difere...`); sem `cena_hash` no GT ou sem como calculá-lo = recusa.
+  `people.seed` é **obrigatória no cenário B**: ausente = erro de configuração, o Isaac aborta o
+  boot (`[config] ERRO DE CONFIGURAÇÃO`, `exit 2`) com a sessão ainda `completo=false`. O spawn
+  estático usa `random.Random(people.seed)` **local** (o RNG global do Python não é tocado).
+- **Heightmap com buraco** (#49): `terrain_z` devolve `None` para célula sem altura/fora da grade quando há
+  heightmap; `sample_zone_points` **rejeita** esses pontos (nunca cai em `people.z`, que só vale sem
+  heightmap) e avisa por zona (`[victims]/[ira] AVISO: zona '...': N amostra(s) rejeitada(s)`). Zona
+  inteira sobre buraco = 0 pontos + aviso (spawn incompleto). O drone sobre buraco cai no plano z=0 com aviso.
+- **Seed efetiva (nome do arquivo)**: com vítimas configuradas vale `people.victims.seed` (default **7**,
   o mesmo do RNG); senão `people.seed`. Sem nenhuma, o arquivo é `..._semseed.json` e o
   recorder o recusa (defina a seed no `sim.yaml`).
 - **Sessão corrente** (issue #47): no **primeiro instante do processo** do Isaac (antes do

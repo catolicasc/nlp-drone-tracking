@@ -75,6 +75,13 @@ def _publicar_sessao(completo: bool) -> bool:
 
 _publicar_sessao(False)
 
+# Erro de configuracao ANTES de subir o Isaac (issue #49): no cenario B `people.seed` e obrigatoria (sem ela o
+# IRA sorteia a seed pelo relogio e a cena nao e reproduzivel numa campanha). A sessao fica `completo=false`.
+_cfg_err = _gt.erro_de_configuracao(_bootstrap_config.get("people"), _bootstrap_config.get("world"))
+if _cfg_err:
+    print(f"[config] ERRO DE CONFIGURACAO: {_cfg_err}", flush=True)
+    raise SystemExit(2)
+
 # Só é True se o setup do IRA de fato concluiu (ver _setup_ira_people); o
 # _setup_people usa isso para decidir entre pessoas IRA e spawn estático.
 _IRA_PEOPLE_LOADED = False
@@ -404,9 +411,6 @@ class OracleVisionApp:
         self._victims_requested = 0
         self._static_people_requested = 0
         self._gt_session = _GT_SESSION
-        people_seed = (self.config.get("people", {}) or {}).get("seed")
-        if people_seed is not None:
-            random.seed(int(people_seed))  # pessoas estaticas reproduziveis por seed
         # Marcador `completo=false` no INICIO do boot: invalida qualquer snapshot de um boot
         # anterior com a mesma configuracao e deixa claro se este boot parou no meio.
         self._write_ground_truth(completo=False)
@@ -472,7 +476,10 @@ class OracleVisionApp:
         # Afasta as vitimas dos pedestres pelas posicoes EFETIVAS (pos-NavMesh, lidas do stage), nao pelas pedidas.
         avoid = sp.effective_pedestrian_points(_IRA_PED_RECORDS)
         self._victims_requested = int((people_cfg.get("victims") or {}).get("count", 0) or 0)
-        victims = sp.plan_victims(people_cfg, hm, avoid=avoid)
+        avisos: list[str] = []
+        victims = sp.plan_victims(people_cfg, hm, avoid=avoid, avisos=avisos)
+        for a in avisos:
+            print(f"[victims] AVISO: {a}")
         if not victims:
             return
         assets_root = get_assets_root_path()
@@ -520,6 +527,7 @@ class OracleVisionApp:
             payload = _gt.montar_payload(
                 people_cfg=people_cfg,
                 world_cfg=world_cfg,
+                cena_hash=_gt.cena_hash(people_cfg, self._heightmap()),
                 drone_spawn=list(drone.position),
                 drone_configurado=list(drone.configured),
                 session_id=self._gt_session,
@@ -579,26 +587,11 @@ class OracleVisionApp:
             f"min_distance={min_d_requested:.2f}m count={int(n_people)}"
         )
 
-        def sample_positions(min_d: float) -> list[tuple[float, float, float]]:
-            positions: list[tuple[float, float, float]] = []
-            max_attempts = max(4000, n_people * 800)
-            attempts = 0
-            while len(positions) < n_people and attempts < max_attempts:
-                attempts += 1
-                x = random.uniform(cx - half, cx + half)
-                y = random.uniform(cy - half, cy + half)
-                if min_d > 0.0 and any(math.hypot(x - px, y - py) < min_d for px, py, _ in positions):
-                    continue
-                positions.append((float(x), float(y), float(z)))
-            return positions
-
-        min_d = float(min_d_requested)
-        positions = sample_positions(min_d)
-        while len(positions) < n_people and min_d > 0.0:
-            min_d = max(0.0, min_d * 0.9)
-            positions = sample_positions(min_d)
-        if len(positions) < n_people:
-            positions = sample_positions(0.0)
+        # RNG LOCAL por seed (people.seed): reproduzivel e imune ao uso do RNG global por outro codigo do
+        # processo (issue #49). Sem seed o GT sai `sem_seed` e o recorder recusa.
+        people_seed = (self.config.get("people", {}) or {}).get("seed")
+        rng = random.Random(int(people_seed)) if people_seed is not None else random.Random()
+        positions, min_d = sp.plan_static_people(n_people, min_d_requested, half, (cx, cy), z, rng)
 
         specs = [
             PersonSpawnSpec(
@@ -636,6 +629,8 @@ class OracleVisionApp:
             # `sp.drone_spawn` e o UNICO lugar que calcula a posicao: o ground truth grava a mesma (issue #48).
             ds = sp.drone_spawn(drones_cfg[0], self._heightmap())
             drone_pos = ds.position
+            if ds.aviso:
+                print(f"[drone] AVISO: {ds.aviso}")
             if ds.on_terrain:
                 print(f"[drone] spawn sobre o terreno: z={drone_pos[2]:.2f} m (solo {ds.ground:.2f} + {ds.clearance:g})")
 
@@ -989,6 +984,8 @@ def _setup_ira_people(config: dict, project_root) -> bool:
     global _IRA_PLAN
     plan = sp.plan_pedestrians(people_cfg, _terrain_heightmap(config))
     _IRA_PLAN = plan
+    for a in plan.avisos:
+        print(f"[ira] AVISO: {a}")
     sp.apply_pedestrian_plan(data, plan, str(base_stage))
     if plan.spawns:
         print(f"[ira] {len(plan.spawns)}/{plan.count} posicoes de spawn em {plan.zones_used} zona(s): "

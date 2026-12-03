@@ -114,20 +114,25 @@ def load_heightmap(path: Path | str) -> dict | None:
     return hm
 
 
-def terrain_z(hm: dict | None, x: float, y: float, default: float = 0.0) -> float:
-    """Altura do solo em (x, y) por interpolacao bilinear; `default` fora da grade ou em buraco (None)."""
+def terrain_z(hm: dict | None, x: float, y: float, default: float | None = 0.0) -> float | None:
+    """Altura do solo em (x, y) por interpolacao bilinear.
+
+    Sem heightmap devolve `default` (o modo explicito sem mapa: `people.z`). COM heightmap, celula invalida
+    (buraco = None, ou fora da grade) devolve `None`: a amostra e invalida e NAO cai em `default`
+    (issue #49: `default_z=0.0` passava pelo filtro de z e punha uma vitima a z=0 sobre um buraco).
+    """
     if not hm:
         return default
     fx = (x - hm["x0"]) / hm["step"]
     fy = (y - hm["y0"]) / hm["step"]
     i, j = int(math.floor(fx)), int(math.floor(fy))
     if i < 0 or j < 0 or i + 1 >= hm["nx"] or j + 1 >= hm["ny"]:
-        return default
+        return None
     z = hm["z"]
     nx = hm["nx"]
     q = (z[j * nx + i], z[j * nx + i + 1], z[(j + 1) * nx + i], z[(j + 1) * nx + i + 1])
     if any(v is None for v in q):
-        return default
+        return None
     tx, ty = fx - i, fy - j
     return (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty
 
@@ -167,19 +172,23 @@ def sample_zone_points(
     z_min: float | None = None,
     z_max: float | None = None,
     avoid: Sequence[tuple[float, float, float]] | None = None,
+    avisos: list[str] | None = None,
 ) -> list[ZonePoint]:
     """Ate n pontos nas zonas (caixas x/y em metros), z do heightmap, com distancia minima.
 
     As zonas sao percorridas em rodizio (cada zona recebe gente) e, se o rodizio
     nao fechar (zona pequena, filtro de z), ao acaso. Os filtros z_min/z_max so
-    valem com heightmap (descartam buracos e o topo do bloco). Deterministico
-    para o mesmo rng.
+    valem com heightmap (descartam o topo do bloco). Com heightmap, ponto sobre celula sem altura
+    valida (buraco ou fora da grade) e REJEITADO, nunca resolvido por `default_z` (que so vale sem
+    heightmap). Deterministico para o mesmo rng. `avisos` recebe uma linha por zona com rejeicoes por
+    heightmap invalido e uma se faltaram pontos.
     """
     zs = _valid_zones(zones)
     if n <= 0 or not zs:
         return []
     pts: list[ZonePoint] = []
     taken: list[tuple[float, float]] = [(p[0], p[1]) for p in (avoid or [])]
+    sem_altura: dict[str, int] = {}
     attempts = 0
     max_attempts = n * 500
     while len(pts) < n and attempts < max_attempts:
@@ -190,13 +199,56 @@ def sample_zone_points(
         if any(math.hypot(x - px, y - py) < min_distance_m for px, py in taken):
             continue
         z = terrain_z(hm, x, y, default_z)
+        if z is None:  # heightmap sem altura valida neste ponto
+            sem_altura[zone["name"]] = sem_altura.get(zone["name"], 0) + 1
+            continue
         if hm is not None and z_min is not None and z < z_min:
             continue
         if hm is not None and z_max is not None and z > z_max:
             continue
         pts.append(ZonePoint(x, y, z, zone["name"]))
         taken.append((x, y))
+    if avisos is not None:
+        for nome, k in sem_altura.items():
+            avisos.append(f"zona '{nome}': {k} amostra(s) rejeitada(s) por celula sem altura valida no heightmap "
+                          "(buraco ou fora da grade)")
+        if len(pts) < n:
+            avisos.append(f"{len(pts)} ponto(s) de {n} pedidos nas zonas")
     return pts
+
+
+def plan_static_people(
+    n: int, min_distance_m: float, half_extent_m: float, center_xy: tuple[float, float], z: float,
+    rng: random.Random,
+) -> tuple[list[tuple[float, float, float]], float]:
+    """Posicoes das pessoas ESTATICAS (cenario plano) numa caixa centrada, com `rng` LOCAL (`random.Random(seed)`):
+    nunca o RNG global, que qualquer outro codigo do processo consome (issue #49). Relaxa `min_distance_m`
+    (x0,9) ate caber; ultimo recurso sem distancia. Retorna (posicoes, distancia minima efetivamente usada)."""
+    half = max(1.0, float(half_extent_m))
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    z = float(z)
+
+    def sample(min_d: float) -> list[tuple[float, float, float]]:
+        positions: list[tuple[float, float, float]] = []
+        max_attempts = max(4000, n * 800)
+        attempts = 0
+        while len(positions) < n and attempts < max_attempts:
+            attempts += 1
+            x = rng.uniform(cx - half, cx + half)
+            y = rng.uniform(cy - half, cy + half)
+            if min_d > 0.0 and any(math.hypot(x - px, y - py) < min_d for px, py, _ in positions):
+                continue
+            positions.append((float(x), float(y), z))
+        return positions
+
+    min_d = max(0.0, float(min_distance_m))
+    positions = sample(min_d)
+    while len(positions) < n and min_d > 0.0:
+        min_d = max(0.0, min_d * 0.9)
+        positions = sample(min_d)
+    if len(positions) < n:
+        positions, min_d = sample(0.0), 0.0
+    return positions, min_d
 
 
 # ------------------------------------------------------------------ pedestres
@@ -217,6 +269,7 @@ class PedestrianPlan:
     spawns: list[PedestrianSpawn] = field(default_factory=list)
     asset_exclude: tuple[str, ...] = DEFAULT_PEDESTRIAN_ASSET_EXCLUDE   # nomes exatos (pasta/arquivo.usd)
     zones_used: int = 0
+    avisos: list[str] = field(default_factory=list)
     ira_exclude: tuple[str, ...] = ()   # agulhas `in url` para o setting do IRA (ira_exclude_needles)
 
     @property
@@ -240,7 +293,7 @@ def plan_pedestrians(people_cfg: dict, hm: dict | None) -> PedestrianPlan:
     rng = random.Random(seed if seed is not None else 7)
     pts = sample_zone_points(zones, count, rng, hm,
                              min_distance_m=float(people_cfg.get("min_distance_m", 2.0)),
-                             default_z=float(people_cfg.get("z", 0.0)))
+                             default_z=float(people_cfg.get("z", 0.0)), avisos=plan.avisos)
     yaws = [rng.uniform(0.0, 360.0) for _ in pts]
     plan.spawns = [PedestrianSpawn(i, round(p.x, 2), round(p.y, 2), round(p.z, 2), round(yaw, 1), p.zone)
                    for i, (p, yaw) in enumerate(zip(pts, yaws), start=1)]
@@ -449,6 +502,7 @@ class DroneSpawn:
     ground: float | None = None              # altura do terreno sob o drone (None = sem ajuste)
     clearance: float = 0.0
     on_terrain: bool = False
+    aviso: str = ""
 
 
 def drone_spawn(drone_cfg: dict | None, hm: dict | None) -> DroneSpawn:
@@ -460,7 +514,11 @@ def drone_spawn(drone_cfg: dict | None, hm: dict | None) -> DroneSpawn:
     if bool(cfg.get("spawn_on_terrain", True)) and hm:
         ground = terrain_z(hm, cfgd[0], cfgd[1], 0.0)
         clearance = float(cfg.get("spawn_clearance_m", 0.12))
-        return DroneSpawn((cfgd[0], cfgd[1], ground + clearance), cfgd, ground, clearance, True)
+        aviso = ""
+        if ground is None:  # heightmap sem altura valida sob o drone: cai no plano de chao z=0 (DefaultGroundPlane)
+            ground = 0.0
+            aviso = f"heightmap sem altura valida em ({cfgd[0]:g}, {cfgd[1]:g}); spawn do drone sobre o plano z=0"
+        return DroneSpawn((cfgd[0], cfgd[1], ground + clearance), cfgd, ground, clearance, True, aviso)
     return DroneSpawn(cfgd, cfgd)
 
 
@@ -491,7 +549,8 @@ class VictimSpec:
 
 
 def plan_victims(people_cfg: dict, hm: dict | None,
-                 avoid: Sequence[tuple[float, float, float]] | None = None) -> list[VictimSpec]:
+                 avoid: Sequence[tuple[float, float, float]] | None = None,
+                 avisos: list[str] | None = None) -> list[VictimSpec]:
     """Vitimas estaticas de people.victims: zonas da catastrofe, z do heightmap, assets em rodizio."""
     vic = people_cfg.get("victims") or {}
     count = int(vic.get("count", 0) or 0)
@@ -509,7 +568,7 @@ def plan_victims(people_cfg: dict, hm: dict | None,
         min_distance_m=float(vic.get("min_distance_m", 3.0)),
         default_z=float(people_cfg.get("z", 0.0)),
         z_min=float(vic.get("min_z_m", -1.0)), z_max=float(vic.get("max_z_m", 6.0)),
-        avoid=avoid,
+        avoid=avoid, avisos=avisos,
     )
     return [
         VictimSpec(prim=f"/World/Victims/victim_{i}", asset_rel_path=assets[(i - 1) % len(assets)],

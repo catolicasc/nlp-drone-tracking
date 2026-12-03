@@ -62,6 +62,8 @@ def _ler_config_sim(root: Path) -> dict[str, Any]:
         out["people_animated"] = bool(people.get("animated", False))
         out["victims_count"] = int((people.get("victims") or {}).get("count", 0) or 0)
         out["victims_seed"] = int((people.get("victims") or {}).get("seed", 0) or 0)
+        # cena (issue #49): bloco people + heightmap do terreno; o GT so serve se o hash bater
+        out["cena_hash"] = gt_mod.cena_hash(people, gt_mod.carregar_heightmap(root, out["terrain"]))
     except Exception as exc:  # noqa: BLE001
         out["aviso"] = f"sim.yaml nao lido: {exc}"
     return out
@@ -162,7 +164,8 @@ class RunRecorder(Node):
         if terrain is None:  # PyYAML ausente/sim.yaml ilegivel: nao da para conferir o cenario
             return None, None, f"terreno nao verificavel ({self._sim_cfg.get('aviso', 'sim.yaml ilegivel')})"
         return gt_mod.carregar(
-            self._candidatos_ground_truth(), seed=self._seed, terrain=terrain, sessao_path=self._caminho_sessao()
+            self._candidatos_ground_truth(), seed=self._seed, terrain=terrain, sessao_path=self._caminho_sessao(),
+            cena_hash=self._sim_cfg.get("cena_hash"),
         )
 
     # ------------------------------------------------------------ callbacks

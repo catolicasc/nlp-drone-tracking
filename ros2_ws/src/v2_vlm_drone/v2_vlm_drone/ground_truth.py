@@ -21,11 +21,16 @@ Contrato (issue #32, achados C1/C3 do parecer Codex):
     (inclusive a copia da campanha) = GT indisponivel (run invalida);
   * (issue #47, achado 3) IRA indisponivel em cenario que o exige = `spawn.degradado=true`
     (pessoas estaticas substitutas, classe `pedestre_substituto`); no cenario B o GT e recusado;
-  * (issue #47, achado 4) o app grava pedestres IRA PEDIDOS e EFETIVOS (compostos no stage).
+  * (issue #47, achado 4) o app grava pedestres IRA PEDIDOS e EFETIVOS (compostos no stage);
+  * (issue #49, achado 5) o GT grava as seeds EFETIVAS (vitimas, plano de pedestres, IRA, estaticas)
+    e um `cena_hash` (sha256 do bloco `people` do sim.yaml + heightmap, em JSON canonico): o
+    recorder recalcula o hash e recusa o GT de outra cena mesmo com a mesma seed. `people.seed`
+    e obrigatoria no cenario B (sem ela o IRA sorteia pelo relogio: erro de configuracao).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -76,6 +81,63 @@ def seed_efetiva(people_cfg: dict[str, Any] | None) -> tuple[int | None, str]:
     if cfg.get("seed") is not None:
         return int(cfg["seed"]), "people.seed"
     return None, "sem_seed"
+
+
+def seeds_efetivas(people_cfg: dict[str, Any] | None) -> dict[str, Any]:
+    """Todas as seeds que alimentam a cena (issue #49): `vitimas` (victims.seed, default 7), `pedestres_plano`
+    (people.seed, default 7 do planejador, so com `animated`), `ira` (a seed entregue ao IRA = people.seed
+    mascarada em 32 bits; `None` = o IRA sorteia pelo relogio, irreprodutivel), `estaticas` (people.seed do
+    spawn estatico, so sem `animated`) e `people_seed_configurada` (o valor cru do YAML)."""
+    cfg = people_cfg or {}
+    animated = bool(cfg.get("animated", False))
+    raw = cfg.get("seed")
+    raw = int(raw) if raw is not None else None
+    vic = cfg.get("victims") or {}
+    return {
+        "vitimas": (int(vic["seed"]) if vic.get("seed") is not None else SEED_PADRAO_VITIMAS)
+        if vitimas_configuradas(cfg) else None,
+        "pedestres_plano": (raw if raw is not None else SEED_PADRAO_VITIMAS) if animated else None,
+        "ira": (raw & 0xFFFFFFFF) if (animated and raw is not None) else None,
+        "estaticas": raw if not animated else None,
+        "people_seed_configurada": raw,
+    }
+
+
+def erro_de_configuracao(people_cfg: dict[str, Any] | None, world_cfg: dict[str, Any] | None) -> str:
+    """Motivo (nao vazio) pelo qual a configuracao nao serve a uma campanha; "" se serve. No cenario B
+    `people.seed` e OBRIGATORIA: sem ela o IRA escolhe a seed pelo relogio e o GT nao identifica a cena."""
+    if eh_cenario_b((world_cfg or {}).get("terrain")) and (people_cfg or {}).get("seed") is None:
+        return ("people.seed ausente no cenario B (world.terrain configurado): o IRA sortearia a seed pelo relogio "
+                "e a cena nao seria reproduzivel; defina people.seed no sim.yaml")
+    return ""
+
+
+def cena_hash(people_cfg: dict[str, Any] | None, heightmap: dict[str, Any] | None) -> str:
+    """sha256 da CENA: bloco `people` do sim.yaml + heightmap, em JSON canonico (chaves ordenadas, sem
+    espacos), independente de comentarios/EOL dos arquivos. Escritor (Isaac) e leitor (recorder) calculam
+    igual; mesma seed com cena diferente muda o hash e o GT e recusado."""
+    corpo = json.dumps({"people": people_cfg or {}, "heightmap": heightmap}, sort_keys=True,
+                       separators=(",", ":"), ensure_ascii=True, default=str)
+    return hashlib.sha256(corpo.encode("utf-8")).hexdigest()
+
+
+def caminho_heightmap(project_root: Path, terrain: str | None) -> Path | None:
+    t = (terrain or "").strip()
+    if not t:
+        return None
+    return Path(project_root) / "apps" / "isaac_app" / "standalone" / "assets" / "terrains" / t / "heightmap.json"
+
+
+def carregar_heightmap(project_root: Path, terrain: str | None) -> dict[str, Any] | None:
+    """heightmap.json do terreno como dict (None sem terreno/arquivo/JSON valido)."""
+    p = caminho_heightmap(project_root, terrain)
+    if p is None or not p.is_file():
+        return None
+    try:
+        hm = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return hm if isinstance(hm, dict) else None
 
 
 def resolver_dir(env_dir: str | None, cfg_dir: str | None, project_root: Path) -> Path:
@@ -202,6 +264,7 @@ def montar_payload(
     pedestres_efetivos: int | None = None,
     falhas_spawn: list[str] | None = None,
     drone_configurado: list[float] | None = None,
+    cena_hash: str | None = None,
     completo: bool,
     agora: datetime | None = None,
 ) -> dict[str, Any]:
@@ -248,6 +311,9 @@ def montar_payload(
         diag.append(f"degradado: {motivo_degradado}")
     if seed is None:
         diag.append("sem seed (people.seed ausente): posicoes nao reproduziveis")
+    erro_cfg = erro_de_configuracao(people, world)
+    if erro_cfg:
+        diag.append(f"configuracao: {erro_cfg}")
     if not completo:
         diag.append("boot em andamento ou interrompido antes do fim do spawn")
     agora = agora or datetime.now(timezone.utc)
@@ -261,6 +327,8 @@ def montar_payload(
         "cenario": cenario_id(world.get("terrain")),
         "seed": seed,
         "seed_origem": origem,
+        "seeds": seeds_efetivas(people),
+        "cena_hash": cena_hash,
         "frame": "mundo do Isaac (= frame local do PX4 com o drone na origem)",
         "victims": _pessoas("/World/Victims/victim_", vitimas, CLASSE_VITIMA),
         "people_static": _pessoas(
@@ -335,11 +403,14 @@ def pessoas_alvo(gt: dict[str, Any] | None) -> list[tuple[float, float, float]]:
     return out
 
 
-def validar(gt: Any, *, seed: int, terrain: str | None, sessao: dict[str, Any] | None) -> str:
+def validar(gt: Any, *, seed: int, terrain: str | None, sessao: dict[str, Any] | None,
+            cena_hash: str | None) -> str:
     """Motivo (string nao vazia) pelo qual o ground truth NAO serve a esta execucao; "" se serve.
 
     `sessao` = marcador `sessao_atual.json` ja lido (obrigatorio): o GT precisa ser da sessao ATIVA e
-    completa do Isaac; um snapshot de outro boot (mesma seed/terreno) nunca serve.
+    completa do Isaac; um snapshot de outro boot (mesma seed/terreno) nunca serve. `cena_hash` = o que o
+    recorder calcula do SEU sim.yaml + heightmap (obrigatorio; `None` = cena nao verificavel = recusa): o GT
+    precisa ter sido gerado pela mesma cena (issue #49).
     """
     if not isinstance(gt, dict):
         return "ground truth nao e um objeto JSON"
@@ -360,11 +431,21 @@ def validar(gt: Any, *, seed: int, terrain: str | None, sessao: dict[str, Any] |
         return f"seed do ground truth ({gt['seed']}) difere da execucao ({seed})"
     if cenario_id(gt.get("terrain")) != cenario_id(terrain):
         return f"terreno do ground truth ({gt.get('terrain') or 'plano'}) difere do sim.yaml ({terrain or 'plano'})"
+    if cena_hash is None:
+        return "cena nao verificavel (sim.yaml/heightmap do recorder ilegiveis para calcular o cena_hash)"
+    if not gt.get("cena_hash"):
+        return "ground truth sem cena_hash (regrave subindo o Isaac com este commit)"
+    if str(gt["cena_hash"]) != str(cena_hash):
+        return ("cena do ground truth difere da do recorder (cena_hash: bloco people do sim.yaml ou heightmap "
+                "mudou; mesma seed com cena diferente nao serve)")
+    if eh_cenario_b(gt.get("terrain")) and (gt.get("seeds") or {}).get("people_seed_configurada") is None:
+        return "ground truth do cenario B sem people.seed (o IRA sorteou a seed pelo relogio)"
     return problema_de_spawn(gt)
 
 
 def carregar(
-    candidatos: list[Path], *, seed: int, terrain: str | None, sessao_path: Path | None
+    candidatos: list[Path], *, seed: int, terrain: str | None, sessao_path: Path | None,
+    cena_hash: str | None,
 ) -> tuple[dict[str, Any] | None, Path | None, str]:
     """Primeiro candidato LEGIVEL e VALIDO da sessao ATIVA. Retorna (gt, caminho, problema).
 
@@ -385,7 +466,7 @@ def carregar(
         except (OSError, json.JSONDecodeError) as exc:
             motivos.append(f"{p.name}: ilegivel ({exc})")
             continue
-        motivo = validar(gt, seed=seed, terrain=terrain, sessao=sessao)
+        motivo = validar(gt, seed=seed, terrain=terrain, sessao=sessao, cena_hash=cena_hash)
         if not motivo:
             return gt, p, ""
         motivos.append(f"{p.name}: {motivo}")
@@ -404,6 +485,8 @@ def proveniencia(gt: dict[str, Any] | None, path: Path | None) -> dict[str, Any]
         "session_id": str(gt.get("session_id", "")),
         "seed": gt.get("seed"),
         "seed_origem": gt.get("seed_origem", ""),
+        "seeds": gt.get("seeds"),
+        "cena_hash": gt.get("cena_hash", ""),
         "terrain": str(gt.get("terrain", "")),
         "gerado_em": str(gt.get("gerado_em", "")),
     }

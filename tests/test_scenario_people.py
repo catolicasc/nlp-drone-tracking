@@ -35,9 +35,9 @@ def test_terrain_z_interpola_bilinear_e_respeita_bordas():
     hm = heightmap_sintetico()
     assert sp.terrain_z(hm, 4.0, 2.0) == pytest.approx(2.0)
     assert sp.terrain_z(hm, 4.5, 2.3) == pytest.approx(2.25)
-    assert sp.terrain_z(hm, -1.0, 2.0, default=-9.0) == -9.0      # fora da grade
-    assert sp.terrain_z(hm, 5.2, 5.2, default=-9.0) == -9.0       # celula com buraco
-    assert sp.terrain_z(None, 1.0, 1.0, default=0.3) == 0.3
+    assert sp.terrain_z(hm, -1.0, 2.0, default=-9.0) is None     # fora da grade (COM heightmap: invalido, sem default)
+    assert sp.terrain_z(hm, 5.2, 5.2, default=-9.0) is None      # celula com buraco
+    assert sp.terrain_z(None, 1.0, 1.0, default=0.3) == 0.3      # sem heightmap vale o default (people.z)
 
 
 def test_load_heightmap_valida_campos(tmp_path):
@@ -89,6 +89,7 @@ def test_sample_zone_points_zona_invalida_ou_pequena():
 
 
 # ----------------------------------------------------------------- pedestres
+HASH_CENA = "c" * 64
 POLICIA = "omniverse://srv/Library/Medical/Isaac/People/Characters/male_adult_police_04/male_adult_police_04.usd"
 MEDICA = "https://cdn/Assets/Isaac/People/Characters/F_Medical_01/F_Medical_01.usd"
 RIG = "https://cdn/Assets/Isaac/People/Characters/Biped_Setup/Biped_Setup.usd"
@@ -182,7 +183,7 @@ def test_enrich_ground_truth_adiciona_metadados_e_mantem_compatibilidade_com_o_l
     vs = sp.plan_victims(config["people"], None)
     payload = gt.montar_payload(people_cfg=config["people"], world_cfg=config["world"], drone_spawn=[0, 0, 0.2],
                                 session_id="s1", vitimas=[v.position for v in vs], pessoas_estaticas=[],
-                                vitimas_pedidas=3, pessoas_pedidas=0, ira_carregado=True, completo=True)
+                                vitimas_pedidas=3, pessoas_pedidas=0, ira_carregado=True, cena_hash=HASH_CENA, completo=True)
     out = sp.enrich_ground_truth(payload, vs, plan.spawns)
     assert out is payload and payload["seed"] == 7 and payload["seed_origem"] == "victims.seed"
     v0 = payload["victims"][0]
@@ -191,7 +192,7 @@ def test_enrich_ground_truth_adiciona_metadados_e_mantem_compatibilidade_com_o_l
     assert len(payload["pedestrians_spawn"]) == 4 and payload["pedestrians_spawn"][0]["classe"] == "pedestre"
     assert payload["pedestrians_spawn"][0]["zone"] in {"clareira", "estrada"}
     sessao = {"session_id": "s1", "completo": True}
-    assert gt.validar(payload, seed=7, terrain="cenario_deslizamento", sessao=sessao) == ""      # leitor aceita
+    assert gt.validar(payload, seed=7, terrain="cenario_deslizamento", sessao=sessao, cena_hash=HASH_CENA) == ""      # leitor aceita
     assert len(rm.pessoas_do_ground_truth(payload)) == 3                           # so vitimas sao alvo
 
 
@@ -256,11 +257,11 @@ def test_gt_registra_pedidos_e_efetivos_de_pedestres_e_marca_incompleto():
     payload = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None,
                                 session_id="s", vitimas=[v.position for v in vs], pessoas_estaticas=[],
                                 vitimas_pedidas=3, ira_carregado=True, pedestres_pedidos=10, pedestres_efetivos=7,
-                                completo=True)
+                                cena_hash=HASH_CENA, completo=True)
     assert payload["people_animated_count"] == 7                               # nunca o pedido
     assert payload["spawn"]["pedestres_pedidos"] == 10 and payload["spawn"]["pedestres_efetivos"] == 7
     assert payload["spawn"]["incompleto"] is True and any("7 compostos de 10" in d for d in payload["spawn"]["diagnostico"])
-    motivo = gt.validar(payload, seed=7, terrain="cenario_deslizamento", sessao={"session_id": "s", "completo": True})
+    motivo = gt.validar(payload, seed=7, terrain="cenario_deslizamento", sessao={"session_id": "s", "completo": True}, cena_hash=HASH_CENA)
     assert "spawn incompleto" in motivo and "7 compostos de 10" in motivo
     # zero pedestres reais: nao pode declarar a populacao inteira (people.count)
     zero = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None,
@@ -299,7 +300,7 @@ def test_spawn_parcial_preserva_indices_e_grava_a_posicao_do_mundo_lida_do_stage
     payload = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None,
                                 session_id="s", vitimas=regs, pessoas_estaticas=[], vitimas_pedidas=4,
                                 falhas_spawn=falhas, ira_carregado=True, pedestres_pedidos=4, pedestres_efetivos=4,
-                                completo=True)
+                                cena_hash=HASH_CENA, completo=True)
     sp.enrich_ground_truth(payload, vs, [])
     prims = [v["prim"] for v in payload["victims"]]
     assert prims == ["/World/Victims/victim_1", "/World/Victims/victim_3", "/World/Victims/victim_4"]   # sem renumerar
@@ -309,7 +310,7 @@ def test_spawn_parcial_preserva_indices_e_grava_a_posicao_do_mundo_lida_do_stage
     assert payload["spawn"]["incompleto"] is True and payload["spawn"]["vitimas_criadas"] == 3
     assert any("victim_2" in d and "falha de composicao" in d for d in payload["spawn"]["diagnostico"])
     assert "spawn incompleto" in gt.validar(payload, seed=7, terrain="cenario_deslizamento",
-                                            sessao={"session_id": "s", "completo": True})
+                                            sessao={"session_id": "s", "completo": True}, cena_hash=HASH_CENA)
 
 
 def test_enrich_recusa_prim_que_nao_esta_no_plano():
@@ -435,3 +436,69 @@ def test_drone_spawn_do_sim_yaml_real_nao_sai_com_z_configurado():
     assert d0["position"][2] == 1.0 and ds.position[2] != 1.0
     assert ds.position[2] == pytest.approx(sp.terrain_z(hm, d0["position"][0], d0["position"][1], 0.0)
                                            + float(d0.get("spawn_clearance_m", 0.12)))
+
+
+# ------------------------------------------- #49 achado 7: buracos do heightmap sao rejeitados
+def heightmap_com_buraco_grande() -> dict:
+    """Plano inclinado z = 0.5*x em x,y em [0, 10], com o buraco (None) cobrindo toda a regiao [3, 7]x[3, 7]."""
+    nx = ny = 11
+    z = [None if (3 <= i <= 7 and 3 <= j <= 7) else 0.5 * i for j in range(ny) for i in range(nx)]
+    return {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": nx, "ny": ny, "z": z}
+
+
+def test_zona_inteira_sobre_buraco_rende_zero_pontos_e_aviso():
+    """Caso do revisor: celula sem altura virava default_z=0.0, que passa no filtro [-1, 9], e a vitima nascia a z=0."""
+    hm = heightmap_com_buraco_grande()
+    zonas = [{"name": "buraco", "x": [4.0, 6.0], "y": [4.0, 6.0]}]
+    avisos: list[str] = []
+    pts = sp.sample_zone_points(zonas, 3, random.Random(1), hm, default_z=0.0, z_min=-1.0, z_max=9.0, avisos=avisos)
+    assert pts == []
+    assert any("'buraco'" in a and "sem altura valida" in a for a in avisos) and any("0 ponto(s) de 3" in a for a in avisos)
+    # a mesma zona SEM heightmap vale people.z (modo explicito sem mapa)
+    sem = sp.sample_zone_points(zonas, 3, random.Random(1), None, default_z=0.4, min_distance_m=0.1)
+    assert len(sem) == 3 and all(p.z == 0.4 for p in sem)
+
+
+def test_vitimas_e_pedestres_nunca_nascem_sobre_buraco_ou_fora_da_grade():
+    hm = heightmap_com_buraco_grande()
+    zonas = [{"name": "mista", "x": [2.0, 12.0], "y": [0.0, 10.0]}]          # parte sobre buraco, parte fora da grade
+    cfg = {"z": 0.0, "victims": {"count": 6, "seed": 3, "min_distance_m": 0.5, "zones": zonas}}
+    avisos: list[str] = []
+    vs = sp.plan_victims(cfg, hm, avisos=avisos)
+    assert vs and avisos
+    for v in vs:
+        assert sp.terrain_z(hm, v.x, v.y, None) is not None                    # so celulas validas
+        assert not (3 < v.x < 7 and 3 < v.y < 7) and v.x < 10.0
+    plano = sp.plan_pedestrians({"count": 4, "seed": 3, "spawn_zones": zonas, "min_distance_m": 0.5, "z": 0.0}, hm)
+    assert plano.spawns and all(sp.terrain_z(hm, p.x, p.y, None) is not None for p in plano.spawns)
+    assert plano.avisos
+
+
+def test_drone_sobre_buraco_avisa_e_cai_no_plano_z0():
+    hm = heightmap_com_buraco_grande()
+    ds = sp.drone_spawn({"position": [5.0, 5.0, 1.0], "spawn_clearance_m": 0.12}, hm)
+    assert ds.position[2] == pytest.approx(0.12) and "sem altura valida" in ds.aviso
+
+
+# ------------------------------------------- #49 achado 5: Random local no spawn estatico
+def test_spawn_estatico_usa_random_local_e_ignora_o_rng_global():
+    args = (6, 3.0, 20.0, (0.0, 0.0), 0.0)
+    random.seed(111)
+    a, _ = sp.plan_static_people(*args, random.Random(7))
+    random.seed(999)                                   # outro codigo mexe no RNG global entre as duas chamadas
+    random.random(); random.random()
+    b, _ = sp.plan_static_people(*args, random.Random(7))
+    c, _ = sp.plan_static_people(*args, random.Random(8))
+    assert a == b and a != c and len(a) == 6
+    # nao consome o RNG global
+    random.seed(5)
+    esperado = random.random()
+    random.seed(5)
+    sp.plan_static_people(*args, random.Random(7))
+    assert random.random() == esperado
+
+
+def test_main_nao_usa_o_rng_global_do_python():
+    src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
+    assert "random.seed(" not in src and "random.uniform(" not in src
+    assert "random.Random(" in src

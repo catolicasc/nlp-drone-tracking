@@ -46,6 +46,7 @@ class SimDouble:
         self.pessoas: list = []
         self.v_ped = self.p_ped = 0
         self.ira = bool(people_cfg.get("animated")) if ira_carregado is None else ira_carregado
+        self.cena_hash = gt.cena_hash(people_cfg, None)
         self.efetivos = pedestres_efetivos
 
     @property
@@ -62,13 +63,15 @@ class SimDouble:
             people_cfg=self.people, world_cfg=self.world, drone_spawn=[0, 0, 1], session_id=self.session,
             vitimas=self.vitimas, pessoas_estaticas=self.pessoas, vitimas_pedidas=self.v_ped,
             pessoas_pedidas=self.p_ped, ira_carregado=self.ira, pedestres_efetivos=self.efetivos, completo=completo,
+            cena_hash=self.cena_hash,
         )
         return gt.escrever_atomico(path, payload)
 
     def carregar(self, extra: list[Path] | None = None):
         seed, _ = gt.seed_efetiva(self.people)
         path = gt.caminho_gt(self.env_dir, self.world["ground_truth_dir"], self.root, self.terrain, seed)
-        return gt.carregar([*(extra or []), path], seed=seed, terrain=self.terrain, sessao_path=self.sessao_path)
+        return gt.carregar([*(extra or []), path], seed=seed, terrain=self.terrain, sessao_path=self.sessao_path,
+                           cena_hash=self.cena_hash)
 
     def boot(self) -> Path:
         self.publicar_sessao(False)  # primeiro instante do processo, antes do IRA/_setup_world
@@ -135,12 +138,12 @@ def test_ground_truth_vincula_seed_cenario_sessao(tmp_path):
     # o leitor valida cada um contra a propria seed/cenario e recusa o cruzamento (a sessao ativa e a do
     # ultimo boot, B: o GT de A e de outra sessao, mas seed/terreno sao testados antes de tudo no B)
     sp_ = b.sessao_path
-    ok, caminho, prob = gt.carregar([pb], seed=7, terrain=TERRENO_B, sessao_path=sp_)
+    ok, caminho, prob = gt.carregar([pb], seed=7, terrain=TERRENO_B, sessao_path=sp_, cena_hash=b.cena_hash)
     assert ok and caminho == pb and prob == ""
-    assert gt.carregar([pb], seed=3, terrain=TERRENO_B, sessao_path=sp_)[2].startswith(f"{pb.name}: seed do ground truth (7) difere")
-    assert "terreno do ground truth" in gt.carregar([pb], seed=7, terrain="", sessao_path=sp_)[2]
-    assert "terreno do ground truth" in gt.carregar([pa], seed=3, terrain=TERRENO_B, sessao_path=sp_)[2] or \
-        "outra sessao" in gt.carregar([pa], seed=3, terrain=TERRENO_B, sessao_path=sp_)[2]
+    assert gt.carregar([pb], seed=3, terrain=TERRENO_B, sessao_path=sp_, cena_hash=b.cena_hash)[2].startswith(f"{pb.name}: seed do ground truth (7) difere")
+    assert "terreno do ground truth" in gt.carregar([pb], seed=7, terrain="", sessao_path=sp_, cena_hash=b.cena_hash)[2]
+    assert "terreno do ground truth" in gt.carregar([pa], seed=3, terrain=TERRENO_B, sessao_path=sp_, cena_hash=b.cena_hash)[2] or \
+        "outra sessao" in gt.carregar([pa], seed=3, terrain=TERRENO_B, sessao_path=sp_, cena_hash=b.cena_hash)[2]
 
 
 def test_seed_omitida_com_vitimas_usa_o_default_do_rng(tmp_path):
@@ -201,10 +204,10 @@ def test_leitor_recusa_legado_corrompido_e_nao_cai_em_outro_arquivo(tmp_path):
     ruim.write_text("{nao e json", encoding="utf-8")
     sessao = tmp_path / "sessao_atual.json"
     gt.publicar_sessao(sessao, "abc123", completo=True)
-    lido, caminho, prob = gt.carregar([ruim, legado], seed=7, terrain=TERRENO_B, sessao_path=sessao)
+    lido, caminho, prob = gt.carregar([ruim, legado], seed=7, terrain=TERRENO_B, sessao_path=sessao, cena_hash=HASH)
     assert lido is None and caminho is None
     assert "ilegivel" in prob and "legado" in prob
-    assert "nao encontrado" in gt.carregar([tmp_path / "nada.json"], seed=7, terrain=TERRENO_B, sessao_path=sessao)[2]
+    assert "nao encontrado" in gt.carregar([tmp_path / "nada.json"], seed=7, terrain=TERRENO_B, sessao_path=sessao, cena_hash=HASH)[2]
 
 
 def test_escrita_atomica_nao_deixa_temporario(tmp_path):
@@ -216,12 +219,16 @@ def test_escrita_atomica_nao_deixa_temporario(tmp_path):
 
 
 # ------------------------------------------------------------------- recorder (nucleo sem ROS)
+HASH = "h" * 64
+
+
 def _sessao(session="abc123", completo=True):
     return {"schema": 2, "session_id": session, "completo": completo}
 
 
 def _gt_valido(seed=7, terrain=TERRENO_B, session="abc123"):
     return {"schema": 2, "session_id": session, "completo": True, "seed": seed, "seed_origem": "victims.seed",
+            "cena_hash": HASH, "seeds": {"people_seed_configurada": 3, "vitimas": seed},
             "terrain": terrain, "gerado_em": "2026-12-03T10:00:00-03:00",
             "victims": [{"prim": "/World/Victims/victim_1", "x": 5.0, "y": 4.0, "z": 0.3}], "people_static": [],
             "spawn": {"incompleto": False, "diagnostico": []}}
@@ -280,7 +287,7 @@ def test_recorder_core_shutdown_marca_o_proprio_run_e_nao_o_ultimo_por_ordem_de_
     (7, TERRENO_B, ""), (8, TERRENO_B, "difere da execucao"), (7, "", "terreno do ground truth"),
 ])
 def test_validar_cobre_seed_e_terreno(seed, terrain, esperado):
-    motivo = gt.validar(_gt_valido(), seed=seed, terrain=terrain, sessao=_sessao())
+    motivo = gt.validar(_gt_valido(), seed=seed, terrain=terrain, sessao=_sessao(), cena_hash=HASH)
     assert (esperado in motivo) if esperado else motivo == ""
 
 
@@ -313,7 +320,7 @@ def test_snapshot_de_boot_anterior_nunca_serve_mesmo_em_dois_candidatos(tmp_path
     novo.escrever(completo=True)
     lido, caminho, prob = novo.carregar(extra=[copia_campanha])
     assert prob == "" and lido["session_id"] == novo.session and caminho == p_antigo
-    assert gt.carregar([copia_campanha], seed=7, terrain=TERRENO_B, sessao_path=novo.sessao_path)[0] is None
+    assert gt.carregar([copia_campanha], seed=7, terrain=TERRENO_B, sessao_path=novo.sessao_path, cena_hash=novo.cena_hash)[0] is None
 
 
 def test_sessao_ausente_ou_ilegivel_e_gt_indisponivel(tmp_path):
@@ -356,10 +363,10 @@ def test_sessao_so_fica_completa_depois_do_gt_final(tmp_path):
 
 
 def test_validar_exige_sessao_e_recusa_gt_de_outra_sessao():
-    assert "nao publicada" in gt.validar(_gt_valido(), seed=7, terrain=TERRENO_B, sessao=None)
-    assert "andamento" in gt.validar(_gt_valido(), seed=7, terrain=TERRENO_B, sessao=_sessao(completo=False))
-    assert "outra sessao" in gt.validar(_gt_valido(session="velha"), seed=7, terrain=TERRENO_B, sessao=_sessao("nova"))
-    assert gt.validar(_gt_valido(session="nova"), seed=7, terrain=TERRENO_B, sessao=_sessao("nova")) == ""
+    assert "nao publicada" in gt.validar(_gt_valido(), seed=7, terrain=TERRENO_B, sessao=None, cena_hash=HASH)
+    assert "andamento" in gt.validar(_gt_valido(), seed=7, terrain=TERRENO_B, sessao=_sessao(completo=False), cena_hash=HASH)
+    assert "outra sessao" in gt.validar(_gt_valido(session="velha"), seed=7, terrain=TERRENO_B, sessao=_sessao("nova"), cena_hash=HASH)
+    assert gt.validar(_gt_valido(session="nova"), seed=7, terrain=TERRENO_B, sessao=_sessao("nova"), cena_hash=HASH) == ""
 
 
 def test_main_publica_a_sessao_antes_do_bootstrap_do_ira():
@@ -406,3 +413,87 @@ def test_ira_carregado_ou_animated_false_nao_e_degradado():
                               ira_carregado=ira, completo=True)
         assert p["spawn"]["degradado"] is False and p["spawn"]["degradado_motivo"] == ""
         assert {x["classe"] for x in p["people_static"]} == {"pessoa_estatica"}
+
+
+# ------------------------------------------------------------------- #49 achado 5: seeds efetivas e cena_hash
+REAL_HM = ROOT / "apps" / "isaac_app" / "standalone" / "assets" / "terrains" / TERRENO_B / "heightmap.json"
+
+
+def test_seeds_efetivas_cobrem_vitimas_plano_ira_e_estaticas():
+    s = gt.seeds_efetivas({"count": 10, "seed": 30, "animated": True, "victims": {"count": 4, "seed": 7, "zones": ZONAS}})
+    assert s == {"vitimas": 7, "pedestres_plano": 30, "ira": 30, "estaticas": None, "people_seed_configurada": 30}
+    # sem people.seed: o plano usa 7 mas o IRA sorteia pelo relogio (ira=None = irreprodutivel)
+    s = gt.seeds_efetivas({"count": 10, "animated": True, "victims": {"count": 4, "zones": ZONAS}})
+    assert s["pedestres_plano"] == 7 and s["ira"] is None and s["vitimas"] == 7 and s["people_seed_configurada"] is None
+    s = gt.seeds_efetivas({"count": 5, "seed": 3, "animated": False})
+    assert s == {"vitimas": None, "pedestres_plano": None, "ira": None, "estaticas": 3, "people_seed_configurada": 3}
+    assert gt.seeds_efetivas({"seed": 2 ** 33 + 5, "animated": True})["ira"] == 5      # mascarada em 32 bits (como o app)
+
+
+def test_payload_grava_seeds_e_cena_hash():
+    cfg = cfg_deslizamento()
+    p = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": TERRENO_B}, drone_spawn=None, session_id="s", vitimas=[],
+                          pessoas_estaticas=[], cena_hash="abc", completo=True)
+    assert p["cena_hash"] == "abc" and p["seeds"]["ira"] == 3 and p["seeds"]["vitimas"] == 7
+
+
+def test_cena_hash_muda_com_people_ou_heightmap_e_ignora_ordem_das_chaves():
+    people = {"count": 10, "seed": 7, "animated": True, "victims": {"count": 4, "seed": 7, "zones": ZONAS}}
+    hm = {"x0": 0, "y0": 0, "step": 1.0, "nx": 2, "ny": 2, "z": [0.0, 0.0, 0.0, 1.0]}
+    h = gt.cena_hash(people, hm)
+    assert len(h) == 64 and h == gt.cena_hash(dict(reversed(list(people.items()))), dict(reversed(list(hm.items()))))
+    assert gt.cena_hash({**people, "seed": 30}, hm) != h                               # so people.seed mudou
+    assert gt.cena_hash({**people, "victims": {**people["victims"], "count": 5}}, hm) != h
+    assert gt.cena_hash(people, {**hm, "z": [0.0, 0.0, 0.0, 2.0]}) != h
+    assert gt.cena_hash(people, None) != h
+
+
+@pytest.mark.skipif(not REAL_HM.exists(), reason="terreno nao gerado")
+def test_mesma_seed_com_cena_diferente_e_recusada_com_o_yaml_e_o_heightmap_reais():
+    """Caso do revisor: people.seed 7 -> 30 mudava o plano de vitimas mantendo victims.seed=7 e o nome do arquivo."""
+    yaml = pytest.importorskip("yaml")
+    sys.path.insert(0, str(ROOT / "apps" / "isaac_app" / "standalone"))
+    import scenario_people as sp
+
+    cfg = yaml.safe_load((ROOT / "config" / "sim.yaml").read_text(encoding="utf-8"))
+    people, terreno = cfg["people"], cfg["world"]["terrain"]
+    hm = gt.carregar_heightmap(ROOT, terreno)
+    assert hm is not None and gt.cena_hash(people, hm) == gt.cena_hash(people, sp.load_heightmap(REAL_HM))  # escritor == leitor
+    outra = {**people, "seed": 30}
+    assert gt.nome_arquivo(terreno, gt.seed_efetiva(people)[0]) == gt.nome_arquivo(terreno, gt.seed_efetiva(outra)[0])
+    v1 = [(v.x, v.y) for v in sp.plan_victims(people, hm, avoid=[(s.x, s.y, s.z) for s in sp.plan_pedestrians(people, hm).spawns])]
+    v2 = [(v.x, v.y) for v in sp.plan_victims(outra, hm, avoid=[(s.x, s.y, s.z) for s in sp.plan_pedestrians(outra, hm).spawns])]
+    assert v1 != v2                                                                    # cena realmente diferente
+    gt_a = gt.montar_payload(people_cfg=people, world_cfg={"terrain": terreno}, drone_spawn=None, session_id="s", vitimas=[(1, 1, 0)],
+                             pessoas_estaticas=[], vitimas_pedidas=1, ira_carregado=True,
+                             cena_hash=gt.cena_hash(people, hm), completo=True)
+    sessao = {"session_id": "s", "completo": True}
+    seed = gt.seed_efetiva(people)[0]
+    assert gt.validar(gt_a, seed=seed, terrain=terreno, sessao=sessao, cena_hash=gt.cena_hash(people, hm)) == ""
+    motivo = gt.validar(gt_a, seed=seed, terrain=terreno, sessao=sessao, cena_hash=gt.cena_hash(outra, hm))
+    assert "cena do ground truth difere" in motivo
+
+
+def test_validar_exige_cena_hash_e_people_seed_no_b():
+    ok = _gt_valido(session="s")
+    sess = _sessao("s")
+    assert gt.validar(ok, seed=7, terrain=TERRENO_B, sessao=sess, cena_hash=HASH) == ""
+    assert "cena nao verificavel" in gt.validar(ok, seed=7, terrain=TERRENO_B, sessao=sess, cena_hash=None)
+    sem_hash = {k: v for k, v in ok.items() if k != "cena_hash"}
+    assert "sem cena_hash" in gt.validar(sem_hash, seed=7, terrain=TERRENO_B, sessao=sess, cena_hash=HASH)
+    assert "cena do ground truth difere" in gt.validar(ok, seed=7, terrain=TERRENO_B, sessao=sess, cena_hash="outro")
+    sem_seed = {**ok, "seeds": {"people_seed_configurada": None, "ira": None}}
+    assert "sem people.seed" in gt.validar(sem_seed, seed=7, terrain=TERRENO_B, sessao=sess, cena_hash=HASH)
+
+
+def test_people_seed_ausente_no_cenario_b_e_erro_de_configuracao():
+    b_sem = {"count": 10, "animated": True, "victims": {"count": 4, "zones": ZONAS}}
+    assert "people.seed ausente no cenario B" in gt.erro_de_configuracao(b_sem, {"terrain": TERRENO_B})
+    assert gt.erro_de_configuracao({**b_sem, "seed": 7}, {"terrain": TERRENO_B}) == ""
+    assert gt.erro_de_configuracao({"count": 3}, {"terrain": ""}) == ""               # cenario A: seed opcional (GT recusa depois)
+    p = gt.montar_payload(people_cfg=b_sem, world_cfg={"terrain": TERRENO_B}, drone_spawn=None, session_id="s",
+                          vitimas=[], pessoas_estaticas=[], completo=True)
+    assert any("configuracao:" in d for d in p["spawn"]["diagnostico"])
+    src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
+    assert src.index("_gt.erro_de_configuracao(") < src.index("simulation_app = SimulationApp(")
+    assert "SystemExit(2)" in src
