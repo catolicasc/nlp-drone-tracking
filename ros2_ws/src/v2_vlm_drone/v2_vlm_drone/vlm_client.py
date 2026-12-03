@@ -8,6 +8,13 @@ Pool de chaves (issue #38): chaves gratuitas esgotam a cota no meio de uma campa
 * Backends de fallback (`LVLM_FALLBACKS` em JSON ou `OPENAI_API_BASE`/`OPENAI_API_KEY`/`OPENAI_MODEL`)
   so entram quando TODAS as chaves do pool falharam — e nunca em silencio: evento `vlm_failover`,
   log de aviso e, em `stats()`, `vlm_backend_trocado=true` + backend/modelo usados + trocas.
+* Falha de INFRAESTRUTURA (issue #62): HTTP 5xx (503 "high demand"), timeout e erro de conexao nao
+  dizem nada sobre a chave. Primeiro retentativa com backoff exponencial na MESMA chave
+  (`infra_retentativas`, 2/4/8 s); persistindo, rotacao de chave e de backend como em 429 (sem
+  quarentena: o servico pode voltar). Esgotado tudo, `VlmIndisponivelError` (com `tipo`, ex. `http_503`)
+  sobe ate o agente, que encerra a missao como `erro_tipo=infra_vlm`. O backoff e a espera contam no
+  orcamento da missao (base /clock). Cada tentativa fica em `vlm_attempts`; retentativas e trocas viram
+  eventos `vlm_failover` (`retentativa`, `chave_trocada`, `backend_trocado`).
 * Telemetria por tentativa carrega o INDICE da chave, nunca o valor. Valores de chave nao aparecem
   em `repr`, estatisticas, eventos nem mensagens de erro.
 """
@@ -29,10 +36,40 @@ log = logging.getLogger(__name__)
 PRIMARY = "primary"
 # Codigos HTTP que indicam chave/cota (rotacionam); os demais erros sobem sem trocar de chave.
 HTTP_ROTACIONA = (429, 401)
+# Desfechos de INFRAESTRUTURA (issue #62): 5xx do provedor, timeout de rede e erro de conexao.
+DESFECHOS_INFRA_FIXOS = ("timeout", "url_error")
+# Vocabulario do campo `erro_tipo` do evento `error` de /v2/status (o manifest invalida a run por ele).
+ERRO_TIPO_INFRA_VLM = "infra_vlm"
+
+
+def eh_desfecho_infra(outcome: str) -> bool:
+    """`http_5xx`, `timeout` ou `url_error` (o desfecho gravado em `vlm_attempts[].outcome`)."""
+    o = str(outcome)
+    return o in DESFECHOS_INFRA_FIXOS or (o.startswith("http_5") and o[5:].isdigit() and len(o) == 8)
 
 
 class VlmClientError(RuntimeError):
     pass
+
+
+class VlmIndisponivelError(VlmClientError):
+    """Provedor fora do ar (5xx/timeout/conexao) mesmo apos retentativas e rotacao de chave/backend.
+
+    `tipo` e o desfecho da ultima tentativa (`http_503`, `timeout`, `url_error`).
+    """
+
+    def __init__(self, mensagem: str, tipo: str) -> None:
+        super().__init__(mensagem)
+        self.tipo = tipo
+
+
+class _FalhaInfra(Exception):
+    """5xx/timeout/conexao numa tentativa. Interno: `chat` retenta e, esgotado, converte em VlmIndisponivelError."""
+
+    def __init__(self, tipo: str, detail: str) -> None:
+        super().__init__(f"{tipo}: {detail}")
+        self.tipo = tipo
+        self.detail = detail
 
 
 class _ChaveRejeitada(Exception):
@@ -75,6 +112,9 @@ class VlmConfig:
     quarantine_s: float = 300.0
     backoff_s: float = 0.5
     backoff_max_s: float = 5.0
+    infra_retentativas: int = 3  # 5xx/timeout: tentativas EXTRAS na mesma chave (backoff 2/4/8 s)
+    infra_backoff_s: float = 2.0
+    infra_backoff_max_s: float = 30.0
 
 
 def _split_keys(valor: str | None) -> list[str]:
@@ -230,6 +270,8 @@ class VlmClient:
                 api_keys_extra=tuple(chaves[1:]), fallbacks=tuple(fallbacks),
                 quarantine_s=float(os.environ.get("LVLM_KEY_QUARANTINE_S") or 300.0),
                 backoff_s=float(os.environ.get("LVLM_KEY_BACKOFF_S") or 0.5),
+                infra_retentativas=int(os.environ.get("LVLM_INFRA_RETRIES") or 3),
+                infra_backoff_s=float(os.environ.get("LVLM_INFRA_BACKOFF_S") or 2.0),
             )
         )
 
@@ -339,7 +381,7 @@ class VlmClient:
         `kind`: `planejamento` (laco do agente) ou `visao` (tools que olham a imagem). Cada tentativa
         HTTP entra na telemetria.
         """
-        ultimo: _ChaveRejeitada | None = None
+        ultimo: _ChaveRejeitada | _FalhaInfra | None = None
         tentativas = 0
         em_quarentena_total = True
         for b_idx, backend in enumerate(self._backends):
@@ -353,19 +395,24 @@ class VlmClient:
                     self._sleep(min(self.config.backoff_s * (2 ** (pos - 1)), self.config.backoff_max_s))
                 tentativas += 1
                 try:
-                    data = self._tentativa(backend, k, body, kind)
+                    data = self._tentativa_com_retentativa(backend, k, body, kind)
                 except _ChaveRejeitada as rej:
                     ultimo = rej
                     self._quarentena[(b_idx, k)] = self._clock() + self._quarentena_s(rej.retry_after)
                     if pos + 1 < len(ordem):
                         self._emitir("chave_trocada", backend=backend.nome, de=k, para=ordem[pos + 1], http=rej.status)
                     continue
+                except _FalhaInfra as falha:  # retentativas esgotadas nesta chave: rotaciona, SEM quarentena
+                    ultimo = falha
+                    if pos + 1 < len(ordem):
+                        self._emitir("chave_trocada", backend=backend.nome, de=k, para=ordem[pos + 1], motivo=falha.tipo)
+                    continue
                 self._sticky[b_idx] = k
                 if b_idx != self._ultimo_backend:  # nunca silencioso: troca de backend/modelo vira evento
                     self._emitir(
                         "backend_trocado", de=self._backends[self._ultimo_backend].nome, para=backend.nome,
                         modelo=backend.model,
-                        motivo="chaves do backend anterior falharam (429/401) ou em quarentena"
+                        motivo="chaves do backend anterior falharam (429/401/5xx/timeout) ou em quarentena"
                         if b_idx > self._ultimo_backend else "backend principal voltou a responder",
                     )
                     self._ultimo_backend = b_idx
@@ -377,10 +424,31 @@ class VlmClient:
                 f"({len(esp)} chave(s); a primeira libera em {min(esp.values(), default=0):.0f}s)"
             )
         assert ultimo is not None
+        if isinstance(ultimo, _FalhaInfra):
+            raise VlmIndisponivelError(
+                f"VLM indisponivel ({ultimo.tipo}): {self._redigir(ultimo.detail)} "
+                f"(retentativas e rotacao esgotadas apos {tentativas} chave(s)/backend(s) tentado(s))",
+                ultimo.tipo,
+            )
         raise VlmClientError(
             f"VLM HTTP {ultimo.status}: {self._redigir(ultimo.detail)} "
             f"(pool esgotado apos {tentativas} tentativa(s); quarentena: {sorted(self.chaves_em_quarentena())})"
         )
+
+    def _tentativa_com_retentativa(self, backend: VlmBackend, key: int, body: dict[str, Any], kind: str) -> dict[str, Any]:
+        """Uma tentativa na chave `key`; em 5xx/timeout/conexao retenta com backoff exponencial na MESMA chave."""
+        extras = max(int(self.config.infra_retentativas), 0)
+        for n in range(extras + 1):
+            try:
+                return self._tentativa(backend, key, body, kind)
+            except _FalhaInfra as falha:
+                if n >= extras:
+                    raise
+                espera = min(self.config.infra_backoff_s * (2 ** n), self.config.infra_backoff_max_s)
+                self._emitir("retentativa", backend=backend.nome, key=key, motivo=falha.tipo,
+                             tentativa=n + 1, de=extras, espera_s=espera)
+                self._sleep(espera)
+        raise AssertionError("inalcancavel")  # pragma: no cover
 
     def _tentativa(self, backend: VlmBackend, key: int, body: dict[str, Any], kind: str) -> dict[str, Any]:
         """Uma tentativa HTTP com a chave `key` do backend."""
@@ -419,13 +487,15 @@ class VlmClient:
                 except (TypeError, ValueError):
                     retry = None
                 raise _ChaveRejeitada(exc.code, detail[:300], retry) from exc
+            if eh_desfecho_infra(outcome):
+                raise _FalhaInfra(outcome, f"VLM HTTP {exc.code}: {detail[:300]}") from exc
             raise VlmClientError(f"VLM HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             outcome = "timeout" if isinstance(exc.reason, (socket.timeout, TimeoutError)) else "url_error"
-            raise VlmClientError(f"VLM request failed: {exc}") from exc
+            raise _FalhaInfra(outcome, f"VLM request failed: {exc}") from exc
         except (socket.timeout, TimeoutError) as exc:
             outcome = "timeout"
-            raise VlmClientError(f"VLM request timeout: {exc}") from exc
+            raise _FalhaInfra(outcome, f"VLM request timeout: {exc}") from exc
         finally:
             self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1), backend, key)
 

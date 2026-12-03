@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .ground_truth import pessoas_alvo, problema_de_spawn
+from .vlm_client import ERRO_TIPO_INFRA_VLM, eh_desfecho_infra
 
 SCHEMA = 1
 TOOLS_DETECCAO = ("search_for_target", "scan_for_people", "detect_person_in_frame")
@@ -27,6 +28,9 @@ CONF_MIN_C01 = 0.5
 ORCAMENTO_S_C01 = 600.0
 # /clock que nao avanca por mais que isto enquanto a missao corre e considerado congelado.
 CLOCK_CONGELADO_S = 10.0
+# Falha de infraestrutura do VLM (issue #62): prefixo do `motivo_invalida`; o agregador lista essas runs
+# em "re-executar". O sufixo e o desfecho da ultima tentativa (`http_503`, `timeout`, `url_error`).
+MOTIVO_INFRA_VLM = "infra: vlm indisponivel"
 
 
 # ---------------------------------------------------------------- utilitarios
@@ -278,6 +282,22 @@ def validar_sequencia(eventos: list[dict[str, Any]]) -> list[str]:
     return motivos
 
 
+def infra_vlm_tipo(finished: dict[str, Any], stats: dict[str, Any] | None) -> str:
+    """Desfecho (`http_503`, `timeout`...) se a missao terminou em `error` porque o VLM ficou indisponivel; senao "".
+
+    Novo (#62): o agente marca `erro_tipo=infra_vlm` (+ `vlm_tipo`). Legado (runs gravadas antes, ex. c01
+    run_011_3): `error` cuja ULTIMA tentativa ao VLM foi 5xx/timeout/conexao, ou seja, a excecao que encerrou
+    a missao foi essa falha (sem retentativa nao havia mais nada depois dela).
+    """
+    if finished.get("event") != "error":
+        return ""
+    tentativas = (stats or {}).get("vlm_attempts")
+    ultimo = str(tentativas[-1].get("outcome", "")) if isinstance(tentativas, list) and tentativas and isinstance(tentativas[-1], dict) else ""
+    if finished.get("erro_tipo") == ERRO_TIPO_INFRA_VLM:
+        return str(finished.get("vlm_tipo") or ultimo or "indeterminado")
+    return ultimo if eh_desfecho_infra(ultimo) else ""
+
+
 def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: int, max_steps: int) -> str:
     """Como a missao terminou, olhando o RESULTADO das tools (ok), nao so o nome delas."""
     resultados = [e for e in eventos if e.get("event") == "tool_result"]
@@ -408,6 +428,9 @@ def build_manifest(
     motivos_invalida.extend(validar_sequencia(eventos))
     if finished.get("infra"):
         motivos_invalida.append(f"infra: {finished['infra']}")
+    tipo_infra_vlm = infra_vlm_tipo(finished, stats)
+    if tipo_infra_vlm:
+        motivos_invalida.append(f"{MOTIVO_INFRA_VLM} ({tipo_infra_vlm})")
     if problema_clock:
         motivos_invalida.append(f"clock_sim: {problema_clock} (duracao/TTD/orcamento indeterminados na base simulada)")
     if yolo_conf_min is not None and perception_mode != "vlm_only":

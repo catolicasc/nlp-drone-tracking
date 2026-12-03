@@ -17,7 +17,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
-from v2_vlm_drone.vlm_client import VlmBackend, VlmClient, VlmClientError, VlmConfig  # noqa: E402
+from v2_vlm_drone.vlm_client import (  # noqa: E402
+    ERRO_TIPO_INFRA_VLM, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError, eh_desfecho_infra,
+)
 
 OK_BODY = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
 
@@ -79,7 +81,8 @@ def fake():
 
 
 def cliente(url, timeout=5.0):
-    return VlmClient(VlmConfig(api_base=url, api_key="chave-de-teste", model="m", timeout_sec=timeout))
+    """Sem retentativa de infra (issue #62): estes testes medem UMA tentativa; o backoff tem testes proprios."""
+    return VlmClient(VlmConfig(api_base=url, api_key="chave-de-teste", model="m", timeout_sec=timeout, infra_retentativas=0))
 
 
 MSG = [{"role": "user", "content": "oi"}]
@@ -263,7 +266,7 @@ def test_pool_e_fallback_esgotados_falham_com_erro_claro_sem_vazar_chaves(fake):
 
 
 def test_pool_so_rotaciona_em_429_e_401_outros_erros_sobem_sem_trocar_de_chave(fake):
-    for status in (400, 500, 403):
+    for status in (400, 403, 404):  # 5xx e infra: retenta e rotaciona (issue #62, testes abaixo)
         srv = fake(regra=lambda tok, b, s=status: (s, {"error": "x"}, 0))
         c, rel = pool(srv.url, ["KEY-A", "KEY-B"])
         with pytest.raises(VlmClientError, match=f"HTTP {status}"):
@@ -290,7 +293,7 @@ def test_quarentena_persiste_entre_missoes_mas_a_telemetria_zera(fake):
 # ---------------------------------------------------------------- configuracao por ambiente
 ENV_LIMPO = ("LVLM_API_KEY", "LVLM_API_KEYS_EXTRA", "LVLM_API_BASE", "LVLM_MODEL", "LVLM_FALLBACKS", "OPENAI_API_KEY",
              "OPENAI_API_BASE", "OPENAI_MODEL", "LVLM_KEY_QUARANTINE_S", "LVLM_KEY_BACKOFF_S", "LVLM_EXTRA_BODY",
-             "LVLM_MAX_TOKENS", "LVLM_TIMEOUT_S", "MINHA_CHAVE_RESERVA")
+             "LVLM_MAX_TOKENS", "LVLM_TIMEOUT_S", "MINHA_CHAVE_RESERVA", "LVLM_INFRA_RETRIES", "LVLM_INFRA_BACKOFF_S")
 
 
 @pytest.fixture()
@@ -359,3 +362,122 @@ def test_from_env_fallbacks_invalidos_falham_cedo(env, valor, trecho):
 def test_from_env_sem_nenhuma_chave_falha(env):
     with pytest.raises(VlmClientError, match="LVLM_API_KEY ou OPENAI_API_KEY"):
         VlmClient.from_env()
+
+
+# ---------------------------------------------------------------- 5xx/timeout: retentativa, rotacao, infra_vlm (issue #62)
+
+def pool_infra(url, chaves, *, fallbacks=(), retentativas=3, eventos=None, timeout=5.0):
+    rel = Relogio()
+    cfg = VlmConfig(
+        api_base=url, api_key=chaves[0], model="gemini-x", timeout_sec=timeout, api_keys_extra=tuple(chaves[1:]),
+        fallbacks=tuple(fallbacks), backoff_s=0.5, backoff_max_s=2.0,
+        infra_retentativas=retentativas, infra_backoff_s=2.0, infra_backoff_max_s=30.0,
+    )
+    return VlmClient(cfg, sleep=rel.dorme, clock=rel.agora, on_event=(eventos.append if eventos is not None else None)), rel
+
+
+def indisponivel(tok_ruins, status=503):
+    return lambda tok, corpo: (status, {"error": {"status": "UNAVAILABLE"}}, 0) if tok in tok_ruins else (200, OK_BODY, 0)
+
+
+def test_503_e_retentado_na_mesma_chave_com_backoff_2_4_8_e_depois_responde(fake):
+    srv = fake([(503, {"error": "high demand"}, 0), (503, {"error": "high demand"}, 0), (200, OK_BODY, 0)])
+    eventos: list = []
+    c, rel = pool_infra(srv.url, ["KEY-A", "KEY-B"], eventos=eventos)
+    c.chat(MSG)
+    assert [r["auth"] for r in srv.requisicoes] == ["Bearer KEY-A"] * 3  # nao trocou de chave
+    assert rel.dormiu == [2.0, 4.0]
+    assert [(a["key"], a["outcome"]) for a in c.attempts] == [(0, "http_503"), (0, "http_503"), (0, "ok")]
+    st = c.stats()
+    assert st["vlm_errors"] == {"http_503": 2} and st["vlm_trocas_chave"] == 0 and st["vlm_calls"] == 3
+    assert [e["tipo"] for e in eventos] == ["retentativa", "retentativa"] and eventos[0]["espera_s"] == 2.0
+
+
+def test_backoff_de_infra_chega_a_8s_com_tres_retentativas(fake):
+    srv = fake(regra=indisponivel({"KEY-A"}))
+    c, rel = pool_infra(srv.url, ["KEY-A"])
+    with pytest.raises(VlmIndisponivelError):
+        c.chat(MSG)
+    assert rel.dormiu == [2.0, 4.0, 8.0] and len(srv.requisicoes) == 4  # 1 tentativa + 3 retentativas
+
+
+def test_503_persistente_rotaciona_a_chave_sem_quarentena(fake):
+    srv = fake(regra=indisponivel({"KEY-A"}))
+    eventos: list = []
+    c, rel = pool_infra(srv.url, ["KEY-A", "KEY-B"], eventos=eventos)
+    c.chat(MSG)
+    assert [r["auth"] for r in srv.requisicoes] == ["Bearer KEY-A"] * 4 + ["Bearer KEY-B"]
+    assert c.chaves_em_quarentena() == {}  # 5xx nao diz nada sobre a chave
+    st = c.stats()
+    assert st["vlm_trocas_chave"] == 1 and st["vlm_erros_por_chave"] == {"primary:0": {"http_503": 4}}
+    assert st["vlm_chaves_usadas"] == [1]
+    assert [e["tipo"] for e in eventos].count("retentativa") == 3 and eventos[-1]["tipo"] == "chave_trocada"
+    assert eventos[-1]["motivo"] == "http_503"
+
+
+def test_503_em_todas_as_chaves_vai_para_o_backend_de_fallback_e_registra(fake):
+    prim, fb = fake(regra=indisponivel({"KEY-A"})), fake([])
+    fallback = VlmBackend(nome="fallback_0", api_base=fb.url, api_keys=("FB-1",), model="gpt-x", timeout_sec=5.0)
+    eventos: list = []
+    c, _ = pool_infra(prim.url, ["KEY-A"], fallbacks=[fallback], eventos=eventos)
+    c.chat(MSG)
+    st = c.stats()
+    assert st["vlm_backend_trocado"] is True and st["vlm_trocas_backend"] == 1 and st["vlm_backend_usado"] == "fallback_0"
+    assert st["vlm_errors"] == {"http_503": 4}
+    assert any(e["tipo"] == "backend_trocado" for e in eventos)
+
+
+def test_tudo_indisponivel_sobe_vlm_indisponivel_com_o_tipo_e_sem_vazar_chave(fake):
+    prim = fake(regra=indisponivel({"KEY-A", "KEY-B"}, 503))
+    c, _ = pool_infra(prim.url, ["KEY-A", "KEY-B"], retentativas=1)
+    with pytest.raises(VlmIndisponivelError) as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "http_503" and isinstance(ei.value, VlmClientError)
+    assert "KEY-A" not in str(ei.value) and "KEY-B" not in str(ei.value)
+    assert [a["outcome"] for a in c.attempts] == ["http_503"] * 4  # (1 + 1 retentativa) x 2 chaves
+    assert c.stats()["vlm_errors"] == {"http_503": 4}
+
+
+def test_timeout_de_rede_tambem_e_retentado_e_vira_indisponivel(fake):
+    c, rel = pool_infra(fake([(200, OK_BODY, 1.0)] * 3).url, ["KEY-A"], retentativas=1, timeout=0.2)
+    with pytest.raises(VlmIndisponivelError) as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "timeout" and [a["outcome"] for a in c.attempts] == ["timeout", "timeout"]
+    assert rel.dormiu == [2.0]
+
+
+def test_conexao_recusada_e_infra_url_error():
+    c, _ = pool_infra("http://127.0.0.1:9/v1", ["KEY-A"], retentativas=1, timeout=1.0)
+    with pytest.raises(VlmIndisponivelError) as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "url_error"
+
+
+def test_http_400_nao_e_infra_nem_e_retentado(fake):
+    srv = fake([(400, {"error": "does not support tools"}, 0)])
+    c, rel = pool_infra(srv.url, ["KEY-A", "KEY-B"])
+    with pytest.raises(VlmClientError, match="HTTP 400") as ei:
+        c.chat(MSG)
+    assert not isinstance(ei.value, VlmIndisponivelError) and rel.dormiu == [] and len(srv.requisicoes) == 1
+
+
+def test_429_continua_rotacionando_e_o_esgotamento_de_cota_nao_e_infra(fake):
+    srv = fake(regra=esgotada({"KEY-A", "KEY-B"}, 429))
+    c, _ = pool_infra(srv.url, ["KEY-A", "KEY-B"])
+    with pytest.raises(VlmClientError) as ei:
+        c.chat(MSG)
+    assert not isinstance(ei.value, VlmIndisponivelError) and len(srv.requisicoes) == 2
+
+
+def test_classificacao_de_desfechos_de_infra():
+    assert all(eh_desfecho_infra(o) for o in ("http_500", "http_503", "http_599", "timeout", "url_error"))
+    assert not any(eh_desfecho_infra(o) for o in ("ok", "http_429", "http_401", "http_400", "resposta_nao_json", "http_5", "http_5xx"))
+    assert ERRO_TIPO_INFRA_VLM == "infra_vlm"
+
+
+def test_from_env_le_retentativas_de_infra(env):
+    env.setenv("LVLM_API_KEY", "K")
+    env.setenv("LVLM_INFRA_RETRIES", "5")
+    env.setenv("LVLM_INFRA_BACKOFF_S", "1.5")
+    cfg = VlmClient.from_env().config
+    assert (cfg.infra_retentativas, cfg.infra_backoff_s) == (5, 1.5)
