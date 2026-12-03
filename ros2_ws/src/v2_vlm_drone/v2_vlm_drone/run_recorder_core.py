@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .ground_truth import proveniencia
+from .projecao_alvo import ContextoProjecao
 from .run_manifest import CLOCK_CAMPOS, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, proximo_run
 
 CarregarGt = Callable[[], "tuple[dict[str, Any] | None, Path | None, str]"]
@@ -124,6 +125,7 @@ class RunRecorderCore:
         orcamento_s: float = ORCAMENTO_S_C01,
         yolo_conf_min: float | None = CONF_MIN_C01,
         log: Callable[[str], None] | None = None,
+        projecao: ContextoProjecao | None = None,
     ) -> None:
         self.campanha_dir = Path(campanha_dir)
         self.campanha = campanha
@@ -137,6 +139,7 @@ class RunRecorderCore:
         self.yolo_conf_min = yolo_conf_min
         self._carregar_gt = carregar_gt
         self._log = log or (lambda _msg: None)
+        self.projecao = projecao    # camera + heightmap para projetar o pe da caixa no manifest (#96); None = indisponivel
 
         self.run_dir: Path | None = None
         self.eventos: list[dict[str, Any]] = []
@@ -370,6 +373,7 @@ class RunRecorderCore:
             orcamento_s=self.orcamento_s,
             yolo_conf_min=self.yolo_conf_min,
             arquivos=arquivos,
+            projecao=self.projecao,
         )
         (run_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         r = manifest["resultado"]

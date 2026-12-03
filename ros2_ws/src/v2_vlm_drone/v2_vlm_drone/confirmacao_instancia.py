@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 from .status_events import (
+    CLASSE_INSTANCIA_EMPATE,
     CLASSE_INSTANCIA_GT_INVALIDO,
     CLASSE_INSTANCIA_NENHUMA,
     CLASSE_INSTANCIA_SEM_CAIXA,
@@ -43,6 +44,7 @@ from .tool_defs import (
     MOTIVO_POSTURA_INVALIDA,
     MOTIVO_RESPOSTA_INVALIDA,
     MOTIVO_SEM_CAIXA,
+    MOTIVO_SEM_VEREDITO_VLM,
     MOTIVO_SEM_DETECCAO,
     MOTIVO_VLM_ABSTEVE,
     POSTURA_CONFIRMADORA,
@@ -59,6 +61,8 @@ FRACAO_BORDA = 0.01         # caixa a <= 1 % da dimensao do quadro de uma borda 
 # Caixa do VLM em vlm_only (coordenadas normalizadas)
 LADO_MIN_NORM = 0.01
 AREA_MAX_NORM = 0.9
+TOL_LIMITE_PX = 1.0         # caixa do YOLO pode exceder o quadro por arredondamento; mais que isto = invalida
+TOL_EMPATE_IOU = 1e-9       # IoUs a esta distancia sao um empate (independe da ordem da lista de instancias)
 
 FrameWH = tuple[float, float]
 
@@ -111,14 +115,105 @@ def confirmacao_vazia(box_origem: str, motivo: str, *, abstain: bool = False, n_
 
 
 def _finito(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """Numero finito (nao bool). Inteiro gigante (overflow na conversao para float) = nao finito, nunca excecao."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _caixa4(box: Any) -> tuple[float, float, float, float] | None:
     """`box` como 4 numeros finitos (x1, y1, x2, y2) ou None."""
     if not isinstance(box, (list, tuple)) or len(box) != 4 or not all(_finito(v) for v in box):
         return None
-    return (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+    try:
+        out = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+    except OverflowError:
+        return None
+    return out if all(math.isfinite(v) for v in out) else None
+
+
+def caixa_px_valida(box: Any, largura: float | None = None,
+                    altura: float | None = None) -> tuple[float, float, float, float] | None:
+    """UNICA validacao de caixa em PIXELS [x1, y1, x2, y2] (manifest, re-pontuacao, agente; o agregador a espelha):
+    4 numeros finitos, x2 > x1, y2 > y1 (area > 0) e, com `largura`/`altura` do quadro, inteira dentro dele
+    (tolerancia `TOL_LIMITE_PX`); senao None."""
+    b = _caixa4(box)
+    if b is None or not (b[2] > b[0] and b[3] > b[1]):
+        return None
+    if largura is not None and (b[0] < -TOL_LIMITE_PX or b[2] > largura + TOL_LIMITE_PX):
+        return None
+    if altura is not None and (b[1] < -TOL_LIMITE_PX or b[3] > altura + TOL_LIMITE_PX):
+        return None
+    return b
+
+
+NAO_CONTA_NAO_ENCONTRADA = "found_nao_verdadeiro"
+NAO_CONTA_POSTURA = "posture_nao_lying"
+NAO_CONTA_ABSTENCAO = "abstencao"
+NAO_CONTA_SEM_CAIXA = "sem_caixa_valida"
+
+
+def confirmacao_conta(conf: Any) -> tuple[bool, str]:
+    """UNICA regra "esta confirmacao estruturada conta" (#96; manifest, re-pontuacao `projecao_alvo.caixa_escolhida` e o
+    espelho do agregador usam ESTA semantica): `found is True`, `posture == lying`, `abstain is False` (booleano
+    explicito) e caixa valida em pixels (`caixa_px_valida`). Devolve (conta, motivo); motivo "" quando conta."""
+    if not isinstance(conf, Mapping):
+        return False, NAO_CONTA_NAO_ENCONTRADA
+    if conf.get("found") is not True:
+        return False, NAO_CONTA_NAO_ENCONTRADA
+    if conf.get("posture") != POSTURA_CONFIRMADORA:
+        return False, NAO_CONTA_POSTURA
+    if conf.get("abstain") is not False:
+        return False, NAO_CONTA_ABSTENCAO
+    if caixa_px_valida(conf.get("box")) is None:
+        return False, NAO_CONTA_SEM_CAIXA
+    return True, ""
+
+
+# ------------------------------------------------------------------ politica por perception_mode (UNICA)
+FALHA_VLM_ABSTENCAO = "abstencao"   # falha do VLM = abstencao (confirmacao nao ocorre, a busca segue)
+FALHA_VLM_ERRO = "erro"             # falha do VLM = erro da percepcao (`ok=False`, sem confirmacao)
+MODOS_PERCEPCAO = ("hybrid", "yolo_only", "vlm_only")
+
+
+@dataclass(frozen=True)
+class PoliticaConfirmacao:
+    """O que `perception_mode` decide na confirmacao, num lugar so (a casca `ros_tools` nao testa o modo em varios pontos):
+    fonte da caixa, se o YOLO roda, se o VLM DECIDE a confirmacao e o efeito de uma falha do VLM."""
+    modo: str
+    fonte_caixa: str             # `BOX_ORIGEM_*`
+    usa_yolo: bool
+    vlm_decide: bool             # o veredito do VLM e obrigatorio para confirmar (hybrid com confirmacao VLM; vlm_only)
+    falha_vlm: str | None        # FALHA_VLM_* ; None = o VLM nao participa (yolo_only)
+
+
+def politica_confirmacao(modo: str, *, vlm_confirma: bool = True) -> PoliticaConfirmacao:
+    """Politica do `modo`. `vlm_confirma` so vale no hybrid: False = inspecao so com YOLO, que fica CANDIDATA
+    (`found=false`, nao encerra a busca: a c02 exige o veredito do VLM no hibrido, #96). yolo_only nunca usa o VLM."""
+    if modo == "yolo_only":
+        return PoliticaConfirmacao(modo, BOX_ORIGEM_YOLO, True, False, None)
+    if modo == "hybrid":
+        return PoliticaConfirmacao(modo, BOX_ORIGEM_YOLO, True, bool(vlm_confirma),
+                                   FALHA_VLM_ABSTENCAO if vlm_confirma else None)
+    if modo == "vlm_only":
+        return PoliticaConfirmacao(modo, BOX_ORIGEM_VLM, False, True, FALHA_VLM_ERRO)
+    raise ValueError(f"perception_mode invalido: {modo!r} (use {' | '.join(MODOS_PERCEPCAO)})")
+
+
+def por_falha_vlm(politica: PoliticaConfirmacao, n_candidatos: int | None) -> Confirmacao | None:
+    """Efeito de um VLM sem resposta utilizavel: abstencao (`resposta_invalida`, hybrid) ou None (= o chamador devolve
+    erro da percepcao, vlm_only). Declarado aqui, nao na casca."""
+    if politica.falha_vlm == FALHA_VLM_ABSTENCAO:
+        return confirmacao_vazia(politica.fonte_caixa, MOTIVO_RESPOSTA_INVALIDA, abstain=True, n_candidatos=n_candidatos)
+    return None
+
+
+def candidato_sem_veredito_vlm(conf: Confirmacao) -> Confirmacao:
+    """Hybrid sem veredito do VLM: o resultado da regra do YOLO vira so CANDIDATO (`found=False`, motivo proprio)."""
+    return replace(conf, found=False, abstain=False, motivo=MOTIVO_SEM_VEREDITO_VLM)
 
 
 def bordas_tocadas(bbox_xyxy: Sequence[float], frame_wh: FrameWH) -> tuple[str, ...]:
@@ -144,12 +239,10 @@ def postura_por_caixa(bbox_xyxy: Sequence[float], frame_wh: FrameWH | None = Non
     r >= `RAZAO_DEITADA_MIN` = lying; r <= `RAZAO_EM_PE_MAX` = standing; no meio ou caixa invalida = unknown.
     Com `frame_wh`, caixa CORTADA pela borda nao decide: cortada em cima/embaixo, o corpo em pe parece mais largo
     (lying vira unknown); cortada nas laterais, o corpo deitado parece mais estreito (standing vira unknown)."""
-    box = _caixa4(bbox_xyxy)
+    box = caixa_px_valida(bbox_xyxy, *(frame_wh or (None, None)))   # degenerada (ordem/area) ou fora do quadro: nao decide
     if box is None:
         return POSTURA_UNKNOWN
     w, h = box[2] - box[0], box[3] - box[1]
-    if w <= 0.0 or h <= 0.0:
-        return POSTURA_UNKNOWN
     r = w / h
     bordas = bordas_tocadas(box, frame_wh) if frame_wh is not None else ()
     if r >= RAZAO_DEITADA_MIN:
@@ -176,7 +269,7 @@ def por_yolo(deteccoes: Sequence[Mapping[str, Any]], frame_wh: FrameWH | None) -
     deitadas = [i for i, p in enumerate(posturas) if p == POSTURA_LYING]
     if deitadas:
         i = max(deitadas, key=lambda k: _conf(deteccoes[k]))
-        box = _caixa4(deteccoes[i]["bbox_xyxy"])
+        box = caixa_px_valida(deteccoes[i]["bbox_xyxy"], *(frame_wh or (None, None)))
         return Confirmacao(True, POSTURA_LYING, box, BOX_ORIGEM_YOLO, False, MOTIVO_CONFIRMADO,
                            box_id=i + 1, box_conf=_conf(deteccoes[i]), n_candidatos=n)
     if POSTURA_UNKNOWN in posturas:
@@ -211,45 +304,82 @@ def instancia_da_caixa(box: Any, instancias: Any, iou_min: float = IOU_INSTANCIA
 
     A instancia de maior IoU decide: IoU >= `iou_min` = a classe dela (`vitima` | `pedestre`); abaixo disso nenhuma
     (`nenhuma`: a caixa esta sobre fundo ou sobre pessoa que o GT nao lista). `instancias` ausente = `sem_gt_por_frame`;
-    lista malformada (qualquer entrada invalida) = `gt_invalido`; sem caixa = `sem_caixa`. Lista vazia e valida
-    (nenhuma pessoa no quadro). Comparacao sem arredondar."""
+    lista malformada (qualquer entrada invalida) = `gt_invalido`; caixa ausente, nao finita, invertida ou de area
+    zero = `sem_caixa`. Lista vazia e valida (nenhuma pessoa no quadro). Comparacao sem arredondar.
+
+    EMPATE (#96): o resultado nao depende da ordem de `instancias`. Se as instancias de maior IoU (dentro de
+    `TOL_EMPATE_IOU`) e >= `iou_min` sao de classes DIFERENTES, a vitima NAO prevalece: `empate_iou` (o manifest o
+    marca `nao_verificavel`). Empate na MESMA classe devolve a classe e o menor `prim` (determinista)."""
     if instancias is None:
         return CLASSE_INSTANCIA_SEM_GT, None, None
     if not isinstance(instancias, (list, tuple)) or not all(_instancia_valida(i) for i in instancias):
         return CLASSE_INSTANCIA_GT_INVALIDO, None, None
-    caixa = _caixa4(box)
+    caixa = caixa_px_valida(box)
     if caixa is None:
         return CLASSE_INSTANCIA_SEM_CAIXA, None, None
-    melhor, iou = None, 0.0
-    for i in instancias:
-        v = iou_xyxy(caixa, i[INSTANCIA_BBOX])
-        if melhor is None or v > iou:
-            melhor, iou = i, v
-    if melhor is None or iou < iou_min:
+    ious = [(iou_xyxy(caixa, i[INSTANCIA_BBOX]), i) for i in instancias]
+    iou = max((v for v, _ in ious), default=0.0)
+    if not ious or iou < iou_min:
         return CLASSE_INSTANCIA_NENHUMA, None, iou
-    return str(melhor[INSTANCIA_CLASSE]), str(melhor[INSTANCIA_PRIM]), iou
+    topo = [i for v, i in ious if iou - v <= TOL_EMPATE_IOU]
+    if len({str(i[INSTANCIA_CLASSE]) for i in topo}) > 1:
+        return CLASSE_INSTANCIA_EMPATE, None, iou
+    escolhida = min(topo, key=lambda i: str(i[INSTANCIA_PRIM]))
+    return str(escolhida[INSTANCIA_CLASSE]), str(escolhida[INSTANCIA_PRIM]), iou
 
 
 # ------------------------------------------------------------------ resposta do VLM
+class _JsonAmbiguo(ValueError):
+    """Resposta com chave duplicada ou constante nao finita (NaN/Infinity): ambigua, nunca interpretada."""
+
+
+def _pares_unicos(pares: list[tuple[str, Any]]) -> dict[str, Any]:
+    d: dict[str, Any] = {}
+    for k, v in pares:
+        if k in d:
+            raise _JsonAmbiguo(f"chave duplicada {k!r}")
+        d[k] = v
+    return d
+
+
+def _recusa_constante(nome: str) -> Any:
+    raise _JsonAmbiguo(f"constante nao finita {nome}")
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_pares_unicos, parse_constant=_recusa_constante)
+
+
 def extrair_objeto_json(texto: str) -> dict[str, Any] | None:
-    """Primeiro objeto JSON da resposta do VLM (aceita cerca ```json e texto em volta); None se nao ha."""
+    """O UNICO objeto JSON da resposta do VLM (aceita cerca de codigo e texto em volta); None se nao ha ou se e ambiguo.
+
+    Conservador (#96): array de topo, mais de um objeto, chave duplicada (`{"abstain": true, "abstain": false}`),
+    NaN/Infinity ou JSON ilegivel = None (o chamador se abstem). Nunca recorta um objeto de dentro de uma lista."""
     text = (texto or "").strip()
     if text.startswith("```"):
         text = text.strip("`")
         if text.lower().startswith("json"):
             text = text[4:].strip()
-    candidatos = [text]
-    ini, fim = text.find("{"), text.rfind("}")
-    if 0 <= ini < fim:
-        candidatos.append(text[ini: fim + 1])
-    for cand in candidatos:
-        try:
-            parsed = json.loads(cand)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
+    try:
+        return _unico_objeto(text)
+    except (ValueError, RecursionError):   # JSONDecodeError e _JsonAmbiguo sao ValueError
+        return None
+
+
+def _unico_objeto(text: str) -> dict[str, Any] | None:
+    """Texto inteiro como UM objeto, ou UM objeto cercado de texto sem outras chaves/colchetes; levanta ValueError se ilegivel."""
+    try:
+        parsed = _DECODER.decode(text)
+    except json.JSONDecodeError:
+        parsed = None      # nao e so JSON: tenta o objeto cercado de texto abaixo
+    else:
+        return parsed if isinstance(parsed, dict) else None
+    ini = text.find("{")
+    if ini < 0 or "[" in text[:ini]:
+        return None
+    obj, fim = _DECODER.raw_decode(text, ini)
+    if "{" in text[fim:] or "[" in text[fim:] or not isinstance(obj, dict):
+        return None
+    return obj
 
 
 def _abstencao(box_origem: str, motivo: str, resp: Mapping[str, Any] | None = None, *, posture: str = POSTURA_UNKNOWN,
@@ -267,7 +397,7 @@ def _triagem_resposta(resp: dict[str, Any] | None, box_origem: str, n: int | Non
     posture = resp["posture"].strip().lower()
     if posture not in POSTURAS:
         return _abstencao(box_origem, MOTIVO_POSTURA_INVALIDA, resp, n=n)
-    abstem = resp.get("abstain", False)
+    abstem = resp.get("abstain")           # explicito: ausente (None) ou nao booleano = resposta invalida (#96)
     if not isinstance(abstem, bool):
         return _abstencao(box_origem, MOTIVO_RESPOSTA_INVALIDA, resp, n=n)
     if abstem:
@@ -282,10 +412,11 @@ def _triagem_resposta(resp: dict[str, Any] | None, box_origem: str, n: int | Non
     return None
 
 
-def por_vlm_hibrido(resposta: str, deteccoes: Sequence[Mapping[str, Any]]) -> Confirmacao:
+def por_vlm_hibrido(resposta: str, deteccoes: Sequence[Mapping[str, Any]], frame_wh: FrameWH | None = None) -> Confirmacao:
     """Hibrido: o VLM viu o quadro com as caixas do YOLO numeradas 1..N (ordem de `deteccoes`) e devolve
-    `{box_id, posture, abstain, ...}`. Confirma so com `posture=lying` + `box_id` inteiro em 1..N; qualquer outra
-    coisa (JSON ilegivel, id fora da faixa, abstencao, postura incerta) NAO confirma."""
+    `{box_id, posture, abstain, ...}`. Confirma so com `posture=lying` + `box_id` inteiro em 1..N cuja caixa do YOLO
+    e valida (finita, ordem x2>x1/y2>y1, area > 0 e, com `frame_wh`, dentro do quadro); qualquer outra coisa (JSON
+    ilegivel ou ambiguo, id fora da faixa, abstencao, postura incerta, caixa degenerada) NAO confirma."""
     n = len(deteccoes)
     resp = extrair_objeto_json(resposta)
     final = _triagem_resposta(resp, BOX_ORIGEM_YOLO, n)
@@ -296,7 +427,7 @@ def por_vlm_hibrido(resposta: str, deteccoes: Sequence[Mapping[str, Any]]) -> Co
         return _abstencao(BOX_ORIGEM_YOLO, MOTIVO_SEM_CAIXA, resp, posture=POSTURA_LYING, n=n)
     if isinstance(bid, bool) or not isinstance(bid, int) or not (1 <= bid <= n):
         return _abstencao(BOX_ORIGEM_YOLO, MOTIVO_BOX_ID_INVALIDO, resp, posture=POSTURA_LYING, n=n)
-    box = _caixa4(deteccoes[bid - 1].get("bbox_xyxy"))
+    box = caixa_px_valida(deteccoes[bid - 1].get("bbox_xyxy"), *(frame_wh or (None, None)))
     if box is None:
         return _abstencao(BOX_ORIGEM_YOLO, MOTIVO_CAIXA_INVALIDA, resp, posture=POSTURA_LYING, n=n)
     return Confirmacao(True, POSTURA_LYING, box, BOX_ORIGEM_YOLO, False, MOTIVO_CONFIRMADO, box_id=bid,

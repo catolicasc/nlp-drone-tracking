@@ -553,7 +553,8 @@ converter a imagem ROS) e `detector_indisponivel` (a **inicialização** do dete
 imagem inválida, vale `backend=yolo` (o YOLO rodou) com `erro_percepcao="imagem_invalida"` e sem confirmação. A **pose do frame** (`pose`, `pose_medida`) é a medida
 mais próxima **não posterior** à recepção da imagem (`pose.idade_s` = atraso da pose em relação ao frame;
 sem pose anterior ou com atraso > 1 s: `pose=null` + `pose_motivo`); x/y/z vão **sem arredondar** (#50 C5). Candidato híbrido sem confirmação:
-`backend="yolo"`, `found=true`, `vlm_confirmed=false`, `candidato_sem_confirmacao=true`. A
+`backend="yolo"`, `found=false` (desde a #96: candidato do YOLO, não encerra a busca), `vlm_confirmed=false`,
+`candidato_sem_confirmacao=true`, `confirmacao.motivo="sem_veredito_vlm"`. A
 memória do agente cita a origem real (`YOLO`, `YOLO+VLM`, `VLM`).
 
 Implementação: `V2RosTools._perceive_person` / `execute` (`ros_tools.py`),
@@ -565,12 +566,28 @@ Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
 **Semântica única nas 4 condições** (`yolo_only`, `varredura_fixa`, `hybrid`, `vlm_only`): a percepção confirma o alvo
 "pessoa **deitada**" e só ele. Só `posture = lying` amarrada a **uma** caixa (uma instância) confirma; pessoa em pé não
 confirma; na dúvida a percepção **se abstém** (abstenção = não confirmação). O `perception_mode` decide **apenas a fonte
-da caixa** (`box_origem`); a regra de decisão é a mesma (`confirmacao_instancia.py`, núcleo puro).
+da caixa** (`box_origem`); a regra de decisão é a mesma (`confirmacao_instancia.py`, núcleo puro). O **método de inferir a
+postura difere por braço** (tabela abaixo): os contrastes entre braços comparam **estratégias completas de percepção**
+(fonte da caixa + quem decide a postura), não isolam o efeito da fonte da caixa.
+
+**Uma só política por modo** (`confirmacao_instancia.politica_confirmacao`, usada por `ros_tools`; o modo não é testado em
+vários pontos da casca): fonte da caixa, se o YOLO roda, se o VLM **decide**, e o efeito de uma **falha do VLM**:
+
+| Modo | Fonte | YOLO | VLM decide a confirmação | Falha do VLM (sem resposta utilizável) |
+| --- | --- | --- | --- | --- |
+| `yolo_only`, `varredura_fixa` | `yolo` | sim | nunca (o VLM não é chamado) | não se aplica |
+| `hybrid` | `yolo` | sim | **sim** (exigido na c02); `confirm_vlm=false` = inspeção só-YOLO **candidata** (`found=false`, `sem_veredito_vlm`) | **abstenção** (`confirmacao.abstain=true`, `motivo=resposta_invalida`); a busca segue |
+| `vlm_only` | `vlm` | não | sim | **erro** da percepção (`ok=false`, `backend=vlm`, sem confirmação) |
+
+**Parser da resposta do VLM** (conservador, #96): um **único** objeto JSON (sem array de topo, sem segundo objeto, sem chave
+duplicada, sem `NaN`/`Infinity`), `abstain` **booleano explícito**, `posture` no vocabulário; caixa com 4 números finitos,
+`x2>x1`, `y2>y1`, dentro do quadro (híbrido: caixa do YOLO escolhida por `box_id`; vlm_only: escala 0–1, **sem** conversão
+de pixels ou 0–1000). Qualquer desvio, inclusive inteiro gigante (overflow), vira abstenção.
 
 | Condição | Fonte da caixa (`box_origem`) | Quem decide a postura |
 | --- | --- | --- |
 | `yolo_only`, `varredura_fixa` | `yolo` | razão largura/altura da caixa (`postura_por_caixa`): `r ≥ 1,2` lying, `r ≤ 0,8` standing, entre os dois unknown (abstém); caixa **cortada** pela borda não decide (cortada em cima/embaixo, lying → unknown; nas laterais, standing → unknown). Confirma a caixa lying de maior confiança. Sem classificador treinado nesta versão (declarado). |
-| `hybrid` | `yolo` | o VLM recebe o quadro com as caixas do YOLO **numeradas** 1..N e responde `{box_id, posture, abstain, ...}`; confirma só `posture=lying` + `box_id` inteiro em 1..N. `confirm_vlm=false`: regra de razão acima, marcado `candidato_sem_confirmacao` (não pontuado). |
+| `hybrid` | `yolo` | o VLM recebe o quadro com as caixas do YOLO **numeradas** 1..N e responde `{box_id, posture, abstain, ...}`; confirma só `posture=lying` + `box_id` inteiro em 1..N com caixa válida. `confirm_vlm=false` (ou `YOLO_CONFIRM_VLM=false`): a regra de razão acima só gera **candidato** (`found=false`, `candidato_sem_confirmacao`, não pontuado, `target_found` continua `false`). |
 | `vlm_only` | `vlm` | o VLM responde `{posture, box: [x1,y1,x2,y2] normalizada 0–1, abstain, ...}`; caixa inválida (fora de 0–1, degenerada, lado < 0,01, área > 0,9) → abstém. A caixa vai a pixels em `box` e fica em `box_norm`. |
 
 **`confirmacao`** (em `detect_person_in_frame`, `scan_for_people`, `search_for_target`, no nível da tool e em cada
@@ -588,8 +605,19 @@ resposta da c01 (`{"found": true}` sem postura) **não confirma mais**. A regra 
 `frame_t_wall`/`frame_t_sim` (carimbos do quadro); `pose_6dof` = `{x, y, z, quat_xyzw, yaw_deg, idade_s, convencao}` — a
 pose **medida** do quadro (`/mavros/local_position/pose`, ENU, `quat_xyzw` = base_link FLU → mundo; antes só o yaw era
 guardado); `intrinsecos` = `{fonte: "camera_info", frame_id, width, height, fx, fy, cx, cy, k, d, distortion_model}` do
-último `/drone/camera/camera_info` (intrínsecos **efetivos**, não os do `sim.yaml`). Faltando, o campo é `null` com
-`pose_6dof_motivo` / `intrinsecos_motivo`. A re-projeção atual (`projecao_alvo`) ainda assume drone nivelado (só yaw); usar o
+último `/drone/camera/camera_info` (intrínsecos **efetivos**, não os do `sim.yaml`), **só se casam com o quadro**
+(dimensões iguais às da imagem congelada, `fx`, `fy` > 0, centro finito, `frame_id` não vazio; `t_origem_s` = carimbo de
+origem e `t_recepcao_wall_s` preservados). O quaternion da pose precisa ter norma 1 (±1e-3). Faltando ou inválido, o campo é
+`null` com `pose_6dof_motivo` / `intrinsecos_motivo`.
+
+**Carimbos do quadro (#96).** `frame_t_wall` = recepção (parede); `frame_t_origem_s` = `header.stamp` da imagem e
+`frame_base_origem` (`simulacao` | `parede` | `desconhecida`: carimbo ≥ 1e9 é epoch de parede, abaixo é tempo simulado, zero
+é desconhecido); `frame_t_sim` = o carimbo de **origem** quando a base é `simulacao` (`frame_t_sim_fonte=origem`), senão o
+`/clock` da **recepção** do quadro (`frame_t_sim_fonte=recepcao`), nunca o último `/clock` da consulta. A **pose** do quadro é
+a de maior carimbo de origem `≤` o do quadro **na mesma base** (`pose.associacao=origem`, `idade_s` na base de origem); sem base
+comum (o MAVROS roda com `use_sim_time:=false`, carimbo de parede; a imagem do Isaac, tempo simulado) cai na ordem de
+recepção (`associacao=recepcao`, a mais próxima não posterior à recepção da imagem), e `pose_6dof` guarda
+`associacao`, `t_origem_s`, `base_origem` e `t_recepcao_mono_s` para medir latência. Sem pose confiável: `pose=null` + motivo. A re-projeção atual (`projecao_alvo`) ainda assume drone nivelado (só yaw); usar o
 quaternion completo é trabalho futuro.
 
 **GT por frame (contrato; quem grava é a issue #93).** O resultado da tool de percepção (cada observação positiva, ou o
@@ -599,7 +627,9 @@ quadro**; `prim` = caminho USD, `classe` ∈ {`vitima`, `pedestre`}, `bbox` = ca
 `INSTANCIA_CLASSE_*`, `IOU_INSTANCIA_MIN`).
 
 **Manifest** (`deteccao.confirmacoes[]`, campos aditivos, só quando a tool trouxe `confirmacao`; runs da c01 reconstruídas
-continuam idênticas): `posture`, `box`, `box_origem`, `abstain`, `classe_instancia`, `criterio_classe` e, quando classificada
+continuam idênticas: a identidade confirmada compara **duas reconstruções** do mesmo `status.log`, a do builder anterior à
+#92 e a atual, byte a byte; a reconstrução difere do `manifest.json` gravado na época, por metadados de reconstrução e campos
+legados recalculados): `posture`, `box`, `box_origem`, `abstain`, `classe_instancia`, `criterio_classe` e, quando classificada
 por instância, `instancia_prim` e `iou_instancia`. `deteccao.abstencoes` = nº de observações em abstenção.
 Classificação:
 
@@ -608,10 +638,26 @@ Classificação:
   `falso_positivo` (`classe_instancia=nenhuma`); `instancias` malformado ou confirmação sem caixa → `sem_ground_truth`
   (`gt_invalido`/`sem_caixa`, nunca vira vitima). `nao_verificavel` não se aplica (o GT por frame resolve os pedestres);
   `dist_m` segue calculado só como informação.
-- **sem `instancias`** (`classe_instancia = sem_gt_por_frame`, `criterio_classe = distancia_pose`): `classe` pelo critério de
-  distância da c01; a pontuação por projeção usa a **caixa escolhida** (`scripts/repontuar_projecao.py`,
-  `alvo = caixa_escolhida`, em todos os braços, inclusive `vlm_only`, que na c01 não tinha caixa).
-- Elegibilidade: confirmação estruturada com `posture != lying`, `found != true` ou `abstain = true` é inelegível; em
+  Empate no maior IoU entre classes **diferentes** (caixas idênticas, dentro de 1e-9): `classe_instancia=empate_iou`,
+  `classe=nao_verificavel`, independente da ordem da lista (a vítima só prevalece com IoU estritamente maior); empate na mesma
+  classe usa o menor `prim`. `iou_instancia` é gravado **sem arredondar**.
+- **sem `instancias`** (`classe_instancia = sem_gt_por_frame`, `criterio_classe = projecao`): **a posição do drone nunca
+  pontua** uma confirmação estruturada (o raio de 15 m só vale para manifest **sem** `confirmacao`, a c01). O pé da caixa
+  (centro-inferior) é projetado no heightmap (`projecao_alvo.projetar_pe`, drone nivelado, só yaw) e a distância horizontal à
+  vítima mais próxima decide: `≤ 3 m` → `verdadeira`, `> 3 m` → `falso_positivo`; sem projeção confiável (contexto
+  indisponível, pose não medida, raio sem interseção) → `nao_verificavel` com `motivo_projecao`. Grava `dist_proj_m` (`null` se
+  não verificável). Caixa ausente/invertida/de área zero → `sem_ground_truth` (`classe_instancia=sem_caixa`). `sucesso`, o
+  TTD verdadeiro (`t_primeira_verdadeira_s`) e `resultado.criterio` derivam da mesma classificação; o texto do critério cita só
+  a regra aplicada (`instancia_iou>=0.5` e/ou `projecao_pe_caixa<=3m_de_vitima`).
+  O heightmap e a câmera chegam a `build_manifest` **por parâmetro** (`projecao: ContextoProjecao`): o recorder os resolve de
+  `config/sim.yaml` (`sensors.camera`) e de `apps/isaac_app/standalone/assets/terrains/<world.terrain>/heightmap.json` por caminho
+  relativo à raiz do projeto (`V2_PROJECT_ROOT`/cwd; no WSL o repo em `/mnt/c`); a reconstrução (`reconstruir_manifest.py`) faz o
+  mesmo e exige que o `sim.yaml` atual tenha o `sha256` da run. Faltando, `nao_verificavel` com o motivo. A proveniência vai em
+  `config.projecao_alvo` (`disponivel`, `terreno`, `heightmap_sha256`, `camera`, `raio_m`, `motivo`).
+  A pontuação por projeção suplementar (`scripts/repontuar_projecao.py`, `alvo = caixa_escolhida`) usa a **mesma** regra de
+  "a confirmação conta" (`confirmacao_instancia.confirmacao_conta`: `found`, `lying`, `abstain=false`, caixa válida).
+- Elegibilidade: confirmação estruturada que não "conta" (`confirmacao_conta`: `posture != lying`, `found != true`,
+  `abstain != false` ou sem caixa válida) é inelegível, e o agregador espelha a mesma regra; em
   `yolo_only`/baseline vale a confiança da **caixa escolhida** (`box_conf`), não a de `yolo.best`.
 
 Implementação: `confirmacao_instancia.py`, `anotacao_caixas.py` (desenho numérico das caixas numeradas, só numpy),

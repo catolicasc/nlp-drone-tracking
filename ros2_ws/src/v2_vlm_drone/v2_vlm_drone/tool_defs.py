@@ -103,10 +103,11 @@ MOTIVO_POSTURA_INVALIDA = "postura_invalida"    # posture fora de {lying, standi
 MOTIVO_BOX_ID_INVALIDO = "box_id_invalido"      # hibrido: indice fora de 1..N (ou nao inteiro)
 MOTIVO_CAIXA_INVALIDA = "caixa_invalida"        # vlm_only: caixa fora de 0-1, degenerada ou grande demais
 MOTIVO_SEM_CAIXA = "sem_caixa"                  # deitada declarada sem apontar instancia
+MOTIVO_SEM_VEREDITO_VLM = "sem_veredito_vlm"    # hybrid sem confirmacao do VLM: o YOLO so deixa um CANDIDATO (#96)
 MOTIVOS_CONFIRMACAO = frozenset({
     MOTIVO_CONFIRMADO, MOTIVO_SEM_DETECCAO, MOTIVO_SEM_PERCEPCAO, MOTIVO_NAO_DEITADA, MOTIVO_POSTURA_INCERTA,
     MOTIVO_VLM_ABSTEVE, MOTIVO_RESPOSTA_INVALIDA, MOTIVO_POSTURA_INVALIDA, MOTIVO_BOX_ID_INVALIDO,
-    MOTIVO_CAIXA_INVALIDA, MOTIVO_SEM_CAIXA,
+    MOTIVO_CAIXA_INVALIDA, MOTIVO_SEM_CAIXA, MOTIVO_SEM_VEREDITO_VLM,
 })
 
 

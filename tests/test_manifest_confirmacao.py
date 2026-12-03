@@ -13,7 +13,7 @@ from v2_vlm_drone import confirmacao_instancia as ci
 from v2_vlm_drone import run_manifest as rm
 from v2_vlm_drone.status_events import (
     CLASSE_INSTANCIA_GT_INVALIDO, CLASSE_INSTANCIA_NENHUMA, CLASSE_INSTANCIA_PEDESTRE, CLASSE_INSTANCIA_SEM_GT,
-    CLASSE_INSTANCIA_VITIMA, CRITERIO_CLASSE_DISTANCIA, CRITERIO_CLASSE_INSTANCIA, IOU_INSTANCIA_MIN,
+    CLASSE_INSTANCIA_VITIMA, CRITERIO_CLASSE_INSTANCIA, CRITERIO_CLASSE_PROJECAO, IOU_INSTANCIA_MIN,
 )
 
 CAIXA = [300.0, 300.0, 420.0, 340.0]
@@ -50,9 +50,9 @@ def test_confirmacao_do_manifest_traz_posture_box_origem_abstain():
     m = _build(_com_deteccao([obs_c02()]))
     c = _conf0(m)
     assert (c["posture"], c["box"], c["box_origem"], c["abstain"]) == ("lying", CAIXA, "yolo", False)
-    # sem `instancias` no evento: segue o criterio de distancia da c01 (a re-pontuacao projeta a caixa escolhida)
-    assert (c["classe_instancia"], c["criterio_classe"]) == (CLASSE_INSTANCIA_SEM_GT, CRITERIO_CLASSE_DISTANCIA)
-    assert c["classe"] == "verdadeira" and m["deteccao"]["verdadeiras"] == 1
+    # sem `instancias` e sem contexto de projecao: NUNCA a distancia do drone (#96): nao verificavel, com o motivo
+    assert (c["classe_instancia"], c["criterio_classe"]) == (CLASSE_INSTANCIA_SEM_GT, CRITERIO_CLASSE_PROJECAO)
+    assert c["classe"] == "nao_verificavel" and m["deteccao"]["verdadeiras"] == 0 and c["motivo_projecao"]
     assert m["deteccao"]["abstencoes"] == 0
     assert "instancia_prim" not in c
 

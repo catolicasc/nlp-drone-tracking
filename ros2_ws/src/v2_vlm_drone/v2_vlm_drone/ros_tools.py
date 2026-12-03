@@ -26,6 +26,9 @@ from . import cena_dinamica
 from .confirmacao_instancia import (
     Confirmacao,
     confirmacao_vazia,
+    candidato_sem_veredito_vlm,
+    politica_confirmacao,
+    por_falha_vlm,
     por_vlm_caixa,
     por_vlm_hibrido,
     por_yolo,
@@ -33,7 +36,15 @@ from .confirmacao_instancia import (
     prompt_vlm_only,
 )
 from .evidence import intrinsecos_de_camera_info, save_search_evidence
-from .frame_pose import FrameRegistro, PoseBuffer
+from .frame_pose import (
+    ASSOCIACAO_ORIGEM,
+    ASSOCIACAO_RECEPCAO,
+    BASE_DESCONHECIDA,
+    BASE_SIM,
+    FrameRegistro,
+    PoseBuffer,
+    base_do_carimbo,
+)
 from .image_utils import png_data_url_com_caixas, png_data_url_from_image
 from .memory import V2Memory
 from .relogio_missao import RelogioMissao
@@ -73,6 +84,12 @@ def yaw_from_quaternion(q: Quaternion) -> float:
     siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
     cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
     return math.atan2(siny_cosp, cosy_cosp)
+
+
+def _carimbo_s(stamp: Any) -> float | None:
+    """`header.stamp` (builtin_interfaces/Time) em segundos; zerado (nao preenchido) = None."""
+    sec, nano = int(getattr(stamp, "sec", 0) or 0), int(getattr(stamp, "nanosec", 0) or 0)
+    return sec + nano * 1e-9 if (sec or nano) else None
 
 
 def clamp(value: float, lo: float, hi: float) -> float:
@@ -347,7 +364,7 @@ class V2RosTools:
         if self._pose_hist is not None:
             q = msg.pose.orientation
             self._pose_hist.add(self._pose_recv_wall, msg.pose.position.x, msg.pose.position.y, msg.pose.position.z, yaw,
-                                (q.x, q.y, q.z, q.w))
+                                (q.x, q.y, q.z, q.w), t_origem=_carimbo_s(msg.header.stamp))
         self._memory.set_home(
             x=float(msg.pose.position.x),
             y=float(msg.pose.position.y),
@@ -369,7 +386,7 @@ class V2RosTools:
         return reg.image if reg is not None else None
 
     def _on_camera_info(self, msg: CameraInfo) -> None:
-        self._camera_info = intrinsecos_de_camera_info(msg)
+        self._camera_info = {**intrinsecos_de_camera_info(msg), "t_recepcao_wall_s": time.time()}
 
     def _on_instancias(self, msg: Detection2DArray) -> None:
         """GT por quadro do Isaac (#93): guarda a lista de `instancias` sob a chave do carimbo do `image_raw` do mesmo
@@ -404,9 +421,11 @@ class V2RosTools:
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()
         # UM registro imutavel com imagem e carimbos de recepcao; a percepcao le a referencia uma vez (#55 C5)
+        origem = _carimbo_s(msg.header.stamp)
         self._frame_reg = FrameRegistro(
             image=msg, t_mono=t_mono, t_wall=time.time(),
             t_sim=float(self._sim_now) if self._sim_clock_live() else None,
+            t_origem=origem, base_origem=base_do_carimbo(origem),
         )
 
     def _on_battery(self, msg: BatteryState) -> None:
@@ -579,7 +598,8 @@ class V2RosTools:
             "idade_s": round(max(time.monotonic() - self._pose_recv_wall, 0.0), 2) if self._pose_recv_wall else None,
         }
 
-    def _pose_do_frame(self, t_frame: float | None) -> tuple[dict[str, Any] | None, str]:
+    def _pose_do_frame(self, t_frame: float | None, origem: tuple[float | None, str] | None = None
+                       ) -> tuple[dict[str, Any] | None, str]:
         """Pose MEDIDA associada ao FRAME: a mais proxima NAO POSTERIOR ao instante em que a imagem foi recebida
         (nunca uma pose recebida depois dela). Sem historico ou sem instante da imagem, cai na mais recente.
         Retorna (pose, motivo_sem_pose). Sem carimbo do frame ou sem historico NAO ha fallback para a pose mais
@@ -588,15 +608,24 @@ class V2RosTools:
             return None, "frame sem carimbo de recepcao"
         if self._pose_hist is None or not len(self._pose_hist):
             return None, "sem historico de pose"
-        amostra, motivo = self._pose_hist.no_frame(t_frame, self._frame_pose_max_age_s)
+        t_origem, base = origem if origem is not None else (None, BASE_DESCONHECIDA)
+        por_origem = t_origem is not None and base != BASE_DESCONHECIDA and self._pose_hist.ha_base(base)
+        if por_origem:   # carimbos de origem na MESMA base: associa por eles, nunca pela ordem de recepcao (#96)
+            amostra, motivo = self._pose_hist.no_frame_origem(t_origem, base, self._frame_pose_max_age_s)
+        else:            # sem base comum (ex.: imagem em tempo simulado, MAVROS em parede): recepcao, declarada
+            amostra, motivo = self._pose_hist.no_frame(t_frame, self._frame_pose_max_age_s)
         if amostra is None:
             return None, motivo
         if not all(math.isfinite(v) for v in (amostra.x, amostra.y, amostra.z)):
             return None, "pose nao finita"
+        atraso = (t_origem - amostra.t_origem) if por_origem else (t_frame - amostra.t)   # type: ignore[operator]
         pose = {
             "x": amostra.x, "y": amostra.y, "z": amostra.z,
             "yaw_deg": round(math.degrees(amostra.yaw), 1),
-            "idade_s": round(max(t_frame - amostra.t, 0.0), 3),   # atraso da pose em relacao ao frame
+            "idade_s": round(max(atraso, 0.0), 3),   # atraso da pose em relacao ao frame (na base usada)
+            "associacao": ASSOCIACAO_ORIGEM if por_origem else ASSOCIACAO_RECEPCAO,
+            "t_origem_s": amostra.t_origem, "base_origem": amostra.base_origem,
+            "t_recepcao_mono_s": amostra.t,          # latencia: recepcao da pose x recepcao da imagem
         }
         if amostra.quat is not None:
             pose["quat_xyzw"] = list(amostra.quat)  # orientacao 6-DoF (ENU) do mesmo instante, para a evidencia (#92)
@@ -619,14 +648,20 @@ class V2RosTools:
         reg = self._frame_reg
         if reg is None:
             return {"image": None, "pose": None, "pose_motivo": "sem frame recebido", "t_wall": None,
-                    "t_sim": None, "image_age_s": None}
-        pose, pose_motivo = self._pose_do_frame(reg.t_mono)
+                    "t_sim": None, "t_sim_fonte": "recepcao", "t_origem": None, "base_origem": BASE_DESCONHECIDA,
+                    "image_age_s": None}
+        pose, pose_motivo = self._pose_do_frame(reg.t_mono, (reg.t_origem, reg.base_origem))
+        # `frame_t_sim`: o carimbo de ORIGEM do frame quando ele esta em tempo simulado; senao o /clock da recepcao
+        # (declarado em `t_sim_fonte`), nunca o ultimo /clock de quando a tool consulta
+        sim_origem = reg.t_origem if reg.base_origem == BASE_SIM else None
         return {
             "image": reg.image,
             "pose": pose,
             "pose_motivo": pose_motivo,
             "t_wall": reg.t_wall,
-            "t_sim": reg.t_sim,
+            "t_sim": sim_origem if sim_origem is not None else reg.t_sim,
+            "t_sim_fonte": "origem" if sim_origem is not None else "recepcao",
+            "t_origem": reg.t_origem, "base_origem": reg.base_origem,
             "image_age_s": time.monotonic() - reg.t_mono,  # bruto: o arredondamento e so da saida (#61)
         }
 
@@ -669,7 +704,7 @@ class V2RosTools:
             return resultado
         resposta = str(resultado.get("answer", ""))
         if deteccoes is not None:
-            conf = por_vlm_hibrido(resposta, deteccoes)
+            conf = por_vlm_hibrido(resposta, deteccoes, wh)
         elif wh is None:
             return {"ok": False, "error": "vlm_only exige a dimensao do quadro (width/height) para converter a caixa",
                     "erro_percepcao": ERRO_IMAGEM_INVALIDA}
@@ -743,11 +778,15 @@ class V2RosTools:
         self._analyzed_image = image  # a evidencia salva e a MESMA imagem que foi analisada
         out = self._contrato(
             frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=round(idade, 2),
+            frame_t_sim_fonte=frame["t_sim_fonte"], frame_t_origem_s=frame["t_origem"],
+            frame_base_origem=frame["base_origem"],
             **self._instancias_do_frame(image),
             **self._pose_metadata(frame["pose"], frame.get("pose_motivo", "")),
         )
 
-        if mode == "vlm_only":
+        politica = politica_confirmacao(
+            mode, vlm_confirma=self._yolo_confirm_vlm if confirm_vlm is None else bool(confirm_vlm))
+        if not politica.usa_yolo:   # vlm_only: o VLM aponta a caixa; falha do VLM = `politica.falha_vlm` (erro)
             out["backend"] = "vlm"
             r = self._vlm_confirmar(target_description, image, None)
             if not r.get("ok"):
@@ -765,22 +804,23 @@ class V2RosTools:
             out["confirmacao"] = confirmacao_vazia(BOX_ORIGEM_YOLO, MOTIVO_SEM_DETECCAO, n_candidatos=0).to_dict()
             return out
 
-        use_vlm = mode == "hybrid" and (self._yolo_confirm_vlm if confirm_vlm is None else bool(confirm_vlm))
-        if use_vlm:
+        if politica.vlm_decide:
             out["backend"] = "yolo+vlm"
             r = self._vlm_confirmar(target_description, image, deteccoes)
             if not r.get("ok") and r.get("erro_percepcao"):
                 # imagem invalida para o VLM: so o YOLO executou (C12) -> `backend=yolo`, sem confirmacao
                 return self._falha_percepcao(r, "vlm", "falha do VLM", backend_se_entrada="yolo", yolo=yolo, vlm=r)
-            if not r.get("ok"):  # VLM sem resposta utilizavel: nao confirma (abstencao), o motivo fica no `vlm`
-                conf = confirmacao_vazia(BOX_ORIGEM_YOLO, MOTIVO_RESPOSTA_INVALIDA, abstain=True, n_candidatos=len(deteccoes))
+            if not r.get("ok"):  # VLM sem resposta utilizavel: efeito declarado em `por_falha_vlm` (abstencao no hybrid)
+                conf = por_falha_vlm(politica, len(deteccoes))
                 return self._aplicar_confirmacao(out, conf, vlm=r)
             return self._aplicar_confirmacao(out, r["confirmacao"], vlm=self._vlm_bruto(r))
 
-        # sem VLM (yolo_only/varredura_fixa; ou hybrid com confirm_vlm=false): a postura vem da razao da caixa do YOLO,
-        # a MESMA regra pura (`confirmacao_instancia.por_yolo`) nas condicoes sem VLM
+        # sem VLM: yolo_only/varredura_fixa decidem pela razao da caixa (`por_yolo`). No hybrid sem VLM (confirm_vlm=false)
+        # o resultado da regra do YOLO e so CANDIDATO: `found=false`, a busca nao encerra (c02 exige o veredito do VLM, #96)
         conf = por_yolo(deteccoes, self._frame_wh(image))
-        out["candidato_sem_confirmacao"] = mode == "hybrid"  # candidato do YOLO, nao confirmacao do backend hibrido
+        if mode == "hybrid":
+            conf = candidato_sem_veredito_vlm(conf) if conf.found else conf
+        out["candidato_sem_confirmacao"] = mode == "hybrid"
         return self._aplicar_confirmacao(
             out, conf, descricao_yolo=f"YOLO detectou {yolo.get('count', 0)} pessoa(s); confirmacao: {conf.motivo or 'deitada'}")
 
@@ -815,7 +855,7 @@ class V2RosTools:
     # sempre ok, found, vlm_confirmed, perception_mode (CONFIGURADO) e backend (EXECUTADO:
     # `yolo` | `yolo+vlm` | `vlm` | None se nada rodou).
     def _contrato(self, **campos: Any) -> dict[str, Any]:
-        origem = BOX_ORIGEM_VLM if self._perception_mode == "vlm_only" else BOX_ORIGEM_YOLO
+        origem = politica_confirmacao(self._perception_mode).fonte_caixa
         base = {"ok": True, "found": False, "vlm_confirmed": False,
                 "perception_mode": self._perception_mode, "backend": None,
                 # `confirmacao` estruturada e parte do contrato estavel (#92): sem percepcao executada = nao confirmou

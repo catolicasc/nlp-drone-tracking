@@ -29,12 +29,14 @@ import json
 import shutil
 import sys
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 _RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 
+from v2_vlm_drone.projecao_alvo import contexto_do_repositorio  # noqa: E402
 from v2_vlm_drone.run_manifest import (  # noqa: E402
     CLOCK_CAMPOS, CLOCK_RECONSTRUIDO_SEM_TELEMETRIA, CLOCK_SEM_MENSAGENS, CONF_MIN_C01, ORCAMENTO_S_C01, PREFIXO_MOTIVO_GT,
     SEPARADOR_MOTIVOS, build_manifest, gt_motivo_recalculavel, seed_do_run,
@@ -45,6 +47,12 @@ from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run te
 )
 
 BACKUP = "manifest.anterior.json"
+
+
+@lru_cache(maxsize=8)
+def _projecao(raiz: Path, terreno: str, yaml_sha: str):
+    """Camera (sim.yaml) + heightmap do terreno da run, relativos a `raiz` (#96); so a confirmacao estruturada os usa."""
+    return contexto_do_repositorio(raiz, terreno, sim_yaml_sha256_da_run=yaml_sha)
 
 
 class ReconstrucaoErro(RuntimeError):
@@ -134,7 +142,7 @@ def _piso_yolo(antigo: dict[str, Any], argumento: Any) -> tuple[float | None, st
 
 def reconstruir(
     run_dir: Path, *, yolo_conf_min: Any = DO_MANIFEST, fp_raio_m: float | None = None,
-    orcamento_s: float | None = None, condicao: str | None = None,
+    orcamento_s: float | None = None, condicao: str | None = None, raiz: Path = _RAIZ,
 ) -> dict[str, Any]:
     """Monta o manifest da run em `run_dir` (nao grava nada).
 
@@ -204,6 +212,7 @@ def reconstruir(
         orcamento_s=float(orcamento_s if orcamento_s is not None else config.get("orcamento_s", ORCAMENTO_S_C01)),
         yolo_conf_min=piso,
         arquivos=arquivos,
+        projecao=_projecao(Path(raiz), str(config.get("terrain") or ""), str(config.get("sim_yaml_sha256") or "")),
         **t,
     )
 

@@ -32,11 +32,17 @@ paridade das duas funcoes: mudou uma, muda a outra.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from .confirmacao_instancia import caixa_px_valida, confirmacao_conta
+from .ground_truth import caminho_heightmap
 
 # Vocabulario da classificacao por alvo (a ordem de `CLASSES` e a das colunas dos CSV).
 VERDADEIRA_PROJETADA = "verdadeira_projetada"
@@ -120,6 +126,110 @@ def camera_de_sim_cfg(camera: Mapping[str, Any]) -> CameraPinhole:
         raise ValueError(f"sensors.camera.clipping_range_m={clip!r} invalido")
     return CameraPinhole(w, h, f / ah * w, f / av * h, w / 2.0, h / 2.0,
                          (float(pos[0]), float(pos[1]), float(pos[2])), float(camera["pitch_down_deg"]), modo, alcance)
+
+
+MOTIVO_SEM_CONTEXTO = "contexto de projecao nao fornecido (camera/heightmap)"
+_CHAVES_HEIGHTMAP = ("nx", "ny", "x0", "y0", "step", "z")
+
+
+@dataclass(frozen=True)
+class ContextoProjecao:
+    """Camera + heightmap com que o scorer projeta o pe de uma caixa (#96, manifest da c02). Montado por QUEM TEM o
+    repositorio (o recorder, a reconstrucao); `motivo != ""` = indisponivel (`cam`/`hm` None) e a confirmacao sem
+    GT por frame fica `nao_verificavel` com esse motivo. `terreno` e o sha256 do arquivo vao ao manifest."""
+    cam: CameraPinhole | None = None
+    hm: Mapping[str, Any] | None = None
+    terreno: str = ""
+    heightmap_sha256: str = ""
+    motivo: str = MOTIVO_SEM_CONTEXTO
+
+    @property
+    def disponivel(self) -> bool:
+        return self.cam is not None and self.hm is not None and not self.motivo
+
+    def proveniencia(self) -> dict[str, Any]:
+        """Bloco `config.projecao_alvo` do manifest: o que foi aplicado (ou por que nao deu)."""
+        out: dict[str, Any] = {"disponivel": self.disponivel, "terreno": self.terreno,
+                               "heightmap_sha256": self.heightmap_sha256, "motivo": self.motivo}
+        if self.cam is not None:
+            c = self.cam
+            out["camera"] = {"width": c.width, "height": c.height, "fx": c.fx, "fy": c.fy, "cx": c.cx, "cy": c.cy,
+                             "pitch_down_deg": c.pitch_down_deg, "offset_corpo": list(c.offset_corpo),
+                             "alcance_m": c.alcance_m}
+        return out
+
+
+def _heightmap_valido(hm: Any) -> bool:
+    if not isinstance(hm, dict) or any(k not in hm for k in _CHAVES_HEIGHTMAP):
+        return False
+    try:
+        nx, ny = int(hm["nx"]), int(hm["ny"])
+        return (nx > 1 and ny > 1 and float(hm["step"]) > 0 and isinstance(hm["z"], list) and len(hm["z"]) == nx * ny
+                and all(math.isfinite(float(hm[k])) for k in ("x0", "y0")))
+    except (TypeError, ValueError):
+        return False
+
+
+def contexto_de_projecao(sim_cfg: Mapping[str, Any] | None, project_root: Path, terrain: str | None) -> ContextoProjecao:
+    """Resolve camera (`sensors.camera` do sim.yaml ja lido) e heightmap (`<root>/apps/isaac_app/standalone/assets/
+    terrains/<terrain>/heightmap.json`, pelo caminho relativo ao `project_root`: o recorder roda no WSL com o repo em
+    /mnt/c). Qualquer falta (sem terreno, arquivo ilegivel, camera incompleta/nao suportada) devolve um contexto
+    INDISPONIVEL com o motivo, nunca levanta e nunca inventa um mapa plano."""
+    nome = (terrain or "").strip()
+    if not nome:
+        return ContextoProjecao(terreno="", motivo="sem terreno em world.terrain (config)")
+    caminho = caminho_heightmap(Path(project_root), nome)
+    if caminho is None or not caminho.is_file():
+        return ContextoProjecao(terreno=nome, motivo=f"heightmap do terreno {nome!r} ausente em {caminho}")
+    try:
+        bruto = caminho.read_bytes()
+        hm = json.loads(bruto.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        return ContextoProjecao(terreno=nome, motivo=f"heightmap do terreno {nome!r} ilegivel: {exc}")
+    sha = hashlib.sha256(bruto).hexdigest()
+    if not _heightmap_valido(hm):
+        return ContextoProjecao(terreno=nome, heightmap_sha256=sha, motivo=f"heightmap do terreno {nome!r} invalido")
+    camera = ((sim_cfg or {}).get("sensors") or {}).get("camera") if isinstance(sim_cfg, Mapping) else None
+    if not isinstance(camera, Mapping):
+        return ContextoProjecao(terreno=nome, heightmap_sha256=sha, motivo="sim.yaml sem sensors.camera")
+    try:
+        cam = camera_de_sim_cfg(camera)
+    except (ValueError, TypeError) as exc:
+        return ContextoProjecao(terreno=nome, heightmap_sha256=sha, motivo=f"sensors.camera inutilizavel: {exc}")
+    return ContextoProjecao(cam=cam, hm=hm, terreno=nome, heightmap_sha256=sha, motivo="")
+
+
+def contexto_do_repositorio(project_root: Path, terrain: str | None, *, sim_yaml_sha256_da_run: str = "") -> ContextoProjecao:
+    """`contexto_de_projecao` a partir de `<project_root>/config/sim.yaml` (camera) e do heightmap do `terrain`. Com
+    `sim_yaml_sha256_da_run` (reconstrucao), um sim.yaml DIFERENTE do da run torna o contexto indisponivel: a camera
+    de hoje nao e a da aquisicao. PyYAML ausente ou yaml ilegivel = indisponivel com o motivo."""
+    raiz = Path(project_root)
+    yaml_path = raiz / "config" / "sim.yaml"
+    try:
+        import yaml  # type: ignore
+
+        bruto = yaml_path.read_bytes()
+        cfg = yaml.safe_load(bruto.decode("utf-8")) or {}
+    except ImportError:
+        return ContextoProjecao(terreno=(terrain or ""), motivo="PyYAML ausente: camera do sim.yaml nao lida")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return ContextoProjecao(terreno=(terrain or ""), motivo=f"sim.yaml ilegivel: {exc}")
+    if sim_yaml_sha256_da_run and hashlib.sha256(bruto).hexdigest() != sim_yaml_sha256_da_run:
+        return ContextoProjecao(terreno=(terrain or ""), motivo="sim.yaml atual difere do da run (camera de aquisicao desconhecida)")
+    return contexto_de_projecao(cfg, raiz, terrain)
+
+
+def projetar_pe(ctx: ContextoProjecao | None, pose: Any, bbox_xyxy: Sequence[float]) -> tuple[Vec3 | None, str]:
+    """(ponto no terreno sob o pe da caixa, motivo): ponto None com o motivo quando nao ha projecao CONFIAVEL
+    (contexto indisponivel, pose nao medida ou nao finita, raio sem interseccao com o heightmap)."""
+    if ctx is None or not ctx.disponivel:
+        return None, (ctx.motivo if ctx is not None and ctx.motivo else MOTIVO_SEM_CONTEXTO)
+    if not isinstance(pose, Mapping) or any(
+            not isinstance(pose.get(k), (int, float)) or isinstance(pose.get(k), bool) or not math.isfinite(pose[k])
+            for k in ("x", "y", "z", "yaw_deg")):
+        return None, "pose do frame nao medida (x, y, z, yaw_deg finitos)"
+    ponto = projetar_caixa(ctx.cam, pose, bbox_xyxy, ctx.hm)    # type: ignore[arg-type]
+    return (ponto, "") if ponto is not None else (None, "raio do pe da caixa sem interseccao com o terreno")
 
 
 def pe_da_caixa(bbox_xyxy: Sequence[float]) -> tuple[float, float]:
@@ -388,14 +498,10 @@ def caixa_escolhida(confirmacao: Any) -> Mapping[str, Any] | None:
     """Caixa da confirmacao ESTRUTURADA da c02 (`confirmacao.box`, em pixels) no formato de uma deteccao, ou None
     (c01, sem confirmacao, nao confirmada, ou caixa invalida). Em qualquer braco o veredito ja esta amarrado a essa
     instancia: nao ha ambiguidade de associacao (`REGRAS_ASSOCIACAO` vale so sem confirmacao estruturada)."""
-    if not isinstance(confirmacao, Mapping) or confirmacao.get("found") is not True:
+    if not confirmacao_conta(confirmacao)[0]:      # a MESMA regra do manifest (found, lying, sem abstencao, caixa valida)
         return None
-    box = confirmacao.get("box")
-    ok = isinstance(box, (list, tuple)) and len(box) == 4 and all(
-        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in box)
-    if not ok or box[2] <= box[0] or box[3] <= box[1]:
-        return None
-    return {"bbox_xyxy": [float(v) for v in box], "confidence": confirmacao.get("box_conf", 0.0)}
+    box = caixa_px_valida(confirmacao["box"])
+    return {"bbox_xyxy": list(box), "confidence": confirmacao.get("box_conf", 0.0)}   # type: ignore[arg-type]
 
 
 def selecionar_caixa(deteccoes: Sequence[Mapping[str, Any]], backend: str,

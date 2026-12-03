@@ -32,7 +32,7 @@ def _imagem() -> Image:
 def _camera_info() -> CameraInfo:
     msg = CameraInfo()
     msg.header.frame_id = "drone_camera"
-    msg.width, msg.height = 960, 540
+    msg.width, msg.height = 4, 2          # as dimensoes da imagem do teste (`_imagem`): so entram se casam (#96)
     msg.k = [1030.0, 0.0, 480.0, 0.0, 1031.0, 270.0, 0.0, 0.0, 1.0]
     msg.d = [0.0] * 5
     msg.distortion_model = "plumb_bob"
@@ -105,7 +105,7 @@ def test_evidencia_grava_mission_id_carimbos_pose6dof_e_intrinsecos(tmp_path):
     assert "ENU" in p6["convencao"]
     intr = dados["intrinsecos"]
     assert (intr["fx"], intr["fy"], intr["cx"], intr["cy"]) == (1030.0, 1031.0, 480.0, 270.0)
-    assert (intr["width"], intr["height"], intr["frame_id"], intr["fonte"]) == (960, 540, "drone_camera", "camera_info")
+    assert (intr["width"], intr["height"], intr["frame_id"], intr["fonte"]) == (4, 2, "drone_camera", "camera_info")
     assert "pose_6dof_motivo" not in dados and "intrinsecos_motivo" not in dados
 
 
