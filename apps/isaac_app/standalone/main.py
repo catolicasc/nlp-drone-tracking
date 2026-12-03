@@ -82,6 +82,17 @@ _cfg_err = _gt.erro_de_configuracao(_bootstrap_config.get("people"), _bootstrap_
 if _cfg_err:
     _fatal_boot(f"[config] {_cfg_err}")
 
+# Perfil do cenario (issue #93): toda zona de vitimas tem de caber no anel `scenario.victim_ring_m` (c02: 18-35 m da
+# decolagem), senao o perfil promete uma distancia que o spawn nao cumpre; erro de configuracao, nao aviso.
+import scenario_people as _sp_boot  # noqa: E402  (modulo puro; o `sp` do app so entra depois do SimulationApp)
+
+_drone0 = ((_bootstrap_config.get("drones") or [{}])[0].get("position")) or (0.0, 0.0, 0.0)
+_fora_do_anel = _sp_boot.zones_outside_ring(
+    ((_bootstrap_config.get("people") or {}).get("victims") or {}).get("zones"),
+    (_bootstrap_config.get("scenario") or {}).get("victim_ring_m"), (float(_drone0[0]), float(_drone0[1])))
+if _fora_do_anel:
+    _fatal_boot("[config] " + "; ".join(_fora_do_anel))
+
 # Só é True se o setup do IRA de fato concluiu (ver _setup_ira_people); o
 # _setup_people usa isso para decidir entre pessoas IRA e spawn estático.
 _IRA_PEOPLE_LOADED = False
@@ -116,6 +127,8 @@ from clock import setup_clock
 from sim_timing import plan_frame_timing, resolve_physics_hz
 from sensors import setup_sensors
 from sensors_obstacle import setup_lidar, setup_range_down
+from anotador_instancias import rotular_cena, setup_instancias
+from pedestres_poses import setup_poses
 from spawn import PegasusQuadrotorSpec, PersonSpawnSpec, spawn_pegasus_quadrotor, spawn_people
 import scenario_people as sp
 
@@ -258,6 +271,8 @@ class OracleVisionApp:
 
         self._light = None
         self._range_down = None
+        self._instancias = None   # AnotadorInstancias (#93) ou None
+        self._poses = None        # PublicadorPoses (#93) ou None
         self._viewport_frames_left = 150  # re-enquadra o viewport apos o IRA/stage assentar
         self._person_found_listener: PersonFoundListener | None = None
         self._last_blink_t = time.monotonic()
@@ -514,7 +529,7 @@ class OracleVisionApp:
             payload = _gt.montar_payload(
                 people_cfg=people_cfg,
                 world_cfg=world_cfg,
-                cena_hash=_gt.cena_hash(people_cfg, self._heightmap()),
+                cena_hash=_gt.cena_hash(people_cfg, self._heightmap(), _gt.perfil_cena(self.config)),
                 drone_spawn=list(drone.position),
                 drone_configurado=list(drone.configured),
                 session_id=self._gt_session,
@@ -528,7 +543,7 @@ class OracleVisionApp:
                 pedestres_efetivos=_IRA_CENSUS.efetivos if _IRA_CENSUS else None,
                 completo=completo,
             )
-            sp.enrich_ground_truth(payload, self._victims, _IRA_PED_RECORDS)
+            sp.enrich_ground_truth(payload, self._victims, _IRA_PED_RECORDS, self.config.get("scenario"))
             _gt.escrever_atomico(path, payload)
             estado = "final" if completo else "inicio-do-boot"
             print(
@@ -634,6 +649,7 @@ class OracleVisionApp:
         self._apply_drone_visual(drones_cfg[0] if drones_cfg else {}, spec.stage_prefix)
         self.config["_project_root"] = str(self.project_root)  # p/ visual_usd relativo
         setup_sensors(self.config, "/World/quadrotor")
+        self._setup_gt_dinamico()
         setup_clock(self.config)  # /clock = tempo de simulacao (issue #45)
         setup_lidar(self.config, "/World/quadrotor")
         self._range_down = setup_range_down(self.config, "/World/quadrotor")
@@ -642,6 +658,26 @@ class OracleVisionApp:
         self._frame_viewport()
         self._person_found_listener = PersonFoundListener("/person_found")
         self._person_found_listener.start()
+
+    def _setup_gt_dinamico(self) -> None:
+        """GT dinamico do c02 (issue #93): semantica `class` por prim (vitima/pedestre/pessoa estatica), anotador de
+        instancias da camera (`sensors.camera.instances`) e trajetoria dos pedestres (`ros2.people_poses`). Cada um
+        e opt-in no sim.yaml; desligados, nada e criado e o custo e zero."""
+        cam_prim = self.config.get("_camera_prim")
+        raiz = (_IRA_CENSUS.root.rstrip("/") + "/") if _IRA_CENSUS else sp.IRA_CHARACTERS_ROOT + "/"
+        if cam_prim:
+            self._instancias = setup_instancias(self.config, cam_prim, raiz_pedestres=raiz)
+        rigs = [(_IRA_CENSUS.caminhos[i], rig) for i, rig in sp.census_rigs(_IRA_CENSUS)] if _IRA_CENSUS else []
+        self._poses = setup_poses(self.config, rigs, self.timeline)
+        if self._instancias is not None:
+            prims = {
+                "vitima": [r["prim"] for r in self._victim_records],
+                "pessoa_estatica": [r["prim"] for r in self._static_people_positions],
+                # o IRA poe `class=character` no RIG (UsdSkel.Root) e a semantica do pixel vem do prim rotulado mais
+                # proximo: o rotulo do protocolo vai no rig, nao na raiz da instancia (que ficaria sem pixels)
+                "pedestre": [rig for _i, rig in sp.census_rigs(_IRA_CENSUS)],
+            }
+            print(f"[instancias] semantica class aplicada: {rotular_cena(prims)}", flush=True)
 
     def _apply_timesteps(self) -> None:
         """world.render_hz / render_hz_gui: quanto tempo de simulacao cada quadro
@@ -721,6 +757,10 @@ class OracleVisionApp:
     def _render_callback(self, event) -> None:
         if self._range_down is not None:
             self._range_down.tick()
+        if self._instancias is not None:
+            self._instancias.tick()
+        if self._poses is not None:
+            self._poses.tick()
         if self._viewport_frames_left > 0:
             self._viewport_frames_left -= 1
             if self._viewport_frames_left == 0:

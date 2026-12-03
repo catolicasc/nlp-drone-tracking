@@ -736,8 +736,52 @@ def pedestrian_records(spawns: Sequence[PedestrianSpawn]) -> list[dict[str, Any]
              "composto": None} for p in spawns]
 
 
+def zone_radial_range(zone: dict, origin_xy: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float]:
+    """(menor, maior) distancia horizontal da `origin_xy` a uma zona (caixa x/y): o ponto da caixa mais perto
+    (origem projetada na caixa) e o canto mais longe. Base da conferencia do anel de vitimas (issue #93)."""
+    (x0, x1), (y0, y1) = zone["x"], zone["y"]
+    ox, oy = origin_xy
+    perto = math.hypot(min(max(ox, x0), x1) - ox, min(max(oy, y0), y1) - oy)
+    longe = max(math.hypot(x - ox, y - oy) for x in (x0, x1) for y in (y0, y1))
+    return perto, longe
+
+
+def zones_outside_ring(zones: Sequence[dict] | None, ring_m: Sequence[float] | None,
+                       origin_xy: tuple[float, float] = (0.0, 0.0)) -> list[str]:
+    """Uma linha por zona que NAO cabe inteira no anel [min, max] m da decolagem (`scenario.victim_ring_m`);
+    sem anel = []. Erro de projeto do cenario: a zona gera vitima fora do que o perfil promete."""
+    if not ring_m:
+        return []
+    lo, hi = float(ring_m[0]), float(ring_m[1])
+    out = []
+    for z in _valid_zones(zones):
+        perto, longe = zone_radial_range(z, origin_xy)
+        if perto < lo - 1e-9 or longe > hi + 1e-9:
+            out.append(f"zona '{z['name']}': distancia da decolagem {perto:.1f}-{longe:.1f} m fora do anel {lo:g}-{hi:g} m")
+    return out
+
+
+def victim_distances(victims: Sequence[dict[str, Any]], origin_xy: tuple[float, float]) -> dict[str, float]:
+    """prim -> distancia horizontal (m) da decolagem, dos registros de vitima do GT (`prim`, `x`, `y`)."""
+    return {str(v["prim"]): round(math.hypot(float(v["x"]) - origin_xy[0], float(v["y"]) - origin_xy[1]), 2)
+            for v in victims if "prim" in v}
+
+
+def perfil_cenario_gt(scenario_cfg: dict | None, dists: dict[str, float]) -> dict[str, Any]:
+    """Bloco `perfil_cenario` do GT (aditivo): perfil, raio de voo, anel prometido e a distancia REAL de cada vitima
+    composta; `fora_do_anel` lista as que ficaram fora (o spawn respeita zonas, mas a conferencia e do GT)."""
+    scen = scenario_cfg or {}
+    ring = scen.get("victim_ring_m")
+    lo, hi = (float(ring[0]), float(ring[1])) if ring else (None, None)
+    fora = sorted(p for p, d in dists.items() if ring and not (lo - 1e-9 <= d <= hi + 1e-9))
+    return {"perfil": str(scen.get("profile") or "c01"), "raio_voo_m": float(scen.get("flight_radius_m", 15.0)),
+            "anel_vitimas_m": [lo, hi] if ring else None, "dist_vitimas_decolagem_m": dict(sorted(dists.items())),
+            "dist_min_m": min(dists.values()) if dists else None, "dist_max_m": max(dists.values()) if dists else None,
+            "fora_do_anel": fora}
+
+
 def enrich_ground_truth(payload: dict[str, Any], victims: Sequence[VictimSpec],
-                        pedestrians: Sequence[Any]) -> dict[str, Any]:
+                        pedestrians: Sequence[Any], scenario_cfg: dict | None = None) -> dict[str, Any]:
     """Completa o payload de v2_vlm_drone.ground_truth.montar_payload (proveniencia) com os
     metadados do cenario. `victims` = o PLANO (todas as vitimas planejadas); cada registro do payload
     casa com o plano pelo CAMINHO do prim (`victim_3` continua `victim_3` num spawn parcial: so as
@@ -754,4 +798,9 @@ def enrich_ground_truth(payload: dict[str, Any], victims: Sequence[VictimSpec],
     payload["pedestrians_spawn"] = [
         r if isinstance(r, dict) else pedestrian_records([r])[0] for r in pedestrians
     ]
+    drone = payload.get("drone_spawn") or [0.0, 0.0, 0.0]
+    dists = victim_distances(payload.get("victims") or [], (float(drone[0]), float(drone[1])))
+    for rec in payload.get("victims") or []:
+        rec["dist_decolagem_m"] = dists.get(str(rec.get("prim")))
+    payload["perfil_cenario"] = perfil_cenario_gt(scenario_cfg, dists)
     return payload

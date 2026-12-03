@@ -33,4 +33,8 @@ v2_print_clock_status
 # use_sim_time:=false de proposito: o /clock e lido EXPLICITAMENTE (ros_tools.py) para os orcamentos
 # (mission_deadline_s, search_timeout_sec). Com use_sim_time:=true os timers/sleeps do rclpy (setpoints
 # a 20 Hz) parariam junto com o clock do Isaac e o teto de parede nunca dispararia.
-exec ros2 run v2_vlm_drone v2_vlm_agent --ros-args -p use_sim_time:=false "$@"
+# Raio de voo do perfil do sim.yaml (scenario.flight_radius_m: 15 no c01, 40 no c02; issue #93); um `-p max_radius_m:=...`
+# em "$@" vem depois e prevalece.
+RAIO_VOO_M="$(python3 "$PROJECT_ROOT/scripts/lib/simcfg.py" raio_voo_m)" || { echo "Erro: scenario.flight_radius_m ilegivel no sim.yaml (perfil invalido?)" >&2; exit 1; }
+echo "    Raio de voo: ${RAIO_VOO_M} m (perfil do sim.yaml)"
+exec ros2 run v2_vlm_drone v2_vlm_agent --ros-args -p use_sim_time:=false -p max_radius_m:="$RAIO_VOO_M" "$@"
