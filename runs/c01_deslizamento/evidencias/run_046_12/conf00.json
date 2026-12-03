@@ -1,0 +1,34 @@
+{
+  "step": 2,
+  "yaw_deg": 91.3,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "vlm_only",
+  "backend": "vlm",
+  "frame_t_wall": 1796305464.3070352,
+  "frame_t_sim": 101.192,
+  "image_age_s": 0.0,
+  "pose": {
+    "x": -0.01268210168927908,
+    "y": -0.017947714775800705,
+    "z": 4.589560508728027,
+    "yaw_deg": 89.2,
+    "idade_s": 0.03
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 91.3,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Uma pessoa deitada no chão vestindo roupas claras e calça azul, próxima a um veículo capotado.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Uma pessoa deitada no chão vestindo roupas claras e calça azul, próxima a um veículo capotado.\"}"
+  },
+  "confidence": "high",
+  "description": "Uma pessoa deitada no chão vestindo roupas claras e calça azul, próxima a um veículo capotado.",
+  "event": "target_found",
+  "target": "pessoa deitada no chão, possivelmente ferida, roupas claras"
+}

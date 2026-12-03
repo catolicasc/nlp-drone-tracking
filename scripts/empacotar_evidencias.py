@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Empacota a evidencia de projecao de uma campanha: um quadro por confirmacao, com a caixa desenhada (issue #89).
+
+Le `repontuacao_projecao.csv` (saida de `repontuar_projecao.py`: caixa, classe projetada, distancia) e o
+`manifest.json` de cada run (condicao, seed, classe do protocolo) e grava, para cada confirmacao:
+
+  <saida>/<run>/conf<NN>.png|jpg   o quadro da confirmacao com a caixa do alvo e o rotulo (classe projetada, distancia)
+  <saida>/<run>/conf<NN>.json      o JSON da evidencia, copiado sem alteracao
+  <saida>/indice.csv               run, condicao, seed, classe do protocolo, classe projetada, distancias, arquivos, bytes
+  <saida>/empacotamento.json       parametros e tamanho total (a declaracao do tamanho do pacote)
+
+Os dados de origem (`manifest.json`, `search_evidence/`, o CSV) nunca sao alterados. Formato: PNG sem perda; se o total
+passar de `--limite-mb` (50), TODOS os quadros saem em JPEG (`--jpeg`, qualidade) e sao reduzidos a `--max-largura`
+pixels (o que for mais largo); o formato escolhido e declarado em `empacotamento.json` e na saida.
+
+Uso:
+    python3 scripts/empacotar_evidencias.py c01_deslizamento --runs /dados/tracking/runs \\
+        --saida runs/c01_deslizamento/evidencias --max-largura 960 --jpeg 85
+`<campanha>` e o nome (sob --runs, padrao `runs`) ou o caminho do diretorio da campanha; as evidencias ficam em
+`<runs>/search_evidence/<busca>/<arquivo>` (caminho da coluna `evidencia` do CSV).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+
+ARQ_LINHAS = "repontuacao_projecao.csv"
+ARQ_INDICE = "indice.csv"
+ARQ_DECLARACAO = "empacotamento.json"
+LIMITE_MB_PADRAO = 50.0
+CORES_CLASSE = {
+    "verdadeira_projetada": (46, 204, 113),
+    "pedestre_provavel": (243, 156, 18),
+    "falso_positivo_projetado": (231, 76, 60),
+    "ambiguo": (241, 196, 15),
+}
+COR_SEM_CLASSE = (160, 160, 160)
+COLUNAS_INDICE = ("campanha", "run", "seed", "condicao", "idx_confirmacao", "backend", "classe_protocolo", "classe_projetada",
+                  "dist_drone_m", "dist_vitima_m", "dist_camera_m", "conf_caixa", "caixa_desenhada", "arquivo_imagem",
+                  "arquivo_json", "bytes_imagem", "evidencia_origem")
+
+
+@dataclass(frozen=True)
+class Quadro:
+    """Um quadro pronto para gravar: linha do CSV, imagem ja desenhada e caminho da evidencia de origem."""
+    linha: dict[str, str]
+    imagem: Image.Image
+    json_origem: Path
+    caixa_desenhada: bool
+
+
+def _num(txt: str) -> float | None:
+    try:
+        return float(txt)
+    except (TypeError, ValueError):
+        return None
+
+
+def ler_linhas(campanha_dir: Path) -> list[dict[str, str]]:
+    """Linhas de `repontuacao_projecao.csv`; falha explicita se o arquivo nao existe."""
+    arq = campanha_dir / ARQ_LINHAS
+    if not arq.is_file():
+        raise FileNotFoundError(f"{arq} nao existe: rode scripts/repontuar_projecao.py antes")
+    with arq.open(encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def classe_do_protocolo(campanha_dir: Path, run: str, idx: int) -> str:
+    """`classe` da confirmacao `idx` no manifest da run ('' se o manifest nao a tem)."""
+    arq = campanha_dir / run / "manifest.json"
+    if not arq.is_file():
+        return ""
+    conf = ((json.loads(arq.read_text(encoding="utf-8")).get("deteccao") or {}).get("confirmacoes")) or []
+    return str(conf[idx].get("classe", "")) if 0 <= idx < len(conf) else ""
+
+
+def _escala(img: Image.Image, max_largura: int) -> tuple[Image.Image, float]:
+    if max_largura <= 0 or img.width <= max_largura:
+        return img, 1.0
+    f = max_largura / img.width
+    return img.resize((max_largura, round(img.height * f)), Image.LANCZOS), f
+
+
+def desenhar(imagem: Image.Image, linha: dict[str, str], max_largura: int) -> tuple[Image.Image, bool]:
+    """Reduz (se preciso) e desenha a caixa `x1,y1,x2,y2` da linha com o rotulo `classe  d=... m`."""
+    img, f = _escala(imagem.convert("RGB"), max_largura)
+    caixa = [_num(linha.get(k, "")) for k in ("x1", "y1", "x2", "y2")]
+    if any(c is None for c in caixa):
+        return img, False
+    x1, y1, x2, y2 = (c * f for c in caixa)  # type: ignore[operator]
+    cor = CORES_CLASSE.get(linha.get("classe_projetada", ""), COR_SEM_CLASSE)
+    d = ImageDraw.Draw(img)
+    d.rectangle([x1, y1, x2, y2], outline=cor, width=max(2, round(3 * f)))
+    dist = _num(linha.get("dist_vitima_m", ""))
+    rotulo = f"{linha.get('classe_projetada') or 'sem_projecao'}" + (f"  d={dist:.1f} m" if dist is not None else "")
+    fonte = ImageFont.load_default()
+    ancora = (x1, max(0.0, y1 - 14))
+    d.rectangle(d.textbbox(ancora, rotulo, font=fonte), fill=(0, 0, 0))
+    d.text(ancora, rotulo, fill=cor, font=fonte)
+    return img, True
+
+
+def caminho_png(evidencias: Path, evidencia: str) -> Path:
+    """O PNG fica ao lado do JSON da evidencia (mesmo nome, extensao .png)."""
+    return (evidencias / evidencia).with_suffix(".png")
+
+
+def montar_quadros(campanha_dir: Path, evidencias: Path, max_largura: int) -> tuple[list[Quadro], list[str]]:
+    """(quadros, avisos): uma entrada por linha do CSV com PNG e JSON existentes; as demais viram aviso."""
+    quadros: list[Quadro] = []
+    avisos: list[str] = []
+    for linha in ler_linhas(campanha_dir):
+        ev = linha.get("evidencia", "")
+        png, js = caminho_png(evidencias, ev), evidencias / ev
+        if not ev or not png.is_file() or not js.is_file():
+            avisos.append(f"{linha['run']} conf {linha['idx_confirmacao']}: evidencia ausente ({ev or 'vazia'})")
+            continue
+        with Image.open(png) as im:
+            img, caixa = desenhar(im, linha, max_largura)
+        quadros.append(Quadro(linha, img, js, caixa))
+    return quadros, avisos
+
+
+def _bytes(img: Image.Image, formato: str, qualidade: int) -> bytes:
+    buf = io.BytesIO()
+    if formato == "jpg":
+        img.save(buf, "JPEG", quality=qualidade, optimize=True)
+    else:
+        img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def escolher_formato(quadros: list[Quadro], limite_mb: float, qualidade: int) -> tuple[str, list[bytes]]:
+    """PNG se o total cabe em `limite_mb`; senao JPEG `qualidade` para todos. Devolve (extensao, bytes por quadro)."""
+    png = [_bytes(q.imagem, "png", 0) for q in quadros]
+    if sum(map(len, png)) <= limite_mb * 1024 * 1024:
+        return "png", png
+    return "jpg", [_bytes(q.imagem, "jpg", qualidade) for q in quadros]
+
+
+def gravar(campanha_dir: Path, saida: Path, quadros: list[Quadro], ext: str, dados: list[bytes]) -> list[dict[str, Any]]:
+    """Grava imagens + JSON por run e devolve as linhas do indice."""
+    indice: list[dict[str, Any]] = []
+    for q, blob in zip(quadros, dados):
+        run, idx = q.linha["run"], int(q.linha["idx_confirmacao"])
+        pasta = saida / run
+        pasta.mkdir(parents=True, exist_ok=True)
+        base = f"conf{idx:02d}"
+        (pasta / f"{base}.{ext}").write_bytes(blob)
+        shutil.copyfile(q.json_origem, pasta / f"{base}.json")
+        indice.append({
+            "campanha": q.linha["campanha"], "run": run, "seed": q.linha["seed"], "condicao": q.linha["condicao"],
+            "idx_confirmacao": idx, "backend": q.linha["backend"],
+            "classe_protocolo": classe_do_protocolo(campanha_dir, run, idx) or q.linha.get("classe_original", ""),
+            "classe_projetada": q.linha["classe_projetada"], "dist_drone_m": q.linha["dist_drone_m"],
+            "dist_vitima_m": q.linha["dist_vitima_m"], "dist_camera_m": q.linha["dist_camera_m"],
+            "conf_caixa": q.linha["conf_caixa"], "caixa_desenhada": q.caixa_desenhada,
+            "arquivo_imagem": f"{run}/{base}.{ext}", "arquivo_json": f"{run}/{base}.json", "bytes_imagem": len(blob),
+            "evidencia_origem": q.linha["evidencia"],
+        })
+    return indice
+
+
+def escrever_indice(saida: Path, indice: list[dict[str, Any]]) -> None:
+    with (saida / ARQ_INDICE).open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUNAS_INDICE, lineterminator="\n")
+        w.writeheader()
+        w.writerows(indice)
+
+
+def tamanho_total(saida: Path) -> int:
+    """Bytes de todos os arquivos do pacote (imagens, JSON, indice, declaracao)."""
+    return sum(p.stat().st_size for p in saida.rglob("*") if p.is_file())
+
+
+def empacotar(campanha_dir: Path, evidencias: Path, saida: Path, max_largura: int, jpeg: int, limite_mb: float) -> dict[str, Any]:
+    """Gera o pacote e devolve a declaracao (tambem gravada em `empacotamento.json`)."""
+    quadros, avisos = montar_quadros(campanha_dir, evidencias, max_largura)
+    if not quadros:
+        raise SystemExit(f"nenhuma evidencia encontrada para {campanha_dir.name}: {avisos[:3]}")
+    ext, dados = escolher_formato(quadros, limite_mb, jpeg)
+    saida.mkdir(parents=True, exist_ok=True)
+    indice = gravar(campanha_dir, saida, quadros, ext, dados)
+    escrever_indice(saida, indice)
+    decl: dict[str, Any] = {
+        "campanha": campanha_dir.name, "quadros": len(indice), "runs": len({i["run"] for i in indice}),
+        "formato": "PNG sem perda" if ext == "png" else f"JPEG q{jpeg}", "max_largura_px": max_largura,
+        "limite_mb": limite_mb, "bytes_imagens": sum(map(len, dados)), "avisos": avisos,
+    }
+    (saida / ARQ_DECLARACAO).write_text(json.dumps(decl, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    decl["bytes_total"] = tamanho_total(saida)
+    return decl
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("campanha", help="nome (sob --runs) ou caminho do diretorio da campanha")
+    ap.add_argument("--runs", type=Path, default=Path("runs"), help="raiz das runs (contem <campanha>/ e search_evidence/)")
+    ap.add_argument("--evidencias", type=Path, default=None, help="padrao: <runs>/search_evidence")
+    ap.add_argument("--saida", type=Path, default=None, help="padrao: <runs>/<campanha>/evidencias")
+    ap.add_argument("--max-largura", type=int, default=960, help="largura maxima em px (0 = sem reduzir)")
+    ap.add_argument("--jpeg", type=int, default=85, help="qualidade JPEG usada se o total em PNG passar de --limite-mb")
+    ap.add_argument("--limite-mb", type=float, default=LIMITE_MB_PADRAO)
+    a = ap.parse_args(argv)
+    campanha_dir = Path(a.campanha) if Path(a.campanha).is_dir() else a.runs / a.campanha
+    evidencias = a.evidencias or (a.runs / "search_evidence")
+    saida = a.saida or (campanha_dir / "evidencias")
+    decl = empacotar(campanha_dir, evidencias, saida, a.max_largura, a.jpeg, a.limite_mb)
+    for av in decl["avisos"]:
+        sys.stderr.write(f"aviso: {av}\n")
+    print(f"{decl['quadros']} quadros de {decl['runs']} runs em {saida} ({decl['formato']}, <= {a.max_largura} px)")
+    print(f"tamanho do pacote: {decl['bytes_total'] / 1048576:.1f} MiB ({decl['bytes_total']} bytes)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

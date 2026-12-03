@@ -1,0 +1,34 @@
+{
+  "step": 4,
+  "yaw_deg": 43.8,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "vlm_only",
+  "backend": "vlm",
+  "frame_t_wall": 1796303527.0624824,
+  "frame_t_sim": 213.384,
+  "image_age_s": 0.03,
+  "pose": {
+    "x": 0.10294715315103531,
+    "y": 0.04340291768312454,
+    "z": 5.004433631896973,
+    "yaw_deg": 41.8,
+    "idade_s": 0.038
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 43.8,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão, vestindo roupas claras e calça azul, próxima à borda de uma encosta rochosa.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão, vestindo roupas claras e calça azul, próxima à borda de uma encosta rochosa.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão, vestindo roupas claras e calça azul, próxima à borda de uma encosta rochosa.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, roupas claras"
+}

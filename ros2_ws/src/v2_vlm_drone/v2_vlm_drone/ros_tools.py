@@ -30,6 +30,8 @@ from .tool_defs import (
     ABORT_CAMPO_ACEITO_SERVICO,
     ABORT_CAMPO_LAND_ACEITO,
     ABORT_CAMPO_RTL_ACEITO,
+    SCAN_STEP_DEG_PADRAO,
+    SETTLE_SEC_PADRAO,
     ERRO_IMAGEM_DESATUALIZADA,
     ERRO_IMAGEM_INVALIDA,
     ERRO_SEM_IMAGEM,
@@ -631,6 +633,11 @@ class V2RosTools:
     def yolo_confirm_vlm(self) -> bool:
         return self._yolo_confirm_vlm
 
+    @property
+    def image_max_age_s(self) -> float:
+        """Idade maxima do frame aceito pelas tools de percepcao (registrada em `started.amostragem`, #89)."""
+        return self._image_max_age_s
+
     def _perceive_person(self, target_description: str = "", *, confirm_vlm: bool | None = None) -> dict[str, Any]:
         """Um passo de percepcao no frame atual, conforme `perception_mode`.
 
@@ -856,8 +863,8 @@ class V2RosTools:
             )
 
         sweeps = int(clamp(float(args.get("sweeps", 1)), 1.0, 3.0))
-        step_deg = clamp(float(args.get("step_deg", 45.0)), 15.0, 120.0)
-        settle_sec = clamp(float(args.get("settle_sec", 1.0)), 0.2, 5.0)
+        step_deg = clamp(float(args.get("step_deg", SCAN_STEP_DEG_PADRAO)), 15.0, 120.0)
+        settle_sec = clamp(float(args.get("settle_sec", SETTLE_SEC_PADRAO)), 0.2, 5.0)
         stop_on_found = bool(args.get("stop_on_found", True))
         confirm_vlm = args.get("confirm_vlm")
         confirm_vlm = None if confirm_vlm is None else bool(confirm_vlm)
@@ -1018,8 +1025,8 @@ class V2RosTools:
         self._memory.set_target(description)
 
         sweeps = int(clamp(float(args.get("sweeps", 3)), 1.0, 6.0))
-        step_deg = clamp(float(args.get("step_deg", 45.0)), 15.0, 120.0)
-        settle_sec = clamp(float(args.get("settle_sec", 1.0)), 0.2, 5.0)
+        step_deg = clamp(float(args.get("step_deg", SCAN_STEP_DEG_PADRAO)), 15.0, 120.0)
+        settle_sec = clamp(float(args.get("settle_sec", SETTLE_SEC_PADRAO)), 0.2, 5.0)
         confirm_vlm = args.get("confirm_vlm")
         confirm_vlm = None if confirm_vlm is None else bool(confirm_vlm)
         max_steps = max(1, int(round((360.0 / step_deg) * sweeps)))

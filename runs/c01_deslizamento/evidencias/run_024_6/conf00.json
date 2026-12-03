@@ -1,0 +1,66 @@
+{
+  "step": 5,
+  "yaw_deg": 8.1,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "frame_t_wall": 1796303108.9410744,
+  "frame_t_sim": 221.576,
+  "image_age_s": 0.01,
+  "pose": {
+    "x": 0.13864672183990479,
+    "y": -0.07447268068790436,
+    "z": 4.920549392700195,
+    "yaw_deg": 7.4,
+    "idade_s": 0.033
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 8.1,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 1,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.6577,
+      "bbox_xyxy": [
+        261.2,
+        214.9,
+        304.7,
+        349.8
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.6577,
+        "bbox_xyxy": [
+          261.2,
+          214.9,
+          304.7,
+          349.8
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa com roupas claras deitada no chão entre pedras e lama, próximo ao centro da imagem.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa com roupas claras deitada no chão entre pedras e lama, próximo ao centro da imagem.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa com roupas claras deitada no chão entre pedras e lama, próximo ao centro da imagem.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, roupas claras"
+}

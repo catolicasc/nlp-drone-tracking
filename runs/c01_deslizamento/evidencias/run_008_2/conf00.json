@@ -1,0 +1,66 @@
+{
+  "step": 10,
+  "yaw_deg": 272.9,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "frame_t_wall": 1796301434.4775057,
+  "frame_t_sim": 203.4,
+  "image_age_s": 0.03,
+  "pose": {
+    "x": -0.02953634411096573,
+    "y": -0.021567415446043015,
+    "z": 4.988955497741699,
+    "yaw_deg": -89.5,
+    "idade_s": 0.02
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 272.9,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 1,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.7708,
+      "bbox_xyxy": [
+        636.6,
+        36.2,
+        665.8,
+        104.9
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.7708,
+        "bbox_xyxy": [
+          636.6,
+          36.2,
+          665.8,
+          104.9
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Uma pessoa com roupas claras está deitada no chão, possivelmente ferida, ao lado de outra pessoa caída e de um trabalhador em pé.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Uma pessoa com roupas claras está deitada no chão, possivelmente ferida, ao lado de outra pessoa caída e de um trabalhador em pé.\"}"
+  },
+  "confidence": "high",
+  "description": "Uma pessoa com roupas claras está deitada no chão, possivelmente ferida, ao lado de outra pessoa caída e de um trabalhador em pé.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, roupas claras"
+}

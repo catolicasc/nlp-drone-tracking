@@ -1,0 +1,55 @@
+{
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": false,
+  "perception_mode": "yolo_only",
+  "backend": "yolo",
+  "frame_t_wall": 1796304390.4574728,
+  "frame_t_sim": 234.472,
+  "image_age_s": 0.02,
+  "pose": {
+    "x": 0.028828531503677368,
+    "y": 0.04157441109418869,
+    "z": 2.9830944538116455,
+    "yaw_deg": 132.8,
+    "idade_s": 0.049
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 135.0,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 1,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.8109,
+      "bbox_xyxy": [
+        660.2,
+        12.3,
+        698.5,
+        142.1
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8109,
+        "bbox_xyxy": [
+          660.2,
+          12.3,
+          698.5,
+          142.1
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "candidato_sem_confirmacao": false,
+  "confidence": "high",
+  "description": "YOLO detectou 1 pessoa(s)",
+  "event": "person_found"
+}

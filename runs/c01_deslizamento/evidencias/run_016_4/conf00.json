@@ -1,0 +1,58 @@
+{
+  "step": 6,
+  "yaw_deg": 133.9,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": false,
+  "perception_mode": "yolo_only",
+  "backend": "yolo",
+  "frame_t_wall": 1796302296.9088385,
+  "frame_t_sim": 219.336,
+  "image_age_s": 0.05,
+  "pose": {
+    "x": -0.1420721411705017,
+    "y": 0.08743274956941605,
+    "z": 4.863896369934082,
+    "yaw_deg": 131.5,
+    "idade_s": 0.004
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 133.9,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 1,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.8518,
+      "bbox_xyxy": [
+        323.4,
+        289.4,
+        383.8,
+        476.1
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8518,
+        "bbox_xyxy": [
+          323.4,
+          289.4,
+          383.8,
+          476.1
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "candidato_sem_confirmacao": false,
+  "confidence": "high",
+  "description": "YOLO detectou 1 pessoa(s)",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento"
+}

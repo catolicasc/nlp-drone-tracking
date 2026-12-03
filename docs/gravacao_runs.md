@@ -180,6 +180,7 @@ três formas: evento `vlm_failover` em `/v2/status` (`chave_trocada` / `backend_
   `modelos_usados`, `trocas_chave`, `trocas_backend`, `chaves_usadas` (índices),
   `erros_por_chave` (`"primary:0": {"http_429": 2}`), `eventos_pool`; e `config.vlm_pool`
   (nome, `api_base`, modelo e nº de chaves de cada backend, vindo de `started`).
+- **Amostragem efetiva (#89, aditivo).** `manifest.config.amostragem` registra, por missão, o que fixa a densidade de observação: `camera_hz` e `render_hz` (do `sim.yaml`, lidos pelo recorder), e do agente (`started.amostragem`) `settle_sec_padrao` e `step_deg_padrao` (padrões do `scan_for_people`/`search_for_target`, constantes em `tool_defs.py`), `search_timeout_sec`, `max_steps`, `image_max_age_s`, `setpoint_rate_hz`, `yolo_model`, `yolo_conf`, `vlm_model` e `vlm_pool`. Ausente em manifest anterior à #89 (aceito); a reconstrução preserva; o agregador valida tipos. O `settle`/passo de yaw realmente usado em cada chamada está nos argumentos da tool em `status.log`.
 - A run **não** é invalidada: a análise deve **excluir ou separar** as runs com
   `vlm.backend_trocado=true` (trocar de chave dentro do mesmo modelo não é troca de backend).
 - A telemetria por tentativa (`vlm_attempts`) leva `kind`, `outcome`, `ms`, `backend`, `key`

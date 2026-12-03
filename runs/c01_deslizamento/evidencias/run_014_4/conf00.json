@@ -1,0 +1,77 @@
+{
+  "step": 14,
+  "yaw_deg": 633.1,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "frame_t_wall": 1796302117.8921847,
+  "frame_t_sim": 118.408,
+  "image_age_s": 0.0,
+  "pose": {
+    "x": -0.09742407500743866,
+    "y": 0.028718581423163414,
+    "z": 5.001005172729492,
+    "yaw_deg": -88.9,
+    "idade_s": 0.02
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 633.1,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 2,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.7786,
+      "bbox_xyxy": [
+        126.4,
+        202.7,
+        210.3,
+        345.4
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.7786,
+        "bbox_xyxy": [
+          126.4,
+          202.7,
+          210.3,
+          345.4
+        ]
+      },
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.747,
+        "bbox_xyxy": [
+          514.5,
+          3.3,
+          535.5,
+          63.3
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada de bruços no chão com roupas claras, aparentando estar ferida.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada de bruços no chão com roupas claras, aparentando estar ferida.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada de bruços no chão com roupas claras, aparentando estar ferida.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, roupas claras"
+}
