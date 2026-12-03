@@ -189,6 +189,50 @@ def test_apos_lacuna_o_raio_que_chega_acima_continua_a_busca():
     assert ponto is not None and ponto[0] == pytest.approx(0.25 + 4.2 - 1.0, abs=2e-3) and ponto[2] == pytest.approx(1.0, abs=2e-3)
 
 
+# ---------------------------------------- regra do limite de celula (#86 item 3)
+def test_raiz_exatamente_na_aresta_com_lacuna_a_direita_nao_devolve_ponto():
+    # mapa de #85 [0, 0, None, 3, 3, 3]: a celula [0, 1) e plana a 0 m e a seguinte e buraco. O raio desce 1:1 de
+    # (0,25 / 0,25 / 0,75) e toca z = 0 EXATAMENTE em x = 1, aresta que `altura_terreno` entrega a celula do buraco
+    # (devolver o ponto seria um ponto sem terreno segundo a propria regra do mapa)
+    d = (1.0, 0.0, -1.0)
+    assert pa.altura_terreno(_mapa_lacuna(), 1.0, 0.25) is None
+    assert pa.intersecta_heightmap((0.25, 0.25, 0.75), d, _mapa_lacuna(), alcance_m=10.0) is None
+
+
+def test_raiz_exatamente_na_aresta_entre_celulas_validas_e_ponto_do_terreno():
+    hm = {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 6, "ny": 2, "z": [0.0] * 12}
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 0.75), (1.0, 0.0, -1.0), hm, alcance_m=10.0)
+    assert ponto == pytest.approx((1.0, 0.25, 0.0))
+    assert pa.altura_terreno(hm, ponto[0], ponto[1]) == pytest.approx(ponto[2], abs=1e-9)
+
+
+def test_raiz_na_aresta_com_lacuna_a_esquerda_pertence_a_celula_da_direita():
+    # raio andando em -x: toca z = 3 exatamente em x = 3, aresta que pertence a celula [3, 4) (da direita, valida a
+    # 3 m) e nao ao buraco [2, 3): o ponto e valido e a altura de `altura_terreno` coincide
+    hm = _mapa_lacuna()
+    ponto = pa.intersecta_heightmap((3.5, 0.25, 3.5), (-1.0, 0.0, -1.0), hm, alcance_m=10.0)
+    assert ponto == pytest.approx((3.0, 0.25, 3.0))
+    assert pa.altura_terreno(hm, 3.0, 0.25) == pytest.approx(3.0)
+
+
+def test_todo_ponto_devolvido_tem_altura_terreno_valida_e_igual():
+    # invariante: o ponto do terreno e consistente com `altura_terreno` em mapa com buracos e relevo
+    z = [(0.3 * i + 0.2 * j) % 1.5 for j in range(6) for i in range(6)]
+    for k in (7, 8, 14, 15, 21):
+        z[k] = None
+    hm = {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 6, "ny": 6, "z": z}
+    achou = 0
+    for ox in (0.25, 0.5, 1.0, 2.5):
+        for oy in (0.25, 1.0, 2.0, 3.5):
+            for dx, dy in ((1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (-1.0, 0.5), (0.5, -1.0)):
+                ponto = pa.intersecta_heightmap((ox, oy, 4.0), (dx, dy, -1.0), hm, alcance_m=30.0)
+                if ponto is None:
+                    continue
+                achou += 1
+                assert pa.altura_terreno(hm, ponto[0], ponto[1]) == pytest.approx(ponto[2], abs=2e-3)
+    assert achou > 10
+
+
 def test_primeira_de_duas_interseccoes_dentro_da_mesma_celula():
     # sela: dentro da celula a diagonal sobe a 1 m e volta; o raio horizontal a 0,9 m cruza o terreno em s = 0,1838
     hm = {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 3, "ny": 3, "z": [0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]}

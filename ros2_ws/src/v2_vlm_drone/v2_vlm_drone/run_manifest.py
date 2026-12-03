@@ -228,6 +228,12 @@ def elegibilidade(item: dict[str, Any], perception_mode: str, conf_min: float) -
     return False, "perception_mode ausente em started"
 
 
+def _numero_ou_none(v: Any) -> float | None:
+    """`v` como float se for numero finito (nao bool); senao `None`."""
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    return float(v) if ok else None
+
+
 def extrair_confirmacoes(
     eventos: list[dict[str, Any]],
     t0: float,
@@ -277,6 +283,10 @@ def extrair_confirmacoes(
             conf.append({
                 "t_wall": t_wall,
                 "t_sim": t_sim,
+                # carimbo do FRAME como veio da tool (sem o fallback do evento): chave de pareamento com a evidencia (#86)
+                "frame_t_wall": _numero_ou_none(item.get("frame_t_wall")),
+                "frame_t_sim": _numero_ou_none(item.get("frame_t_sim")),
+                "mission_id": ev.get("mission_id"),
                 "t_s": round(t_wall - t0, 2),
                 "tool": ev.get("tool"),
                 "pose": pose,
@@ -700,7 +710,11 @@ def _bloco_deteccao(cls: _Confirmacoes, fp_raio_m: float) -> dict[str, Any]:
         "pessoas_animadas": cls.animadas,
         "confirmacoes": [
             {"t_s": c["t_s"], "tool": c["tool"], "classe": c["classe"], "dist_m": c.get("dist_m"),
-             "backend": c.get("backend"), "conf_yolo": c.get("conf_yolo")}
+             "backend": c.get("backend"), "conf_yolo": c.get("conf_yolo"),
+             # chaves de pareamento confirmacao <-> evidencia (#86): cada confirmacao carrega a SUA evidencia e o
+             # carimbo do frame; o leitor nao depende de ordem de lista nem do status.log
+             "mission_id": c.get("mission_id"), "frame_t_wall": c.get("frame_t_wall"),
+             "frame_t_sim": c.get("frame_t_sim"), "evidencia": c.get("evidencia")}
             for c in confirmacoes
         ],
         "candidatos": [

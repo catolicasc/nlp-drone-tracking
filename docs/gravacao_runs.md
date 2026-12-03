@@ -464,7 +464,7 @@ python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0 [--s
 | Intrínsecos e montagem | `sensors.camera` do `config/sim.yaml` (`width`, `height`, `focal_length_mm`, aberturas, `position`, `pitch_down_deg`, `orientation_mode`, `clipping_range_m`) | `projecao_alvo.camera_de_sim_cfg` (recebe o dicionário; rejeita `orientation_mode` ≠ `forward_down`; alcance = `clipping_range_m[1]`) |
 | Pose do drone no quadro | `pose` (x, y, z, yaw) e `pose_medida` de `search_evidence/<busca>/target_step_NNN.json` (ou `person_found.json`) | `raio_do_pixel` (pose da câmera = drone + deslocamento girado pelo yaw + pitch; sem rolagem/arfagem) |
 | Associação e pé do alvo | por braço (`projecao_alvo.REGRAS_ASSOCIACAO`): `yolo.best` nos braços YOLO; caixa única sem conflito com a descrição no híbrido; sem caixa no `vlm_only` | `selecionar_caixa`, `conflito_veredito_caixa`, `altura_estimada_m`, `pe_da_caixa` |
-| Terreno | `apps/isaac_app/standalone/assets/terrains/<terrain>/heightmap.json` | `intersecta_heightmap` (raio cortado nas linhas da grade; primeira raiz exata da quadrática de cada célula; lacuna do mapa reinicia a busca; interpolação bilinear copiada de `scenario_people.terrain_z`, com teste de paridade) |
+| Terreno | `apps/isaac_app/standalone/assets/terrains/<terrain>/heightmap.json` | `intersecta_heightmap` (raio cortado nas linhas da grade; primeira raiz exata da quadrática de cada célula; lacuna do mapa reinicia a busca; raiz na aresta só vale se `altura_terreno` tem terreno no ponto — a aresta pertence à célula da direita/de cima (#86); interpolação bilinear copiada de `scenario_people.terrain_z`, com teste de paridade) |
 | Classe | vítimas e `pedestrians_spawn` do `ground_truth.json` da run | `classificar_ponto` |
 
 Saídas, ao lado da campanha (ou em `--saida`): `repontuacao_projecao.csv` (uma linha por confirmação: caixa, bordas
@@ -475,13 +475,34 @@ e a proveniência da run: hashes do YAML aplicado e do manifest, intrínsecos, m
 `frac_pior_caso`, `frac_melhor_caixa`, `frac_sem_truncados`, erro médio/mediano/máximo de posição, ambíguos por tipo
 `sem_caixa`/`caixas_multiplas`/`associacao_desconhecida`, truncados).
 
-Pareamento confirmação ↔ evidência (#85 item 2): **por confirmação**, não por índice de lista. A referência vem do
-`status.log` da run (`run_manifest.extrair_confirmacoes`, a mesma extração do manifest) e é conferida contra o manifest
-(tool, backend, confiança, lista compactada `deteccao.evidencias`), o `mission_id` e o `frame_t_wall` do JSON da
-evidência (e o `mission_id` da evidência, se existir). Os caminhos do manifest (de outra montagem) são resolvidos pelo
-sufixo `search_evidence/<busca>/<arquivo>` **restrito** a `--evidencias` (sem `..`, unidade ou caminho absoluto); o
-mesmo arquivo usado por duas confirmações é colisão. Cada divergência torna `sem_projecao` só a confirmação afetada.
-Para a c02, gravar `mission_id` e o carimbo do frame no próprio JSON da evidência elimina a dependência do `status.log`.
+Pareamento confirmação ↔ evidência (#85 item 2, #86 item 2): **por confirmação**, não por índice de lista. Dois
+caminhos, escolhidos por run:
+
+- **Manifest com chaves de pareamento (runs gravadas a partir de #86).** Cada item de `deteccao.confirmacoes[]` carrega
+  `mission_id`, `frame_t_wall`, `frame_t_sim` e `evidencia` (caminho da evidência **dela**). O script lê a referência da
+  própria confirmação, sem `status.log` e sem `zip`: o `frame_t_wall` e o `mission_id` do JSON da evidência têm de bater
+  com os da confirmação (e o `mission_id` da confirmação com o do manifest), e `deteccao.evidencias` tem de ser a lista
+  das `evidencia` das confirmações, na mesma ordem. Trocar a evidência de uma confirmação por outra de mesma
+  cardinalidade, tool, backend e confiança muda o carimbo e é `pareamento_divergente`.
+- **Manifest antigo (c01).** Sem as chaves (ou com só parte delas), a referência vem do `status.log` da run
+  (`run_manifest.extrair_confirmacoes`, a mesma extração do manifest) e é conferida contra o manifest (tool, backend,
+  confiança, lista compactada `deteccao.evidencias`), o `mission_id` e o `frame_t_wall` do JSON da evidência. Sem
+  `status.log` é `pareamento_nao_verificavel`.
+
+Em ambos, os caminhos do manifest (de outra montagem) são resolvidos pelo sufixo `search_evidence/<busca>/<arquivo>`
+**restrito** a `--evidencias` (sem `..`, unidade ou caminho absoluto); o mesmo arquivo usado por duas confirmações é
+colisão. Cada divergência torna `sem_projecao` só a confirmação afetada.
+
+Câmera e terreno **aplicados** (#86 item 7): além de `cena_divergente` (manifest × ground truth), cada run é conferida
+contra a linha `Config carregada:` do boot do Isaac da sua seed (`runs/<campanha>/logs/isaac_seed<seed>.log`, `--logs`
+muda o diretório). O script compara **todos** os campos do modelo pinhole aplicado (`fx`, `fy`, `cx`, `cy`, montagem,
+`pitch_down_deg`, `orientation_mode`, alcance) com `sensors.camera` do log, o `world.terrain` do log com o terreno
+aplicado e recomputa o `cena_hash` (bloco `people` do log + heightmap aplicado, a fórmula de `ground_truth.cena_hash`)
+contra o da run: heightmap diferente do da aquisição muda o hash. Qualquer divergência torna `sem_projecao` as
+confirmações da run, com `motivo_sem_projecao=calibracao_divergente` (e o detalhe em `pareamento`). **Sem o log da seed
+a run pontua, mas a lacuna é listada nos avisos** (`calibracao e terreno NAO verificados por run`): o hash de
+`sim.yaml` por run não serve de prova (muda com qualquer edição do arquivo; a c01 tem 12). Para a c02, mantenha
+`logs/isaac_seed<seed>.log` ao lado das runs.
 
 Definição e limites: `.zcode/skills/experimentos/references/metricas.md`; tabela no artigo: `agregar_runs.py --projecao
 <repontuacao_projecao.csv>` (skill `analise-resultados`; recomputa o resumo só das runs filtradas). Testes:

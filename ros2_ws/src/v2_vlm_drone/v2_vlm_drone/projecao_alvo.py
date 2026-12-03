@@ -248,7 +248,8 @@ def intersecta_heightmap(origem: Vec3, direcao: Vec3, hm: Mapping[str, Any],
     uma quadratica exata em t) busca-se a primeira raiz, sem pular contato entre amostras. Trechos sem terreno
     (fora da grade, celula com canto invalido) NAO decidem nada e REINICIAM a busca: um raio que reaparece abaixo
     da superficie seguinte nao tem como saber onde cruzou (a lacuna) e devolve `None`, nunca um ponto na lacuna.
-    Origem abaixo do solo (pose incoerente com o mapa) = `None`.
+    Origem abaixo do solo (pose incoerente com o mapa) = `None`. Limite de celula: um ponto na aresta pertence a
+    celula da direita/de cima (a regra de `altura_terreno`); o ponto devolvido sempre tem `altura_terreno` valida.
     """
     ts = _quebras_por_celula(hm, origem, direcao, alcance_m)
     continuo = False          # o trecho anterior era valido e terminou acima do solo
@@ -273,7 +274,14 @@ def intersecta_heightmap(origem: Vec3, direcao: Vec3, hm: Mapping[str, Any],
         else:
             t_hit = _primeiro_zero(acima, ta, tb, fa, fb)
         if t_hit is not None:
-            return tuple(origem[k] + direcao[k] * t_hit for k in range(3))  # type: ignore[return-value]
+            ponto = tuple(origem[k] + direcao[k] * t_hit for k in range(3))
+            # Regra do limite de celula (#86): o ponto devolvido tem de ter terreno SEGUNDO `altura_terreno`, que
+            # entrega uma aresta a celula da direita/de cima. Raiz exatamente na aresta cuja celula seguinte e
+            # lacuna/fora do mapa nao e ponto do terreno: reinicia a busca como qualquer outra lacuna.
+            if altura_terreno(hm, ponto[0], ponto[1]) is None:
+                continuo = False
+                continue
+            return ponto  # type: ignore[return-value]
         continuo = True
     return None
 

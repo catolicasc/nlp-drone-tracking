@@ -48,7 +48,13 @@ def test_reconstrucao_preserva_o_que_o_status_log_e_o_gt_determinam(run):
     for chave in ("passos", "termino", "t_missao_s", "t_missao_sim_s", "t_primeira_deteccao_s", "t_primeira_verdadeira_s",
                   "criterio_tempo", "t_primeira_deteccao_parede_s"):
         assert m["resultado"][chave] == antes["resultado"][chave], chave
-    assert m["deteccao"] == antes["deteccao"] and m["vlm"] == antes["vlm"] and m["tools"] == antes["tools"]
+    # a reconstrucao pelo status.log acrescenta as chaves de pareamento (#86) nas confirmacoes do manifest antigo
+    novas = ("mission_id", "frame_t_wall", "frame_t_sim", "evidencia")
+    assert all(k in c for c in m["deteccao"]["confirmacoes"] for k in novas)
+    assert {c["mission_id"] for c in m["deteccao"]["confirmacoes"]} == {antes["mission_id"]}
+    sem_novas = {**m["deteccao"], "confirmacoes": [{k: v for k, v in c.items() if k not in novas}
+                                                   for c in m["deteccao"]["confirmacoes"]]}
+    assert sem_novas == antes["deteccao"] and m["vlm"] == antes["vlm"] and m["tools"] == antes["tools"]
     assert m["trajetoria"] == antes["trajetoria"] and m["seguranca"] == antes["seguranca"]
     assert m["config"]["tempo_base"] == antes["config"]["tempo_base"] and m["config"]["clock"] == antes["config"]["clock"]
     assert m["config"]["reconstrucao"]["clock_de"] == "manifest_anterior"
