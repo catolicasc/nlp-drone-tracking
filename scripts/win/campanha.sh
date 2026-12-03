@@ -62,13 +62,11 @@ derrubar_tudo() {
 }
 
 subir_isaac() {  # $1 = seed; falha rapido se o app aborta (saida fatal no log) ou o processo termina (issue #59)
-  local L="$ISAAC_LOG_DIR/isaac_seed$1.log" pid
-  # Trunca o log aqui, no processo pai, ANTES de lancar: o filho abre em append (>>) e a espera nunca le a tentativa anterior (#64)
-  preparar_log_isaac "$L" || { log "ERRO: nao consegui truncar $L"; return 1; }
-  ( cd "$ROOT" && RATE_LOG_S=60 PEOPLE_DIAG_S=0 HEADLESS=1 \
-      exec powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400 >> "$L" 2>&1 ) &
-  pid=$!
-  esperar_boot_isaac "$L" "$pid" 120 3 && return 0
+  local L="$ISAAC_LOG_DIR/isaac_seed$1.log"
+  # lancar_em_log trunca o log no processo pai ANTES de lancar e abre o filho em append: a espera nunca le a tentativa anterior (#64)
+  lancar_em_log "$L" bash -c 'cd "$1" && RATE_LOG_S=60 PEOPLE_DIAG_S=0 HEADLESS=1 exec powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400' _ "$ROOT" \
+    || { log "ERRO: nao consegui truncar $L"; return 1; }
+  esperar_boot_isaac "$L" "$ISAAC_BOOT_PID" 120 3 && return 0
   log "ERRO: Isaac nao ficou pronto (seed $1): $ISAAC_BOOT_MOTIVO; ver $L"; return 1
 }
 

@@ -143,9 +143,15 @@ def test_sem_truncar_no_pai_a_corrida_reaparece(tmp_path):
     assert rc == 1 and "saida fatal" in motivo
 
 
-def test_campanha_trunca_no_pai_e_abre_o_log_em_append():
-    """O driver usa `preparar_log_isaac` antes do `&` e o filho abre `>>` (nao trunca de novo, atrasado)."""
-    campanha = (Path(__file__).resolve().parents[1] / "scripts" / "win" / "campanha.sh").read_text(encoding="utf-8")
-    corpo = campanha.split("subir_isaac() {", 1)[1].split("\n}\n", 1)[0]
-    assert corpo.index("preparar_log_isaac") < corpo.index("&\n")
-    assert '>> "$L"' in corpo and '> "$L"' not in corpo.replace('>> "$L"', "")
+def test_lancar_em_log_trunca_no_pai_abre_em_append_e_expoe_o_pid(tmp_path):
+    """`lancar_em_log` (usado por subir_isaac): o log antigo com erro fatal some no pai, o filho escreve em
+    append e `ISAAC_BOOT_PID` serve a `esperar_boot_isaac` (comando sintetico, sem parsear campanha.sh)."""
+    log = tmp_path / "isaac_seed1.log"
+    log.write_text(FATAL_ANTIGO, encoding="utf-8")
+    script = (
+        f'source "{LIB.as_posix()}"; L="{log.as_posix()}"; '
+        f"lancar_em_log \"$L\" bash -c 'sleep 0.6; echo \"{PRONTO}\"; sleep 3' || exit 9; "
+        'esperar_boot_isaac "$L" "$ISAAC_BOOT_PID" 40 0.1; rc=$?; printf "%s\n%s\n" "$rc" "$ISAAC_BOOT_MOTIVO"'
+    )
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60, check=True).stdout.splitlines()
+    assert out[0] == "0" and FATAL_ANTIGO.strip() not in log.read_text(encoding="utf-8")
