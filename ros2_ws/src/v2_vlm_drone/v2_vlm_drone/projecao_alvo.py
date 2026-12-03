@@ -42,7 +42,6 @@ AMBIGUO_CAIXAS_MULTIPLAS = "caixas_multiplas"
 RAIO_ALVO_PADRAO_M = 3.0
 RAIO_PEDESTRE_M = 2.0
 ALCANCE_MAX_M = 200.0   # `clipping_range_m` da camera no sim.yaml
-PASSO_RAIO_M = 0.25
 TOL_BISSECAO_M = 1e-3
 FOLGA_BORDA_PX = 2.0    # caixa cujo pe esta a <= 2 px da borda inferior do quadro esta truncada
 
@@ -113,58 +112,106 @@ def raio_do_pixel(cam: CameraPinhole, pose: Mapping[str, float], u: float, v: fl
     return origem, (dx / n, dy / n, corpo[2] / n)
 
 
-def altura_terreno(hm: Mapping[str, Any] | None, x: float, y: float) -> float | None:
-    """Altura do solo em (x, y) por interpolacao bilinear; `None` fora da grade ou em celula invalida (buraco).
-
-    Mesma regra de `scenario_people.terrain_z` COM heightmap (a parte sem mapa nao existe aqui: sem heightmap
-    nao ha projecao).
-    """
-    fx = (x - hm["x0"]) / hm["step"]
-    fy = (y - hm["y0"]) / hm["step"]
-    i, j = int(math.floor(fx)), int(math.floor(fy))
+def _valor_na_celula(hm: Mapping[str, Any], i: int, j: int, x: float, y: float) -> float | None:
+    """Bilinear DENTRO da celula (i, j) avaliada em (x, y); `None` se a celula sai da grade ou tem canto invalido."""
     if i < 0 or j < 0 or i + 1 >= hm["nx"] or j + 1 >= hm["ny"]:
         return None
     z, nx = hm["z"], hm["nx"]
     q = (z[j * nx + i], z[j * nx + i + 1], z[(j + 1) * nx + i], z[(j + 1) * nx + i + 1])
     if any(val is None for val in q):
         return None
-    tx, ty = fx - i, fy - j
+    tx = (x - hm["x0"]) / hm["step"] - i
+    ty = (y - hm["y0"]) / hm["step"] - j
     return (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty
 
 
-def _acima(hm: Mapping[str, Any], o: Vec3, d: Vec3, t: float) -> float | None:
-    """Altura do raio sobre o solo em t (positivo = acima); None sem terreno ali."""
-    zt = altura_terreno(hm, o[0] + d[0] * t, o[1] + d[1] * t)
-    return None if zt is None else o[2] + d[2] * t - zt
+def altura_terreno(hm: Mapping[str, Any] | None, x: float, y: float) -> float | None:
+    """Altura do solo em (x, y) por interpolacao bilinear; `None` fora da grade ou em celula invalida (buraco).
+
+    Mesma regra de `scenario_people.terrain_z` COM heightmap (a parte sem mapa nao existe aqui: sem heightmap
+    nao ha projecao).
+    """
+    i = int(math.floor((x - hm["x0"]) / hm["step"]))
+    j = int(math.floor((y - hm["y0"]) / hm["step"]))
+    return _valor_na_celula(hm, i, j, x, y)
+
+
+def _quebras_por_celula(hm: Mapping[str, Any], o: Vec3, d: Vec3, alcance_m: float) -> list[float]:
+    """Parametros t em [0, alcance] em que o raio cruza uma linha da grade (x ou y): entre dois consecutivos o
+    raio fica numa unica celula."""
+    ts = {0.0, alcance_m}
+    for eixo, origem_grade, n in ((0, hm["x0"], hm["nx"]), (1, hm["y0"], hm["ny"])):
+        if abs(d[eixo]) < 1e-12:
+            continue
+        f0 = (o[eixo] - origem_grade) / hm["step"]
+        f1 = f0 + d[eixo] * alcance_m / hm["step"]
+        for k in range(max(0, math.ceil(min(f0, f1))), min(n - 1, math.floor(max(f0, f1))) + 1):
+            t = (origem_grade + k * hm["step"] - o[eixo]) / d[eixo]
+            if 0.0 < t < alcance_m:
+                ts.add(t)
+    return sorted(ts)
+
+
+def _primeiro_zero(f, ta: float, tb: float, fa: float, fb: float) -> float | None:
+    """Primeira raiz de `f` (quadratica em t dentro de uma celula) em [ta, tb], com f(ta) > 0; None se nao ha.
+
+    A quadratica tem no maximo um extremo: parte-se o intervalo nele e cada parte e monotona (uma raiz, bisseccao).
+    """
+    tm = (ta + tb) / 2.0
+    fm = f(tm)
+    a2 = 2.0 * fa - 4.0 * fm + 2.0 * fb
+    b1 = -3.0 * fa + 4.0 * fm - fb
+    cortes = [ta]
+    if abs(a2) > 1e-12 and 0.0 < -b1 / (2.0 * a2) < 1.0:
+        cortes.append(ta + (-b1 / (2.0 * a2)) * (tb - ta))
+    cortes.append(tb)
+    for lo, hi in zip(cortes, cortes[1:]):
+        if f(lo) > 0.0 and f(hi) <= 0.0:
+            while hi - lo > TOL_BISSECAO_M:
+                meio = (lo + hi) / 2.0
+                if f(meio) <= 0.0:
+                    hi = meio
+                else:
+                    lo = meio
+            return hi
+    return None
 
 
 def intersecta_heightmap(origem: Vec3, direcao: Vec3, hm: Mapping[str, Any],
-                         alcance_m: float = ALCANCE_MAX_M, passo_m: float = PASSO_RAIO_M) -> Vec3 | None:
-    """Primeiro ponto em que o raio atravessa o terreno (marcha + bissecao); `None` se nao ha interseccao.
+                         alcance_m: float = ALCANCE_MAX_M) -> Vec3 | None:
+    """Primeiro ponto em que o raio atravessa o terreno; `None` se nao ha interseccao.
 
-    Amostras sem terreno (fora da grade, buraco) nao decidem nada: a travessia e procurada entre duas
-    amostras VALIDAS consecutivas, a primeira acima e a segunda no solo ou abaixo. Origem ja abaixo do solo
-    (pose incoerente com o mapa) = `None`.
+    O raio e cortado nas linhas da grade; em cada trecho (uma celula bilinear, onde a altura do raio sobre o solo e
+    uma quadratica exata em t) busca-se a primeira raiz, sem pular contato entre amostras. Trechos sem terreno
+    (fora da grade, celula com canto invalido) NAO decidem nada e REINICIAM a busca: um raio que reaparece abaixo
+    da superficie seguinte nao tem como saber onde cruzou (a lacuna) e devolve `None`, nunca um ponto na lacuna.
+    Origem abaixo do solo (pose incoerente com o mapa) = `None`.
     """
-    anterior_t: float | None = None
-    t = 0.0
-    while t <= alcance_m:
-        h = _acima(hm, origem, direcao, t)
-        if h is not None:
-            if anterior_t is None and h <= 0.0:
-                return None
-            if anterior_t is not None and h <= 0.0:
-                lo, hi = anterior_t, t
-                while hi - lo > TOL_BISSECAO_M:
-                    meio = (lo + hi) / 2.0
-                    h_meio = _acima(hm, origem, direcao, meio)
-                    if h_meio is None or h_meio <= 0.0:
-                        hi = meio
-                    else:
-                        lo = meio
-                return tuple(origem[i] + direcao[i] * hi for i in range(3))  # type: ignore[return-value]
-            anterior_t = t
-        t += passo_m
+    ts = _quebras_por_celula(hm, origem, direcao, alcance_m)
+    continuo = False          # o trecho anterior era valido e terminou acima do solo
+    for ta, tb in zip(ts, ts[1:]):
+        tm = (ta + tb) / 2.0
+        xm, ym = origem[0] + direcao[0] * tm, origem[1] + direcao[1] * tm
+        i = int(math.floor((xm - hm["x0"]) / hm["step"]))
+        j = int(math.floor((ym - hm["y0"]) / hm["step"]))
+
+        def acima(t: float, i: int = i, j: int = j) -> float:
+            zt = _valor_na_celula(hm, i, j, origem[0] + direcao[0] * t, origem[1] + direcao[1] * t)
+            return origem[2] + direcao[2] * t - zt        # type: ignore[operator]  (celula validada abaixo)
+
+        if _valor_na_celula(hm, i, j, xm, ym) is None:
+            continuo = False
+            continue
+        fa, fb = acima(ta), acima(tb)
+        if fa <= 0.0:
+            if not continuo:
+                return None   # entrou no mapa (ou reapareceu apos lacuna) abaixo da superficie
+            t_hit = ta        # contato exatamente na aresta entre duas celulas (arredondamento)
+        else:
+            t_hit = _primeiro_zero(acima, ta, tb, fa, fb)
+        if t_hit is not None:
+            return tuple(origem[k] + direcao[k] * t_hit for k in range(3))  # type: ignore[return-value]
+        continuo = True
     return None
 
 

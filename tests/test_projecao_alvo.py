@@ -160,6 +160,44 @@ def test_buraco_no_mapa_nao_decide_a_travessia(cam):
     assert pt is not None and pt[2] == pytest.approx(0.0, abs=2e-3)
 
 
+# ---------------------------------------- lacunas do heightmap e primeira interseccao (#85 item 3)
+def _mapa_lacuna() -> dict:
+    # duas linhas iguais [0, 0, None, 3, 3, 3], passo 1 m, origem da grade (0, 0): celulas x em [1, 3) sao buraco
+    linha = [0.0, 0.0, None, 3.0, 3.0, 3.0]
+    return {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 6, "ny": 2, "z": linha + linha}
+
+
+def test_raio_que_reaparece_abaixo_da_superficie_apos_lacuna_nao_cria_ponto_na_lacuna():
+    # horizontal a 2 m: acima do trecho [0, 1], lacuna [1, 3], reaparece em x = 3 com o terreno a 3 m (acima do raio)
+    assert pa.intersecta_heightmap((0.25, 0.25, 2.0), (1.0, 0.0, 0.0), _mapa_lacuna(), alcance_m=10.0) is None
+
+
+def test_raio_que_toca_o_solo_antes_da_lacuna_devolve_esse_ponto():
+    d = (0.7071068, 0.0, -0.7071068)         # desce 1:1 a partir de 0,5 m: toca z = 0 em x = 0,75, antes do buraco
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 0.5), d, _mapa_lacuna(), alcance_m=20.0)
+    assert ponto is not None and ponto[0] == pytest.approx(0.75, abs=2e-3) and ponto[2] == pytest.approx(0.0, abs=2e-3)
+
+
+def test_apos_lacuna_o_raio_que_chega_acima_continua_a_busca():
+    hm = _mapa_lacuna()
+    hm["z"] = [0.0, 0.0, None, 1.0, 1.0, 1.0] * 2          # segundo trecho a 1 m
+    d = (0.7071068, 0.0, -0.7071068)
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 2.2), d, hm, alcance_m=10.0)
+    # z = 2,2 - (x - 0,25): em x = 3 o raio esta a -0,55 m, abaixo do terreno (1 m) que reaparece -> sem ponto
+    assert ponto is None
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 4.2), d, hm, alcance_m=10.0)
+    assert ponto is not None and ponto[0] == pytest.approx(0.25 + 4.2 - 1.0, abs=2e-3) and ponto[2] == pytest.approx(1.0, abs=2e-3)
+
+
+def test_primeira_de_duas_interseccoes_dentro_da_mesma_celula():
+    # sela: dentro da celula a diagonal sobe a 1 m e volta; o raio horizontal a 0,9 m cruza o terreno em s = 0,1838
+    hm = {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 3, "ny": 3, "z": [0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+    d = (math.sqrt(0.5), math.sqrt(0.5), 0.0)
+    ponto = pa.intersecta_heightmap((0.0, 0.0, 0.9), d, hm, alcance_m=2.0)
+    assert ponto is not None and ponto[0] == pytest.approx((1 - math.sqrt(1 - 0.9)) / 2, abs=2e-3)
+    assert ponto[2] == pytest.approx(0.9)
+
+
 def test_pe_truncado_so_na_borda_inferior(cam):
     assert pa.caixa_truncada_embaixo(cam, [10, 100, 50, 539.0])
     assert not pa.caixa_truncada_embaixo(cam, [10, 100, 50, 400.0])
