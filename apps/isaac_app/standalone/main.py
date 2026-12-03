@@ -1048,7 +1048,8 @@ def _setup_ira_people(config: dict, project_root) -> bool:
 
 def _checar_colisao_de_exclusao(nomes) -> None:
     """O filtro do IRA e por SUBSTRING (`agulha in url`): `/F_Medical_01.usd` tambem casaria `F_Medical_01.usda`.
-    Lista os assets de personagens existentes e recusa a configuracao se a agulha pegar um asset que nao e o
+    Lista os assets que o IRA realmente seleciona (primeiro .usd/.usda por subpasta, sem diretorios; base_loader.py
+    ~208-302 do IRA 1.7.10, ver sp.ira_first_asset) e recusa a configuracao se a agulha pegar um asset que nao e o
     nome exato pedido (liste os dois nomes em `people.asset_exclude`). Sem listagem (offline) so avisa (issue #54)."""
     try:
         import omni.client
@@ -1059,7 +1060,13 @@ def _checar_colisao_de_exclusao(nomes) -> None:
         for pasta in pastas or []:
             nome = pasta.relative_path.strip("/")
             _r2, arquivos = omni.client.list(f"{raiz}/{nome}")
-            urls += [f"{raiz}/{nome}/{a.relative_path}" for a in arquivos or []]
+            # So o PRIMEIRO .usd/.usda por subpasta, ignorando diretorios: a selecao do loader do IRA 1.7.10
+            # (base_loader.py ~208-302); ver sp.ira_first_asset.
+            escolhido = sp.ira_first_asset(
+                f"{raiz}/{nome}",
+                [(a.relative_path, bool(a.flags & omni.client.ItemFlags.CAN_HAVE_CHILDREN)) for a in arquivos or []])
+            if escolhido:
+                urls.append(escolhido)
     except Exception as exc:  # noqa: BLE001
         print(f"[ira] AVISO: nao consegui listar os personagens para conferir colisao de asset_exclude ({exc!r})")
         return

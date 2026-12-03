@@ -67,3 +67,48 @@ def test_processo_pronto_e_encerrado_nao_conta_como_aborto(tmp_path):
 def test_tempo_esgotado_quando_nada_acontece(tmp_path):
     rc, motivo, _ = _rodar(tmp_path, "sleep 5", tentativas=3, gap=0.1)
     assert rc == 1 and "tempo esgotado" in motivo
+
+
+def _rodar_retomada(tmp_path: Path, log_antigo: str, filho: str, abrir_em_s: float = 0.6, preparar: bool = True) -> tuple[int, str]:
+    """Reproduz `subir_isaac` na RETOMADA: o log da tentativa anterior ja existe e o filho so abre o log (em
+    append) depois de `abrir_em_s` segundos. `preparar` liga o truncamento no pai (`preparar_log_isaac`)."""
+    log = tmp_path / "isaac_seed1.log"
+    log.write_text(log_antigo, encoding="utf-8")
+    script = (
+        f'source "{LIB.as_posix()}"; L="{log.as_posix()}"; '
+        + ('preparar_log_isaac "$L" || exit 9; ' if preparar else "")
+        + f'( sleep {abrir_em_s}; exec >> "$L" 2>&1; {filho} ) & pid=$!; '
+        'esperar_boot_isaac "$L" "$pid" 40 0.1; rc=$?; printf "%s\n%s\n" "$rc" "$ISAAC_BOOT_MOTIVO"'
+    )
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60, check=True).stdout.splitlines()
+    return int(out[0]), (out[1] if len(out) > 1 else "")
+
+
+FATAL_ANTIGO = "[ground_truth] ERRO FATAL: tentativa anterior\n"
+PRONTO_ANTIGO = "[px4] aguardando PX4 externo\n"
+
+
+def test_retomada_ignora_erro_fatal_da_tentativa_anterior(tmp_path):
+    """Corrida (#64): filho atrasa a abertura do log; log antigo tem erro fatal; boot novo nominal -> sucesso."""
+    rc, motivo = _rodar_retomada(tmp_path, FATAL_ANTIGO, 'echo "[px4] aguardando PX4 externo"; sleep 3')
+    assert rc == 0 and motivo == ""
+
+
+def test_retomada_nao_aceita_prontidao_antiga_se_o_filho_sai_com_codigo_2(tmp_path):
+    """Log antigo com prontidao + novo launcher que sai com codigo 2 sem escrever nada -> falha, nao sucesso."""
+    rc, motivo = _rodar_retomada(tmp_path, PRONTO_ANTIGO, "exit 2")
+    assert rc == 1 and "codigo 2" in motivo
+
+
+def test_sem_truncar_no_pai_a_corrida_reaparece(tmp_path):
+    """Controle negativo: sem `preparar_log_isaac` o erro fatal antigo derruba o boot nominal (comportamento de c7d9ef9)."""
+    rc, motivo = _rodar_retomada(tmp_path, FATAL_ANTIGO, 'echo "[px4] aguardando PX4 externo"; sleep 3', preparar=False)
+    assert rc == 1 and "saida fatal" in motivo
+
+
+def test_campanha_trunca_no_pai_e_abre_o_log_em_append():
+    """O driver usa `preparar_log_isaac` antes do `&` e o filho abre `>>` (nao trunca de novo, atrasado)."""
+    campanha = (Path(__file__).resolve().parents[1] / "scripts" / "win" / "campanha.sh").read_text(encoding="utf-8")
+    corpo = campanha.split("subir_isaac() {", 1)[1].split("\n}\n", 1)[0]
+    assert corpo.index("preparar_log_isaac") < corpo.index("&\n")
+    assert '>> "$L"' in corpo and '> "$L"' not in corpo.replace('>> "$L"', "")

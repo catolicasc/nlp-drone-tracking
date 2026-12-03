@@ -10,8 +10,18 @@
 # Saidas fatais do app (main.py): "ERRO FATAL" (marcador da sessao do GT), "ERRO DE CONFIGURACAO" (people.seed
 # no cenario B), SessaoGtErro e o ValueError de people.asset_exclude. Sem Traceback generico: o Isaac imprime
 # varios nao fatais; excecao nao tratada derruba o processo e cai no teste do pid.
+#
+# preparar_log_isaac <log>
+#   Trunca (ou cria) o log NO PROCESSO PAI, antes de lancar o Isaac. Sem isso a abertura com truncamento
+#   acontece no filho em segundo plano, e na retomada `esperar_boot_isaac` pode ler erro fatal ou prontidao da
+#   tentativa anterior (corrida apontada na rodada 4 do Codex em #41; issue #64). O filho deve abrir o log em
+#   modo append (`>>`), para nao truncar de novo. Devolve 1 se nao conseguir truncar.
 ISAAC_BOOT_MOTIVO=""
 ISAAC_BOOT_FATAL_RE='ERRO FATAL|ERRO DE CONFIGURACAO|SessaoGtErro|ValueError: people\.asset_exclude'
+
+preparar_log_isaac() {
+  : > "$1" 2>/dev/null
+}
 
 esperar_boot_isaac() {
   local log="$1" pid="$2" max="${3:-120}" gap="${4:-3}" i rc linha
