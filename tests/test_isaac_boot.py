@@ -82,6 +82,10 @@ def test_fatal_e_pronto_imprimem_o_marcador(capsys):
     with pytest.raises(SystemExit) as ei:
         bm.fatal("motivo x", codigo=3)
     assert ei.value.code == 3 and capsys.readouterr().out == f"{bm.MARCADOR_FATAL}: motivo x\n"
+    with pytest.raises(SystemExit) as ei:
+        bm.fatal("padrao")
+    assert ei.value.code == 2                                         # codigo padrao dos tres caminhos de main.py
+    capsys.readouterr()
     bm.pronto()
     assert capsys.readouterr().out == f"{bm.MARCADOR_PRONTO}\n"
 

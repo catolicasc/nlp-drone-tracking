@@ -16,8 +16,9 @@ from std_msgs.msg import String
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
+from .status_events import ERRO_TIPO_INFRA_VLM
 from .vlm_client import (
-    ERRO_TIPO_INFRA_VLM, PrazoMissaoExcedido, VlmClient, VlmClientError, VlmIndisponivelError, VlmRequisicaoError,
+    PrazoMissaoExcedido, VlmClient, VlmClientError, VlmIndisponivelError, VlmRequisicaoError,
     redigir_segredos,
 )
 

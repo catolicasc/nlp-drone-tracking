@@ -33,7 +33,7 @@ MAX_LINHAS_MODULO = 1800
 # R1 — núcleo puro: lógica testável sem ROS, Isaac ou detector.
 NUCLEO_PURO = {
     "baseline.py", "frame_pose.py", "ground_truth.py", "run_manifest.py", "run_recorder_core.py",
-    "memory.py", "waits.py", "tool_defs.py", "vlm_client.py",
+    "memory.py", "waits.py", "tool_defs.py", "vlm_client.py", "status_events.py",
 }
 # Adaptadores de mensagens ROS (tipos de msg permitidos; rclpy/Isaac/detector não).
 ADAPTADOR_MSGS = {"image_utils.py", "evidence.py"}

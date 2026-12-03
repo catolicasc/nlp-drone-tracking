@@ -1,0 +1,28 @@
+"""Vocabulario dos eventos de /v2/status (status_events.py; issue #66, achado 5 do guardiao).
+
+O escritor (agente) e o leitor (run_manifest) importam a MESMA constante, e o cliente HTTP nao a conhece.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
+
+from v2_vlm_drone import run_manifest as rm  # noqa: E402
+from v2_vlm_drone import status_events as se  # noqa: E402
+from v2_vlm_drone import vlm_client  # noqa: E402
+
+
+def test_vocabulario_de_erro_tipo_e_fechado_e_vem_do_modulo_de_eventos():
+    assert se.ERRO_TIPO_INFRA_VLM == "infra_vlm"
+    assert se.ERROS_TIPO == frozenset({se.ERRO_TIPO_INFRA_VLM})
+    assert rm.ERRO_TIPO_INFRA_VLM is se.ERRO_TIPO_INFRA_VLM          # o scorer le a mesma constante do escritor
+    assert not hasattr(vlm_client, "ERRO_TIPO_INFRA_VLM")             # o transporte HTTP nao e dono do vocabulario
+
+
+def test_desfechos_do_cliente_sao_constantes_do_vocabulario_de_attempts():
+    assert vlm_client.DESFECHOS_INFRA_FIXOS == (vlm_client.DESFECHO_TIMEOUT, vlm_client.DESFECHO_URL_ERROR)
+    assert (vlm_client.DESFECHO_TIMEOUT, vlm_client.DESFECHO_URL_ERROR) == ("timeout", "url_error")  # gravado em vlm_attempts[].outcome

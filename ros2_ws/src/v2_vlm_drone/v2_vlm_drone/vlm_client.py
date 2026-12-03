@@ -39,9 +39,10 @@ PRIMARY = "primary"
 # Codigos HTTP que indicam chave/cota (rotacionam); os demais erros sobem sem trocar de chave.
 HTTP_ROTACIONA = (429, 401)
 # Desfechos de INFRAESTRUTURA (issue #62): 5xx do provedor, timeout de rede e erro de conexao.
-DESFECHOS_INFRA_FIXOS = ("timeout", "url_error")
-# Vocabulario do campo `erro_tipo` do evento `error` de /v2/status (o manifest invalida a run por ele).
-ERRO_TIPO_INFRA_VLM = "infra_vlm"
+# Vocabulario de `vlm_attempts[].outcome`; o do evento `error` de /v2/status mora em `status_events.py`.
+DESFECHO_TIMEOUT = "timeout"
+DESFECHO_URL_ERROR = "url_error"
+DESFECHOS_INFRA_FIXOS = (DESFECHO_TIMEOUT, DESFECHO_URL_ERROR)
 
 
 # Token com aparencia de chave de API (#63 item 3): prefixos conhecidos e qualquer sequencia longa sem separador.
@@ -550,13 +551,13 @@ class VlmClient:
                 raise _FalhaInfra(outcome, f"VLM HTTP {exc.code}: {detail[:300]}") from exc
             raise VlmRequisicaoError(f"VLM HTTP {exc.code}: {detail}", exc.code) from exc
         except urllib.error.URLError as exc:
-            outcome = "timeout" if isinstance(exc.reason, (socket.timeout, TimeoutError)) else "url_error"
+            outcome = DESFECHO_TIMEOUT if isinstance(exc.reason, (socket.timeout, TimeoutError)) else DESFECHO_URL_ERROR
             raise _FalhaInfra(outcome, f"VLM request failed: {exc}") from exc
         except (socket.timeout, TimeoutError) as exc:
-            outcome = "timeout"
+            outcome = DESFECHO_TIMEOUT
             raise _FalhaInfra(outcome, f"VLM request timeout: {exc}") from exc
         except (OSError, http.client.HTTPException) as exc:  # RemoteDisconnected, reset, SSL, IncompleteRead...
-            outcome = "url_error"
+            outcome = DESFECHO_URL_ERROR
             raise _FalhaInfra(outcome, f"VLM connection failed: {type(exc).__name__}: {exc}") from exc
         finally:
             self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1), backend, key)

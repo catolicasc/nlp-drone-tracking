@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from .ground_truth import pessoas_alvo, problema_de_spawn
-from .vlm_client import ERRO_TIPO_INFRA_VLM, eh_desfecho_infra
+from .status_events import ERRO_TIPO_INFRA_VLM
+from .vlm_client import eh_desfecho_infra
 
 SCHEMA = 1
 TOOLS_DETECCAO = ("search_for_target", "scan_for_people", "detect_person_in_frame")
