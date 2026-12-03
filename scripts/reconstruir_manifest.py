@@ -22,7 +22,6 @@ Uso:
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import shutil
 import sys
@@ -34,53 +33,31 @@ _RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone.run_manifest import (  # noqa: E402
-    CLOCK_CHAVE_SEM_TELEMETRIA, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest,
+    CLOCK_CHAVE_SEM_TELEMETRIA, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, seed_do_run,
+)
+from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run tem UM parser, ao lado do escritor)
+    CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, CLOCK_CAMPOS, CLOCK_SEM_MENSAGENS, FormatoRunErro,
+    ler_pose_csv, ler_range_csv, ler_status_log,
 )
 
 BACKUP = "manifest.anterior.json"
 PREFIXO_MOTIVO_GT = "ground_truth: "  # motivo que o recorder decide ANTES do builder (sessao do GT) e que o disco nao guarda
-CLOCK_SEM_TELEMETRIA = {"mensagens": 0, "regressoes": 0, "congelado_s": None, "pausa_max_s": 0.0}
 
 
 class ReconstrucaoErro(RuntimeError):
     pass
 
 
-def ler_eventos(status_log: Path) -> list[dict[str, Any]]:
-    eventos: list[dict[str, Any]] = []
-    for n, linha in enumerate(status_log.read_text(encoding="utf-8").splitlines(), 1):
-        if not linha.strip():
-            continue
-        try:
-            ev = json.loads(linha)
-        except json.JSONDecodeError as exc:
-            raise ReconstrucaoErro(f"{status_log.name}:{n}: JSON invalido ({exc})") from exc
-        if isinstance(ev, dict):
-            eventos.append(ev)
-    return eventos
-
-
-def _num(valor: str | None) -> float | None:
+def _lendo(leitor, caminho: Path) -> list[dict[str, Any]]:
+    """Chama um `ler_*` do core e traduz o erro de formato (arquivo e linha) para `ReconstrucaoErro`."""
     try:
-        return float(valor) if valor is not None and valor.strip() != "" else None
-    except ValueError:
-        return None
+        return leitor(caminho)
+    except FormatoRunErro as exc:
+        raise ReconstrucaoErro(str(exc)) from exc
 
 
-def ler_pose(pose_csv: Path) -> list[dict[str, Any]]:
-    with pose_csv.open(encoding="utf-8", newline="") as f:
-        return [
-            {"t_s": _num(r["t_s"]), "t_sim_s": _num(r.get("t_sim_s")),
-             "x": float(r["x"]), "y": float(r["y"]), "z": float(r["z"])}
-            for r in csv.DictReader(f)
-        ]
-
-
-def ler_range(range_csv: Path) -> list[dict[str, Any]]:
-    if not range_csv.is_file():
-        return []
-    with range_csv.open(encoding="utf-8", newline="") as f:
-        return [{"t_s": _num(r["t_s"]), "range": _num(r.get("range_m"))} for r in csv.DictReader(f)]
+def ler_eventos(status_log: Path) -> list[dict[str, Any]]:
+    return _lendo(ler_status_log, status_log)
 
 
 def _carimbos(eventos: list[dict[str, Any]]) -> dict[str, Any]:
@@ -90,12 +67,12 @@ def _carimbos(eventos: list[dict[str, Any]]) -> dict[str, Any]:
     if started is None or terminal is None:
         raise ReconstrucaoErro("status.log sem `started` ou sem evento terminal (finished/error)")
     for ev, nome in ((started, "started"), (terminal, "terminal")):
-        if not isinstance(ev.get("_t"), (int, float)):
-            raise ReconstrucaoErro(f"evento {nome} sem carimbo `_t`")
+        if not isinstance(ev.get(CARIMBO_PAREDE), (int, float)):
+            raise ReconstrucaoErro(f"evento {nome} sem carimbo `{CARIMBO_PAREDE}`")
     return {
-        "t0_wall": float(started["_t"]), "t1_wall": float(terminal["_t"]),
-        "t0_mono": started.get("_m"), "t1_mono": terminal.get("_m"),
-        "t0_sim": started.get("_ts"), "t1_sim": terminal.get("_ts"),
+        "t0_wall": float(started[CARIMBO_PAREDE]), "t1_wall": float(terminal[CARIMBO_PAREDE]),
+        "t0_mono": started.get(CARIMBO_MONOTONICO), "t1_mono": terminal.get(CARIMBO_MONOTONICO),
+        "t0_sim": started.get(CARIMBO_SIM), "t1_sim": terminal.get(CARIMBO_SIM),
     }
 
 
@@ -121,9 +98,9 @@ def reconstruir(
     clock = config.get("clock") if isinstance(config.get("clock"), dict) else None
     origem_clock = "manifest_anterior" if clock else "sem_telemetria"
     if clock:
-        clock = {k: clock.get(k) for k in CLOCK_SEM_TELEMETRIA}
+        clock = {k: clock.get(k) for k in CLOCK_CAMPOS}
     else:  # sem a telemetria original nao da para verificar o /clock: o scorer o declara indeterminado
-        clock = {**CLOCK_SEM_TELEMETRIA, CLOCK_CHAVE_SEM_TELEMETRIA: True}
+        clock = {**CLOCK_SEM_MENSAGENS, CLOCK_CHAVE_SEM_TELEMETRIA: True}
     config.pop("clock", None)  # o builder recompoe `config.clock` a partir de `clock` + problema
     config["reconstrucao"] = {
         "script": "scripts/reconstruir_manifest.py",
@@ -139,7 +116,10 @@ def reconstruir(
                         if m.startswith(PREFIXO_MOTIVO_GT)), "")  # a validade do GT nao pode se perder na reescrita
     seed = antigo.get("seed")
     if seed is None:
-        seed = int(run_dir.name.rsplit("_", 1)[-1])
+        try:
+            seed = seed_do_run(run_dir.name)
+        except ValueError as exc:
+            raise ReconstrucaoErro(f"seed desconhecida: sem manifest anterior e {exc}") from exc
     arquivos = antigo.get("arquivos") or [n for n in ("pose.csv", "range_down.csv", "status.log", "ground_truth.json")
                                            if (run_dir / n).is_file()]
     return build_manifest(
@@ -148,8 +128,8 @@ def reconstruir(
         seed=int(seed),
         condicao=nome_condicao,
         eventos=eventos,
-        pose_rows=ler_pose(run_dir / "pose.csv"),
-        range_rows=ler_range(run_dir / "range_down.csv"),
+        pose_rows=_lendo(ler_pose_csv, run_dir / "pose.csv"),
+        range_rows=_lendo(ler_range_csv, run_dir / "range_down.csv"),
         ground_truth=gt,
         config=config,
         commit_tracking=str(antigo.get("commit_tracking") or ""),

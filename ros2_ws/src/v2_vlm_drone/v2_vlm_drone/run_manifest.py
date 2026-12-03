@@ -73,6 +73,14 @@ def proximo_run(campanha_dir: Path, seed: int) -> str:
     return f"run_{n + 1:03d}_{seed}"
 
 
+def seed_do_run(nome: str) -> int:
+    """Inverso de `proximo_run`: a seed de `run_NNN_<seed>` (ValueError se o nome nao segue o formato)."""
+    partes = str(nome).split("_")
+    if len(partes) != 3 or partes[0] != "run" or not partes[1].isdigit() or not partes[2].lstrip("-").isdigit():
+        raise ValueError(f"nome de run fora do formato run_NNN_<seed>: {nome!r}")
+    return int(partes[2])
+
+
 def _json_result(ev: dict[str, Any]) -> dict[str, Any]:
     """Resultado decodificado de um evento; `{}` se invalido (use `_decodificar` p/ distinguir)."""
     r = _decodificar(ev)
