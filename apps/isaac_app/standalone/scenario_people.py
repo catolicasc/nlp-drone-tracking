@@ -35,6 +35,18 @@ from typing import Any, Callable, Mapping, Sequence
 
 GROUND_TRUTH_SCHEMA = 2
 
+
+def _gt_mod():
+    """`v2_vlm_drone.ground_truth` (fonte UNICA das seeds, issue #54 item 5): o main.py ja o importa; nos
+    testes o caminho do pacote e acrescentado a partir da raiz do repositorio."""
+    try:
+        from v2_vlm_drone import ground_truth as g
+    except ImportError:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ros2_ws" / "src" / "v2_vlm_drone"))
+        from v2_vlm_drone import ground_truth as g
+    return g
+
 CHARACTERS_PREFIX = "People/Characters/"
 
 DEFAULT_VICTIM_ASSETS: tuple[str, ...] = (
@@ -94,6 +106,21 @@ def ira_exclude_needles(names: Sequence[str]) -> list[str]:
 def ira_excludes(url: str, needles: Sequence[str]) -> bool:
     """Reproduz o filtro do IRA 1.7.10 (`character_loader.py`: `any(e in url for e in exclude_list)`)."""
     return any(n in url for n in needles)
+
+
+def exact_excludes(url: str, names: Sequence[str]) -> bool:
+    """Semantica PRETENDIDA de `asset_exclude` (issue #54, item 4): a URL termina em `/<nome normalizado>`
+    inteiro, ou seja, `F_Medical_01.usd` NAO exclui `F_Medical_01.usda`; para excluir os dois, liste os dois."""
+    u = str(url).replace("\\", "/")
+    return any(u.endswith("/" + normalize_asset_name(n)) or u == normalize_asset_name(n) for n in names)
+
+
+def needle_collisions(urls: Sequence[str], names: Sequence[str]) -> list[str]:
+    """URLs que o filtro `agulha in url` do IRA excluiria SEM serem o asset exato pedido (ex.: a agulha
+    `/F_Medical_01.usd` casa com `.../F_Medical_01.usda`). Como o filtro do IRA e por substring e nao da para
+    ancorar o fim, o app confere os assets existentes e aborta se houver colisao (o usuario lista ambos)."""
+    needles = ira_exclude_needles(names)
+    return [u for u in urls if ira_excludes(u, needles) and not exact_excludes(u, names)]
 
 
 # Mantido por compatibilidade: padrao sem configuracao de vitimas.
@@ -173,6 +200,7 @@ def sample_zone_points(
     z_max: float | None = None,
     avoid: Sequence[tuple[float, float, float]] | None = None,
     avisos: list[str] | None = None,
+    decimals: int | None = None,
 ) -> list[ZonePoint]:
     """Ate n pontos nas zonas (caixas x/y em metros), z do heightmap, com distancia minima.
 
@@ -181,7 +209,9 @@ def sample_zone_points(
     valem com heightmap (descartam o topo do bloco). Com heightmap, ponto sobre celula sem altura
     valida (buraco ou fora da grade) e REJEITADO, nunca resolvido por `default_z` (que so vale sem
     heightmap). Deterministico para o mesmo rng. `avisos` recebe uma linha por zona com rejeicoes por
-    heightmap invalido e uma se faltaram pontos.
+    heightmap invalido e uma se faltaram pontos. `decimals` (issue #54, item 7): arredonda x/y (e z) ANTES de
+    validar, para que o ponto enviado ao IRA e o validado sejam o mesmo (um x=0,997 valido que vira 1,00
+    pode cair na celula invalida do buraco ao lado); pontos que saem da zona ao arredondar sao rejeitados.
     """
     zs = _valid_zones(zones)
     if n <= 0 or not zs:
@@ -196,6 +226,10 @@ def sample_zone_points(
         zone = zs[len(pts) % len(zs)] if attempts <= n * 50 else rng.choice(zs)
         x = rng.uniform(*zone["x"])
         y = rng.uniform(*zone["y"])
+        if decimals is not None:
+            x, y = round(x, decimals), round(y, decimals)
+            if not (zone["x"][0] <= x <= zone["x"][1] and zone["y"][0] <= y <= zone["y"][1]):
+                continue
         if any(math.hypot(x - px, y - py) < min_distance_m for px, py in taken):
             continue
         z = terrain_z(hm, x, y, default_z)
@@ -206,7 +240,7 @@ def sample_zone_points(
             continue
         if hm is not None and z_max is not None and z > z_max:
             continue
-        pts.append(ZonePoint(x, y, z, zone["name"]))
+        pts.append(ZonePoint(x, y, round(z, decimals) if decimals is not None else z, zone["name"]))
         taken.append((x, y))
     if avisos is not None:
         for nome, k in sem_altura.items():
@@ -290,12 +324,13 @@ def plan_pedestrians(people_cfg: dict, hm: dict | None) -> PedestrianPlan:
     zones = _valid_zones(people_cfg.get("spawn_zones"))
     if count <= 0 or not zones:
         return plan
-    rng = random.Random(seed if seed is not None else 7)
+    rng = random.Random(_gt_mod().seed_pedestres_plano(people_cfg))
     pts = sample_zone_points(zones, count, rng, hm,
                              min_distance_m=float(people_cfg.get("min_distance_m", 2.0)),
-                             default_z=float(people_cfg.get("z", 0.0)), avisos=plan.avisos)
+                             default_z=float(people_cfg.get("z", 0.0)), avisos=plan.avisos,
+                             decimals=2)  # o ponto validado = o ponto enviado ao IRA (arredondado)
     yaws = [rng.uniform(0.0, 360.0) for _ in pts]
-    plan.spawns = [PedestrianSpawn(i, round(p.x, 2), round(p.y, 2), round(p.z, 2), round(yaw, 1), p.zone)
+    plan.spawns = [PedestrianSpawn(i, p.x, p.y, p.z, round(yaw, 1), p.zone)
                    for i, (p, yaw) in enumerate(zip(pts, yaws), start=1)]
     plan.zones_used = len(zones)
     return plan
@@ -331,7 +366,10 @@ def pedestrian_prim_path(index0: int, group: str = IRA_GROUP_NAME, root: str = I
 class PedestrianCensus:
     """Pedestres IRA PEDIDOS x COMPOSTOS no stage (o setup do IRA termina "bem" com menos personagens)."""
     pedidos: int
-    caminhos: dict[int, str] = field(default_factory=dict)   # indice 1-based -> prim com UsdSkel.Root
+    caminhos: dict[int, str] = field(default_factory=dict)   # indice 1-based -> prim da INSTANCIA (devolvido pelo censo)
+    rigs: dict[int, str] = field(default_factory=dict)       # indice 1-based -> prim do rig (UsdSkel.Root) que o Fabric move
+    group: str = IRA_GROUP_NAME                              # nome do grupo no template do IRA (pode ser renomeado)
+    root: str = IRA_CHARACTERS_ROOT
 
     @property
     def efetivos(self) -> int:
@@ -346,15 +384,19 @@ class PedestrianCensus:
         return self.efetivos < self.pedidos
 
 
-def census_pedestrians(pedidos: int, tem_personagem: Callable[[str], bool], *, group: str = IRA_GROUP_NAME,
+def census_pedestrians(pedidos: int, tem_personagem: Callable[[str], Any], *, group: str = IRA_GROUP_NAME,
                        root: str = IRA_CHARACTERS_ROOT) -> PedestrianCensus:
-    """Conta por IDENTIDADE (`pedestrians_i`) as instancias cujo prim tem um `UsdSkel.Root` (rig valido).
-    `tem_personagem(prim_path)` e a consulta ao stage (main.py); aqui so a regra, testavel sem Isaac."""
-    censo = PedestrianCensus(pedidos=max(int(pedidos), 0))
+    """Conta por IDENTIDADE (`<grupo>_i`) as instancias cujo prim tem um `UsdSkel.Root` (rig valido).
+    `tem_personagem(prim_path)` e a consulta ao stage (main.py): devolve falso, verdadeiro (o rig e a propria
+    instancia) ou o CAMINHO do rig (o `UsdSkel.Root` descendente, que o Fabric desloca). O censo guarda os dois
+    caminhos e o nome do grupo; o resto do codigo usa estes caminhos, nunca o padrao reconstruido (issue #54)."""
+    censo = PedestrianCensus(pedidos=max(int(pedidos), 0), group=group, root=root)
     for i0 in range(censo.pedidos):
         caminho = pedestrian_prim_path(i0, group, root)
-        if tem_personagem(caminho):
+        rig = tem_personagem(caminho)
+        if rig:
             censo.caminhos[i0 + 1] = caminho
+            censo.rigs[i0 + 1] = rig if isinstance(rig, str) else caminho
     return censo
 
 
@@ -388,14 +430,19 @@ def pedestrian_spawn_records(
     out: list[dict[str, Any]] = []
     for i in range(1, n + 1):
         s = por_indice.get(i)
-        prim = pedestrian_prim_path(i - 1)
         composto = bool(census is not None and i in census.caminhos)
-        ef = _xyz(read_position(prim)) if composto else None
+        # Caminho DEVOLVIDO pelo censo (grupo renomeado no template continua lido) e posicao do RIG: e o prim que
+        # o diagnostico e o Fabric movem; ler o Xform da instancia compararia origens diferentes (offset local).
+        prim = census.caminhos[i] if composto else pedestrian_prim_path(
+            i - 1, census.group if census is not None else IRA_GROUP_NAME,
+            census.root if census is not None else IRA_CHARACTERS_ROOT)
+        rig = census.rigs.get(i, prim) if composto else prim
+        ef = _xyz(read_position(rig)) if composto else None
         if s is None and not composto:
             continue
         pedido = None if s is None else {"x": s.x, "y": s.y, "z": s.z}
         out.append({
-            "indice": i, "prim": prim, "zone": s.zone if s else None, "yaw_deg": s.yaw_deg if s else None,
+            "indice": i, "prim": prim, "rig": rig if composto else None, "zone": s.zone if s else None, "yaw_deg": s.yaw_deg if s else None,
             "classe": "pedestre",
             "x": None if ef is None else round(ef[0], 3),
             "y": None if ef is None else round(ef[1], 3),
@@ -470,6 +517,34 @@ class PrimReading:
         if not self.geometria:
             return "prim valido mas sem UsdSkel.Root/Mesh (referencia nao compos geometria)"
         return "posicao no mundo ilegivel"
+
+
+def first_active_mesh(nodes: Any) -> str | None:
+    """Caminho da 1a malha ATIVA entre `nodes` = iteravel de `(caminho, e_malha, ativo)` (regra pura da vitima
+    composta, issue #54 item 2). `SkelRoot` sozinho NAO e geometria: um rig vazio, ou com a malha desativada
+    pelo asset, nao fornece alvo a c01."""
+    for caminho, e_malha, ativo in nodes:
+        if e_malha and ativo:
+            return str(caminho)
+    return None
+
+
+def read_prim(stage: Any, prim_path: str) -> PrimReading:
+    """O que o stage diz de `prim_path` DEPOIS do spawn: existe, tem geometria composta (um `UsdGeom.Mesh` ATIVO
+    descendente, inclusive sob o `SkelRoot` e atraves de instancias; um Xform vazio de camada sem defaultPrim ou
+    um rig sem malha ativa nao contam) e a posicao no MUNDO (`ComputeLocalToWorldTransform`), nao a planejada
+    (issues #48 e #54). Importa `pxr` so aqui (o resto do modulo e puro)."""
+    from pxr import Usd, UsdGeom
+
+    prim = stage.GetPrimAtPath(prim_path)
+    if not prim or not prim.IsValid():
+        return PrimReading(prim_path)
+    geom = first_active_mesh(
+        (str(p.GetPath()), p.IsA(UsdGeom.Mesh), p.IsActive())
+        for p in Usd.PrimRange(prim, Usd.TraverseInstanceProxies())
+    )
+    t = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+    return PrimReading(prim_path, True, geom, (float(t[0]), float(t[1]), float(t[2])))
 
 
 def composed_people(
@@ -557,7 +632,7 @@ def plan_victims(people_cfg: dict, hm: dict | None,
     zones = _valid_zones(vic.get("zones"))
     if count <= 0 or not zones:
         return []
-    rng = random.Random(int(vic.get("seed", 7)))
+    rng = random.Random(_gt_mod().seed_vitimas(vic))  # `seed: null` = padrao, como no GT
     assets = victim_assets(people_cfg)
     pose = str(vic.get("pose", "deitada")).strip().lower()
     if pose not in ("deitada", "em_pe"):
