@@ -576,6 +576,18 @@ def test_asset_exclude_usd_nao_exclui_usda_e_colisao_e_detectada():
     assert sp.needle_collisions([usd], ["F_Medical_01/F_Medical_01.usd"]) == []
 
 
+def test_guarda_de_exclusao_so_bloqueia_candidato_elegivel_do_ira():
+    """Issue #59, item 4: a guarda usa a mesma elegibilidade do loader do IRA (`.usd`/`.usda`; sem `.backup`)."""
+    pasta = "https://cdn/Isaac/People/Characters/F_Medical_01/"
+    nomes = ["F_Medical_01/F_Medical_01.usd"]
+    exato, usda, backup, textura = (pasta + "F_Medical_01.usd", pasta + "F_Medical_01.usda",
+                                    pasta + "F_Medical_01.usd.backup", pasta + "F_Medical_01.usd.png")
+    assert sp.ira_eligible(exato) and sp.ira_eligible(usda) and not sp.ira_eligible(backup) and not sp.ira_eligible(textura)
+    assert sp.needle_collisions([exato, usda], nomes) == [usda]                          # vizinho elegivel: bloqueia
+    assert sp.needle_collisions([exato, backup, textura], nomes) == []                   # inelegiveis: nao bloqueia
+    assert sp.needle_collisions([exato, usda, backup], nomes + ["F_Medical_01/F_Medical_01.usda"]) == []
+
+
 # ----------------------------------------------------- item 5: seed nula nao lanca TypeError
 def test_victims_seed_nula_usa_o_mesmo_default_no_planejador_e_no_gt():
     gt, _ = _gt_module()
@@ -653,3 +665,47 @@ def test_plano_de_pedestres_junto_a_buraco_nunca_envia_ponto_em_celula_invalida(
         for s in plan.spawns:                                     # (x, y) exatamente como vao ao IRA
             assert sp.terrain_z(hm, s.x, s.y) is not None, (seed, s)
             assert s.x == round(s.x, 2) and s.y == round(s.y, 2)
+
+
+# --------------- issue #59, item 6: leitura corrente pelos rigs do censo e raiz configurada no template
+def _stage_pedestre_com_rigs(raiz: str, rigs: dict[str, tuple[float, float, float]]):
+    from pxr import Usd, UsdGeom, UsdSkel
+
+    stage = Usd.Stage.CreateInMemory()
+    inst = sp.pedestrian_prim_path(0, root=raiz)
+    UsdGeom.Xform.Define(stage, inst)
+    for nome, pos in rigs.items():
+        UsdSkel.Root.Define(stage, f"{inst}/{nome}")
+        UsdGeom.XformCommonAPI(UsdGeom.Xformable(stage.GetPrimAtPath(f"{inst}/{nome}"))).SetTranslate(pos)
+    return stage, inst
+
+
+def test_instancia_imovel_com_dois_rigs_nao_conta_movimento():
+    pytest.importorskip("pxr")
+    stage, inst = _stage_pedestre_com_rigs(sp.IRA_CHARACTERS_ROOT, {"A_rig": (2.0, 0.0, 0.0), "B_rig": (9.0, 0.0, 0.0)})
+    censo = sp.census_pedestrians(1, lambda p: sp.rig_path_under(stage, p))
+    assert censo.rigs == {1: inst + "/A_rig"}                                           # so o 1o rig e registrado
+    plan = sp.plan_pedestrians({**PEOPLE_CFG, "count": 1}, None)
+    recs = sp.pedestrian_spawn_records(plan.spawns, censo, lambda p: sp.read_prim(stage, p).mundo)
+    iniciais = {r["indice"]: (r["efetivo"]["x"], r["efetivo"]["y"], r["efetivo"]["z"]) for r in recs}
+    # o diagnostico le SO os rigs do censo (nada de percorrer todos os UsdSkel.Root da instancia)
+    correntes = [(rig, sp.read_prim(stage, rig).mundo) for _i, rig in sp.census_rigs(censo)]
+    mov = sp.pedestrian_motion(correntes, iniciais, censo.group)
+    assert len(mov) == 1 and sp.count_moved(mov) == 0                                   # antes: total=2 moveram>1m=1
+    # o 2o rig a 7 m do primeiro apareceria como "moveu" se fosse comparado com o spawn da instancia
+    legado = sp.pedestrian_motion([(inst + "/B_rig", (9.0, 0.0, 0.0))], iniciais, censo.group)
+    assert sp.count_moved(legado) == 1
+    assert sp.census_rigs(None) == []
+
+
+def test_raiz_configurada_no_template_entra_no_censo():
+    pytest.importorskip("pxr")
+    ira = {"isaacsim.replicator.agent": {"character": {"root_prim_path": "/World/Atores/"}}}
+    assert sp.ira_character_root(ira) == "/World/Atores"
+    assert sp.ira_character_root({"isaacsim.replicator.agent": {"character": {}}}) == sp.IRA_CHARACTERS_ROOT
+    assert sp.ira_character_root(None) == sp.IRA_CHARACTERS_ROOT
+    stage, inst = _stage_pedestre_com_rigs("/World/Atores", {"Rig": (1.0, 2.0, 0.0)})
+    censo = sp.census_pedestrians(1, lambda p: sp.rig_path_under(stage, p), root=sp.ira_character_root(ira))
+    assert (censo.efetivos, censo.pedidos) == (1, 1) and censo.rigs[1] == inst + "/Rig"   # antes: 0 de 1
+    padrao = sp.census_pedestrians(1, lambda p: sp.rig_path_under(stage, p))               # raiz padrao: nao ve /World/Atores
+    assert padrao.efetivos == 0

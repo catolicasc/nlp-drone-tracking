@@ -763,25 +763,27 @@ class OracleVisionApp:
         para o USD apenas se o agente nao existir (= personagem sem comportamento).
         """
         try:
-            from pxr import UsdGeom, UsdSkel
+            from pxr import UsdGeom
 
             try:
                 import omni.anim.behavior.core as _bh
                 bh = _bh.acquire_interface()
             except Exception:  # noqa: BLE001
                 bh = None
-            stage = _get_stage()
-            root = stage.GetPrimAtPath("/World/Characters")
-            if not root or not root.IsValid():
-                print("[diag] /World/Characters ausente")
+            if _IRA_CENSUS is None or not _IRA_CENSUS.rigs:
+                print("[diag] nenhum pedestre composto no censo")
                 return
             moved, total, at_origin, sem_agente = 0, 0, 0, 0
             leituras = []   # (caminho, nome, (x, y, z), velocidade, tarefa, fonte)
-            for prim in Usd.PrimRange(root):
-                if not prim.IsA(UsdSkel.Root):
+            stage = _get_stage()
+            # Le EXATAMENTE os rigs registrados pelo censo (mesmo prim da posicao inicial); outros `UsdSkel.Root` da
+            # instancia ou de outra raiz nao entram (issue #59, item 6).
+            for _i, rig_path in sp.census_rigs(_IRA_CENSUS):
+                prim = stage.GetPrimAtPath(rig_path)
+                if not prim or not prim.IsValid():
                     continue
                 total += 1
-                agent = bh.get_agent(str(prim.GetPath())) if bh else None
+                agent = bh.get_agent(rig_path) if bh else None
                 if agent:
                     x, y, z = agent.get_world_translation()
                     spd = agent.get_speed()
@@ -801,16 +803,15 @@ class OracleVisionApp:
             iniciais = {r["indice"]: (r["efetivo"]["x"], r["efetivo"]["y"], r["efetivo"]["z"])
                         for r in _IRA_PED_RECORDS if r.get("efetivo")}
             mov = {m_.prim: m_ for m_ in sp.pedestrian_motion([(p_, pos_) for p_, _n, pos_, *_r in leituras], iniciais,
-                                                  _IRA_CENSUS.group if _IRA_CENSUS else sp.IRA_GROUP_NAME)}
+                                                  _IRA_CENSUS.group)}
             rows = []
             for caminho, nome, (x, y, z), spd, task, fonte in leituras:
                 m_ = mov.get(caminho)
                 d = m_.deslocamento_m if (m_ and m_.deslocamento_m is not None) else float("nan")
                 if math.hypot(x, y) < 0.5:
                     at_origin += 1
-                if d == d and d > 1.0:
-                    moved += 1
                 rows.append(f"{nome}[{m_.indice if m_ else '?'}]:({x:.1f},{y:.1f},{z:.1f}) d={d:.1f} v={spd:.2f} {task} [{fonte}]")
+            moved = sp.count_moved(mov.values())
             print(f"[diag] pedestres: total={total} moveram>1m={moved} na_origem={at_origin} sem_agente={sem_agente} | "
                   + "; ".join(rows), flush=True)
         except Exception as exc:  # noqa: BLE001
@@ -1023,19 +1024,11 @@ def _setup_ira_people(config: dict, project_root) -> bool:
     # O setup do IRA termina sem excecao mesmo com menos personagens que o pedido (grupo sem asset
     # sobrando, rig invalido: character_loader.py pula e segue). Conta por identidade `<grupo>_<i>` com
     # UsdSkel.Root sob o prim; o GT grava pedidos x efetivos e marca `spawn.incompleto`.
-    from pxr import UsdSkel
-
     stage = _get_stage()
-
-    def _tem_personagem(caminho: str) -> str | bool:
-        """Caminho do rig (1o UsdSkel.Root sob a instancia: o prim que o Fabric move) ou False."""
-        prim = stage.GetPrimAtPath(caminho)
-        if not prim or not prim.IsValid():
-            return False
-        return next((str(p.GetPath()) for p in Usd.PrimRange(prim) if p.IsA(UsdSkel.Root)), False)
-
     global _IRA_CENSUS, _IRA_PEOPLE_LOADED, _IRA_PED_RECORDS
-    _IRA_CENSUS = sp.census_pedestrians(int(group["num"]), _tem_personagem, group=group_name)
+    _IRA_CENSUS = sp.census_pedestrians(
+        int(group["num"]), lambda caminho: sp.rig_path_under(stage, caminho), group=group_name,
+        root=sp.ira_character_root(data))
     # Posicao EFETIVA de cada instancia (depois do ajuste do IRA a NavMesh; o `set_prim_pos` do loader grava no
     # USD e o movimento so comeca no PLAY, no Fabric): por caminho `pedestrians_<i>`, com o ponto pedido ao lado.
     _IRA_PED_RECORDS = sp.pedestrian_spawn_records(plan.spawns, _IRA_CENSUS, _read_world_position)

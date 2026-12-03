@@ -115,12 +115,21 @@ def exact_excludes(url: str, names: Sequence[str]) -> bool:
     return any(u.endswith("/" + normalize_asset_name(n)) or u == normalize_asset_name(n) for n in names)
 
 
+IRA_ASSET_EXT = (".usd", ".usda")   # extensoes que o loader do IRA 1.7.10 considera personagem (nao `.backup`, texturas...)
+
+
+def ira_eligible(url: str) -> bool:
+    """O IRA so sorteia entradas `.usd`/`.usda`; `F_Medical_01.usd.backup`, `.png` e afins nao sao candidatos."""
+    return str(url).lower().endswith(IRA_ASSET_EXT)
+
+
 def needle_collisions(urls: Sequence[str], names: Sequence[str]) -> list[str]:
-    """URLs que o filtro `agulha in url` do IRA excluiria SEM serem o asset exato pedido (ex.: a agulha
-    `/F_Medical_01.usd` casa com `.../F_Medical_01.usda`). Como o filtro do IRA e por substring e nao da para
-    ancorar o fim, o app confere os assets existentes e aborta se houver colisao (o usuario lista ambos)."""
+    """Candidatos ELEGIVEIS do IRA que o filtro `agulha in url` excluiria SEM serem o asset exato pedido (ex.: a
+    agulha `/F_Medical_01.usd` casa com `.../F_Medical_01.usda`, que o IRA tambem sorteia). Como o filtro do IRA
+    e por substring e nao da para ancorar o fim, o app confere a lista de candidatos e aborta se houver colisao
+    (o usuario lista ambos). Entradas inelegiveis (`.usd.backup`) nunca bloqueiam o boot (issue #59, item 4)."""
     needles = ira_exclude_needles(names)
-    return [u for u in urls if ira_excludes(u, needles) and not exact_excludes(u, names)]
+    return [u for u in urls if ira_eligible(u) and ira_excludes(u, needles) and not exact_excludes(u, names)]
 
 
 # Mantido por compatibilidade: padrao sem configuracao de vitimas.
@@ -398,6 +407,35 @@ def census_pedestrians(pedidos: int, tem_personagem: Callable[[str], Any], *, gr
             censo.caminhos[i0 + 1] = caminho
             censo.rigs[i0 + 1] = rig if isinstance(rig, str) else caminho
     return censo
+
+
+def ira_character_root(ira_data: Mapping[str, Any] | None) -> str:
+    """Raiz dos personagens no stage: `character.root_prim_path` do template do IRA (padrao `/World/Characters`).
+    O censo e o diagnostico usam esta raiz, nao a constante (issue #59, item 6)."""
+    ext = (ira_data or {}).get("isaacsim.replicator.agent") or {}
+    raiz = str(((ext.get("character") or {}).get("root_prim_path")) or "").strip().rstrip("/")
+    return raiz or IRA_CHARACTERS_ROOT
+
+
+def rig_path_under(stage: Any, prim_path: str) -> str | bool:
+    """Caminho do 1o `UsdSkel.Root` sob a instancia (o rig que o Fabric move) ou False. Importa `pxr` so aqui."""
+    from pxr import Usd, UsdSkel
+
+    prim = stage.GetPrimAtPath(prim_path)
+    if not prim or not prim.IsValid():
+        return False
+    return next((str(p.GetPath()) for p in Usd.PrimRange(prim) if p.IsA(UsdSkel.Root)), False)
+
+
+def census_rigs(census: PedestrianCensus | None) -> list[tuple[int, str]]:
+    """`(indice, rig)` dos pedestres compostos, pelos caminhos EXATOS do censo (um rig por instancia, mesmo que a
+    instancia tenha outros `UsdSkel.Root`): e o que o diagnostico le, em vez de percorrer o stage (issue #59)."""
+    return sorted(census.rigs.items()) if census is not None else []
+
+
+def count_moved(motions: Sequence["PedestrianMotion"], limit_m: float = 1.0) -> int:
+    """Pedestres que sairam mais de `limit_m` do ponto inicial efetivo (`d` desconhecido nao conta)."""
+    return sum(1 for m in motions if m.deslocamento_m is not None and m.deslocamento_m > limit_m)
 
 
 def pedestrian_index_from_path(prim_path: str, group: str = IRA_GROUP_NAME) -> int | None:
