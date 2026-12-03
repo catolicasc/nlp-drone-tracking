@@ -699,10 +699,31 @@ def test_termino_com_aborto_declarado_sem_tool_result_legivel_e_recusado():
     assert _build(ev)["resultado"]["termino"] == rm.TERMINO_ABORT_RECUSADO
 
 
+def _eventos_por_ramo_do_termino() -> dict[str, list[dict]]:
+    """Um cenario por ramo de `_termino`, indexado pelo termino ESPERADO (cada ramo tem de aparecer)."""
+    base = eventos_sucesso()[:3]
+    sem_decolar = eventos_sucesso()[:2] + [_tool(5, "takeoff", {"ok": False, "error": "MAVROS nao conectado"}),
+                                           {"event": "finished", "success": False, "_t": T0 + 6}]
+    return {
+        rm.TERMINO_COMPLETE_TASK: eventos_sucesso(),
+        rm.TERMINO_LAND_SEGURANCA: _aborto(ok=True, rtl_aceito=True, rtl_confirmado_px4=True),
+        rm.TERMINO_ABORT_NAO_CONFIRMADO: _aborto(ok=False, rtl_aceito=True, rtl_confirmado_px4=False),
+        rm.TERMINO_ABORT_RECUSADO: _aborto(ok=False),
+        rm.TERMINO_FALHA_DECOLAGEM: sem_decolar,
+        rm.TERMINO_TIMEOUT_PASSOS: base + [{"event": "vlm_step", "step": 25, "max_steps": 25, "_t": T0 + 40},
+                                           {"event": "finished", "success": False, "_t": T0 + 41}],
+        rm.TERMINO_TIMEOUT_TEMPO: base + [{"event": "finished", "success": False, "timeout": "tempo", "_t": T0 + 41}],
+        rm.TERMINO_SEM_TOOL_CALL: base + [{"event": "no_tool_call", "_t": T0 + 20},
+                                          {"event": "finished", "success": False, "_t": T0 + 41}],
+        rm.TERMINO_ERRO: base + [{"event": "error", "success": False, "error": "VLM HTTP 500", "_t": T0 + 20}],
+    }
+
+
 def test_o_vocabulario_do_termino_cobre_o_que_o_builder_emite():
-    assert {rm.TERMINO_LAND_SEGURANCA, rm.TERMINO_ABORT_NAO_CONFIRMADO, rm.TERMINO_ABORT_RECUSADO} <= rm.TERMINOS
-    emitidos = {_build(eventos_sucesso())["resultado"]["termino"], _build(_aborto(ok=False))["resultado"]["termino"]}
-    assert emitidos <= rm.TERMINOS
+    casos = _eventos_por_ramo_do_termino()
+    emitido = {esperado: _build(ev)["resultado"]["termino"] for esperado, ev in casos.items()}
+    assert emitido == {t: t for t in casos}  # cada cenario cai no ramo previsto
+    assert set(emitido.values()) == rm.TERMINOS  # nenhum termino fora do vocabulario, nenhum do vocabulario sem ramo
 
 
 def test_avaliar_clock_considera_t1_sim_como_evidencia_de_clock():

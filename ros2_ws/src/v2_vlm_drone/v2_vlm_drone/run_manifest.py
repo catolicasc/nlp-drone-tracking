@@ -71,9 +71,15 @@ TERMINO_ABORT_NAO_CONFIRMADO = "abort_nao_confirmado"  # pelo menos um comando A
 TERMINO_ABORT_RECUSADO = "abort_recusado"          # nenhum aceito (recusado ou excecao do servico) ou resultado ilegivel
 # Vocabulario completo de `resultado.termino` (o agregador espelha; teste cruzado). `land_seguranca` passou de "aceito" a
 # "confirmado" na #63 (2026-12-03); `abort_nao_confirmado` nasceu na #68.
+TERMINO_COMPLETE_TASK = "complete_task"
+TERMINO_FALHA_DECOLAGEM = "falha_decolagem"
+TERMINO_TIMEOUT_PASSOS = "timeout_passos"
+TERMINO_TIMEOUT_TEMPO = "timeout_tempo"
+TERMINO_SEM_TOOL_CALL = "sem_tool_call"
+TERMINO_ERRO = "erro"
 TERMINOS = frozenset({
-    "complete_task", TERMINO_LAND_SEGURANCA, TERMINO_ABORT_NAO_CONFIRMADO, TERMINO_ABORT_RECUSADO, "falha_decolagem",
-    "timeout_passos", "timeout_tempo", "sem_tool_call", "erro",
+    TERMINO_COMPLETE_TASK, TERMINO_LAND_SEGURANCA, TERMINO_ABORT_NAO_CONFIRMADO, TERMINO_ABORT_RECUSADO,
+    TERMINO_FALHA_DECOLAGEM, TERMINO_TIMEOUT_PASSOS, TERMINO_TIMEOUT_TEMPO, TERMINO_SEM_TOOL_CALL, TERMINO_ERRO,
 })
 
 
@@ -392,23 +398,23 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
     abort_ok = any(e.get("tool") == "safe_abort" and _tool_ok(e) for e in resultados) and terminal in (None, "safe_abort")
     complete_ok = any(e.get("tool") == "complete_task" and _tool_ok(e) for e in resultados) and terminal in (None, "complete_task")
     if finished.get("event") == "error":
-        return "erro"
+        return TERMINO_ERRO
     if abort_ok:
         return TERMINO_LAND_SEGURANCA
     if finished.get("aborted") or finished.get("abort_recusado") or any(e.get("tool") == "safe_abort" for e in resultados):
         # safe_abort chamado/declarado, mas nenhum modo confirmado: aceito sem confirmacao x recusado (#68)
         return TERMINO_ABORT_NAO_CONFIRMADO if _abort_aceito(resultados) else TERMINO_ABORT_RECUSADO
     if takeoffs and not decolou:
-        return "falha_decolagem"
+        return TERMINO_FALHA_DECOLAGEM
     if complete_ok:
-        return "complete_task"
+        return TERMINO_COMPLETE_TASK
     if finished.get("timeout") == "tempo":
-        return "timeout_tempo"
+        return TERMINO_TIMEOUT_TEMPO
     if max_steps and passos >= max_steps:
-        return "timeout_passos"
+        return TERMINO_TIMEOUT_PASSOS
     if any(e.get("event") == "no_tool_call" for e in eventos):
-        return "sem_tool_call"
-    return "timeout_tempo"
+        return TERMINO_SEM_TOOL_CALL
+    return TERMINO_TIMEOUT_TEMPO
 
 
 # ---------------------------------------------------------------- manifest
