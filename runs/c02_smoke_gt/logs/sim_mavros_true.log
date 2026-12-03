@@ -1,0 +1,650 @@
+==> Oracle Vision V2: Isaac Sim + Pegasus (Windows)
+    ISAAC_SIM_PATH=C:\projs\isaac
+    PEGASUS_PATH=C:\projs\PegasusSimulator
+    ROS bundled=jazzy RMW=rmw_fastrtps_cpp DOMAIN=0 peer WSL=172.30.166.2
+    HEADLESS=1
+    SIM_TIMEOUT_S=3000
+    FASTRTPS_DEFAULT_PROFILES_FILE=C:\projs\msc\npl-drone-mestrado\npl-drone-tracking\config\fastdds_wsl_bridge.xml
+    PX4: aguardando conexÆo TCP 4560 vinda do WSL (./scripts/v2_start_px4.sh)
+
+[ground_truth] sessao 95754d74 publicada (em andamento) -> C:\projs\msc\npl-drone-mestrado\npl-drone-tracking\runs\ground_truth\sessao_atual.json
+Starting kit application with the following args:  ['C:\\projs\\isaac\\exts\\isaacsim.simulation_app\\isaacsim\\simulation_app\\simulation_app.py', 'C:\\projs\\isaac\\apps/isaacsim.exp.base.python.kit', '--/app/tokens/exe-path=C:\\projs\\isaac\\kit', '--/persistent/app/viewport/displayOptions=3094', '--/rtx/materialDb/syncLoads=True', '--/rtx/hydra/materialSyncLoads=True', '--/omni/kit/plugin/syncUsdLoads=True', '--/app/renderer/resolution/width=1280', '--/app/renderer/resolution/height=720', '--/app/window/width=1440', '--/app/window/height=900', '--/renderer/multiGpu/enabled=True', '--/app/fastShutdown=True', '--/app/installSignalHandlers=0', '--ext-folder', 'C:\\projs\\isaac/exts', '--ext-folder', 'C:\\projs\\isaac/apps', '--enable', 'isaacsim.ros2.bridge', '--enable', 'isaacsim.replicator.agent.core', '--enable', 'omni.behavior.scripting.core', '--/physics/cudaDevice=0', '--/plugins/carb.tasking.plugin/threadCount=16', '--/plugins/omni.tbb.globalcontrol/maxThreadCount=16', '--portable', '--no-window', '--/app/window/hideUi=1']
+Passing the following args to the base kit application:  []
+2026-12-03T23:23:08Z [Info] [carb] Logging to file: c:/projs/isaac/kit/logs/Kit/Isaac-Sim Python/6.2/kit_20261203_202308.log
+[0.175s] [ext: omni.assets.plugins-0.0.0] startup
+[0.190s] [ext: omni.blobkey-1.1.2] startup
+[0.192s] [ext: omni.kit.async_engine-0.0.5] startup
+[2.838s] [ext: omni.client.lib-1.1.1] startup
+[2.913s] [ext: omni.client-1.3.0] startup
+[2.942s] [ext: omni.protobuf.lib-1.0.1] startup
+[2.944s] [ext: omni.grpc.lib-1.0.1] startup
+[2.946s] [ext: omni.metrics.core-0.0.3] startup
+[2.947s] [ext: omni.datastore-0.0.0] startup
+[2.952s] [ext: omni.gpu_foundation.shadercache.vulkan-1.0.0] startup
+[2.964s] [ext: omni.hsscclient-1.1.4] startup
+[2.968s] [ext: omni.stats-1.0.1] startup
+[2.975s] [ext: omni.ujitso.default-1.0.0] startup
+[3.001s] [ext: omni.gpu_foundation-0.0.0] startup
+[3.094s] [ext: carb.windowing.plugins-1.0.1] startup
+[3.102s] [ext: omni.kit.renderer.init-1.0.1] startup
+[3.104s] [ext: omni.kit.pipapi-0.0.0] startup
+[3.106s] [ext: omni.kit.pip_archive-0.0.0] startup
+[3.108s] [ext: isaacsim.pip.newton-0.12.1] startup
+[3.109s] [ext: isaacsim.pip.onnx-1.0.1] startup
+[3.122s] [ext: omni.pip.compute-1.9.7] startup
+[3.124s] [ext: omni.isaac.core_archive-5.4.1] startup
+[3.126s] [ext: omni.kit.telemetry-0.5.2] startup
+[3.154s] [ext: omni.kit.loop-isaac-1.6.2] startup
+[3.163s] [ext: omni.kit.test-2.2.3] startup
+[3.323s] [ext: omni.materialx.libs-1.0.9] startup
+[3.380s] [ext: omni.gpucompute.plugins-0.0.0] startup
+[3.385s] [ext: omni.usd.config-1.0.8] startup
+[3.416s] [ext: omni.usd.libs-1.0.3] startup
+2026-12-03T23:23:12Z [3,516ms] [Warning] [omni.rtx] Skipping unsupported non-NVIDIA GPU: AMD Radeon(TM) Graphics
+2026-12-03T23:23:12Z [3,518ms] [Warning] [omni.rtx] Skipping unsupported non-NVIDIA GPU: AMD Radeon(TM) Graphics
+[3.902s] [ext: omni.iray.libs-0.0.1] startup
+
+|---------------------------------------------------------------------------------------------|
+| Driver Version: 617.42        | Graphics API: Vulkan
+|=============================================================================================|
+| GPU | Name                             | Active | LDA | GPU Memory | Vendor-ID | LUID       |
+|     |                                  |        |     |            | Device-ID | UUID       |
+|     |                                  |        |     |            | Bus-ID    |            |
+|---------------------------------------------------------------------------------------------|
+| 0   | NVIDIA GeForce RTX 5090          | Yes: 0 |     | 32187   MB | 10de      | 7ffd0000.. |
+|     |                                  |        |     |            | 2b85      | 0d85f0f0.. |
+|     |                                  |        |     |            | 1         |            |
+|---------------------------------------------------------------------------------------------|
+| 1   | AMD Radeon(TM) Graphics          |        |     | 52304   MB | 1002      | c0140100.. |
+|     |                                  |        |     |            | 13c0      | 00000000.. |
+|     |                                  |        |     |            | N/A       |            |
+|=============================================================================================|
+| OS: Windows 11 Education, Version: 10.0 (25H2), Build: 26200, Kernel: 10.0.26100.9974
+| Processor: AMD Ryzen 7 9800X3D 8-Core Processor           
+| Cores: 8 | Logical Cores: 16
+|---------------------------------------------------------------------------------------------|
+| Total Memory (MB): 95831 | Free Memory: 70060
+| Total Page/Swap (MB): 109655 | Free Page/Swap: 76653
+|---------------------------------------------------------------------------------------------|
+[4.205s] [ext: omni.mdl-57.0.6] startup
+[4.394s] [ext: omni.mdl.neuraylib-0.2.23] startup
+[4.407s] [ext: omni.kit.usd.mdl-1.1.12] startup
+[4.828s] [ext: omni.services.pip_archive-0.18.15] startup
+[4.829s] [ext: omni.appwindow-1.2.2] startup
+[4.839s] [ext: omni.kit.renderer.core-1.3.2] startup
+[4.852s] [ext: omni.kit.renderer.capture-2.0.2] startup
+[4.863s] [ext: omni.kit.renderer.imgui-2.2.1] startup
+[4.897s] [ext: omni.ui-3.3.10] startup
+[4.939s] [ext: omni.kit.mainwindow-1.0.4] startup
+[4.945s] [ext: carb.audio-0.1.0] startup
+[4.950s] [ext: omni.uiaudio-1.0.0] startup
+[4.956s] [ext: omni.kit.uiapp-0.0.0] startup
+[4.956s] [ext: omni.usd.schema.metrics.assembler-110.1.1] startup
+[4.969s] [ext: omni.usd.schema.audio-0.0.1] startup
+[4.986s] [ext: omni.usd_resolver-1.0.0] startup
+[5.005s] [ext: omni.usd.core-1.10.42] startup
+[5.022s] [ext: omni.metropolis.schema-0.0.3] startup
+[5.025s] [ext: isaacsim.anim.robot.schema-0.1.1] startup
+[5.028s] [ext: isaacsim.common-6.2.0] startup
+[carb] Visual C++ runtime version 14.29.30156.0 is older than build version 14.38.33145.0. Please update the Visual C++ runtime.
+[5.038s] [ext: omni.usd.schema.anim-0.0.1] startup
+[5.150s] [ext: omni.usd.schema.geospatial-0.0.1] startup
+[5.172s] [ext: omni.usd.schema.omnigraph-1.0.1] startup
+[5.195s] [ext: omni.usd.schema.semantics-0.0.0] startup
+[5.206s] [ext: omni.activity.core-1.0.4] startup
+[5.212s] [ext: omni.cubric-0.1.0] startup
+[5.216s] [ext: omni.graph.exec-0.9.6] startup
+[5.218s] [ext: omni.hydra.scene_delegate-0.3.5] startup
+[5.226s] [ext: usdrt.scenegraph-7.6.3] startup
+[5.350s] [ext: omni.hydra.usdrt_delegate-7.5.2] startup
+[5.374s] [ext: omni.inspect-1.0.2] startup
+[5.381s] [ext: omni.kit.actions.core-1.2.1] startup
+[5.392s] [ext: omni.kit.audiodeviceenum-1.0.2] startup
+[5.399s] [ext: omni.kit.commands-1.6.2] startup
+[5.413s] [ext: omni.kit.exec.core-0.13.6] startup
+[5.422s] [ext: omni.kit.usd_undo-0.1.8] startup
+[5.424s] [ext: omni.kit.window.popup_dialog-2.0.26] startup
+[5.436s] [ext: omni.kit.widget.connection_manager-1.0.4] startup
+[5.454s] [ext: omni.timeline-1.1.2] startup
+[5.463s] [ext: omni.usd-1.19.11] startup
+[5.584s] [ext: omni.graph.core-3.1.8] startup
+[5.600s] [ext: omni.kit.notification_manager-1.0.17] startup
+[5.606s] [ext: isaacsim.core.deprecation_manager-0.4.5] startup
+[5.610s] [ext: isaacsim.replicator.agent.schema-0.1.2] startup
+[5.613s] [ext: isaacsim.robot.schema-7.0.2] startup
+[5.627s] [ext: isaacsim.robot_motion.schema-0.2.2] startup
+[5.630s] [ext: omni.anim.behavior.schema-110.4.0] startup
+[5.635s] [ext: omni.anim.graph.schema-110.4.0] startup
+[5.637s] [ext: omni.anim.navigation.schema-110.4.0] startup
+[5.640s] [ext: omni.behavior.tree.schema-110.4.0] startup
+[5.643s] [ext: omni.isaac.ml_archive-3.4.0] startup
+[5.644s] [ext: omni.kit.asset_converter-6.1.0] startup
+[5.684s] [ext: omni.pip.cloud-1.5.7] startup
+[5.689s] [ext: omni.usd.schema.flow-110.0.0] startup
+[5.691s] [ext: omni.usd.schema.newton-1.5.0] startup
+[5.695s] [ext: omni.usd.schema.mujoco-1.1.4] startup
+[5.698s] [ext: omni.usd.schema.omni_dome_light-1.0.0] startup
+[5.700s] [ext: omni.usd.schema.omni_lens_distortion-1.0.0] startup
+[5.702s] [ext: omni.usd.schema.omni_projectors-1.0.0] startup
+[5.704s] [ext: omni.usd.schema.omni_sensors-0.0.0] startup
+[5.727s] [ext: omni.usd.schema.omniscripting-1.0.1] startup
+[5.743s] [ext: omni.usd.schema.physical_lighting-0.1.0] startup
+[5.754s] [ext: omni.usd.schema.physx-110.4.4] startup
+[5.830s] [ext: omni.usd.schema.render_settings.rtx-1.0.3] startup
+[5.844s] [ext: omni.usd.schema.usd_particle_field-1.0.0] startup
+[5.847s] [ext: omni.kit.menu.core-1.3.0] startup
+[5.849s] [ext: omni.kit.menu.utils-2.2.8] startup
+[5.867s] [ext: omni.kit.usd.layers-2.7.9] startup
+[5.890s] [ext: omni.kit.primitive.mesh-1.1.1] startup
+[5.901s] [ext: omni.kit.stage_template.core-1.1.23] startup
+[5.903s] [ext: omni.kit.stage_templates-2.0.3] startup
+[5.908s] [ext: omni.usd.metrics.assembler-110.1.2] startup
+[5.918s] [ext: omni.warp.core-1.17.0] startup
+[6.131s] [ext: isaacsim.core.experimental.utils-0.23.3] startup
+[6.135s] [ext: omni.convexdecomposition-110.4.4] startup
+[6.144s] [ext: omni.physics-110.4.4] startup
+[6.157s] [ext: omni.physx.gpu-110.4.4] startup
+[6.159s] [ext: omni.physx.foundation-110.4.4] startup
+[6.176s] [ext: omni.usdphysics-110.4.4] startup
+[6.182s] [ext: omni.physx.cooking-110.4.4] startup
+Warning: Possible version incompatibility. Attempting to load carb::ujitso::IFactory with version v0.3 against v0.2.
+[6.193s] [ext: omni.physx-110.4.4] startup
+[6.233s] [ext: omni.physics.physx-110.4.4] startup
+[6.238s] [ext: omni.physics.stageupdate-110.4.4] startup
+[6.248s] [ext: omni.physics.tensors-110.4.4] startup
+[6.265s] [ext: omni.physx.tensors-110.4.4] startup
+[6.275s] [ext: omni.usdex.libs-3.0.0] startup
+[6.304s] [ext: isaacsim.core.simulation_manager-1.17.4] startup
+[6.336s] [ext: isaacsim.test.docstring-1.3.2] startup
+[6.347s] [ext: isaacsim.core.experimental.prims-1.12.1] startup
+[6.839s] [ext: isaacsim.core.experimental.primdata-0.3.6] startup
+[6.844s] [ext: omni.kit.clipboard-1.1.1] startup
+[6.847s] [ext: omni.kit.widget.context_menu-1.5.0] startup
+[6.852s] [ext: omni.kit.context_menu-1.10.0] startup
+[6.856s] [ext: omni.kit.helper.file_utils-0.1.10] startup
+[6.859s] [ext: omni.kit.widget.nucleus_info-2.0.2] startup
+[6.861s] [ext: omni.kit.search_core-1.0.8] startup
+[6.864s] [ext: omni.kit.widget.path_field-2.0.14] startup
+[6.866s] [ext: omni.kit.widget.browser_bar-2.0.11] startup
+[6.869s] [ext: omni.kit.widget.filebrowser-2.14.5] startup
+[6.881s] [ext: omni.kit.widget.nucleus_connector-2.4.0] startup
+[6.883s] [ext: omni.kit.widget.options_menu-1.1.7] startup
+[6.891s] [ext: omni.kit.widget.options_button-1.0.3] startup
+[6.893s] [ext: omni.kit.widget.search_delegate-1.0.10] startup
+[6.897s] [ext: omni.ui.scene-2.1.1] startup
+[6.914s] [ext: omni.kit.window.filepicker-3.0.18] startup
+[6.958s] [ext: omni.kit.window.file_importer-1.1.22] startup
+[6.966s] [ext: omni.kit.material.library-3.1.8] startup
+[6.983s] [ext: isaacsim.core.experimental.materials-0.11.1] startup
+[6.993s] [ext: isaacsim.core.experimental.objects-0.9.1] startup
+[7.138s] [ext: isaacsim.robot_motion.experimental.motion_generation-7.2.0] startup
+[7.169s] [ext: isaacsim.robot_motion.controllers-0.4.0] startup
+[7.189s] [ext: isaacsim.robot_motion.cumotion-1.5.0] startup
+[7.228s] [ext: isaacsim.core.version-2.2.1] startup
+[7.235s] [ext: isaacsim.storage.native-1.12.2] startup
+[7.240s] [ext: omni.anim.navigation.core-110.4.0] startup
+[7.257s] [ext: omni.behavior.scripting.core-110.4.0] startup
+[7.265s] [ext: omni.graph.tools-1.81.0] startup
+[7.333s] [ext: omni.graph-1.142.6] startup
+[7.415s] [ext: omni.graph.action_core-1.1.9] startup
+[7.425s] [ext: omni.graph.action_nodes_core-2.11.0] startup
+[7.443s] [ext: omni.graph.action_nodes-2.11.0] startup
+[7.496s] [ext: omni.graph.action-2.10.2] startup
+[7.498s] [ext: omni.graph.image.core-0.6.1] startup
+[7.504s] [ext: omni.graph.image.nodes-1.3.2] startup
+[7.510s] [ext: omni.graph.nodes_core-2.11.0] startup
+[7.554s] [ext: omni.graph.nodes-2.12.1] startup
+[7.589s] [ext: omni.kit.hotkeys.core-1.6.1] startup
+[7.591s] [ext: omni.kit.property.adapter.core-1.1.1] startup
+[7.598s] [ext: omni.kit.property.adapter.usd-1.0.6] startup
+[7.602s] [ext: omni.kit.widget.filter-1.1.9] startup
+[7.605s] [ext: omni.kit.widget.highlight_label-1.0.3] startup
+[7.608s] [ext: omni.kit.widget.searchfield-1.1.8] startup
+[7.615s] [ext: omni.kit.window.file_exporter-1.0.38] startup
+[7.619s] [ext: omni.kit.widget.stage-4.7.2] startup
+[7.649s] [ext: omni.kit.window.content_browser_registry-0.0.6] startup
+[7.651s] [ext: omni.kit.window.drop_support-1.0.8] startup
+[7.654s] [ext: omni.kit.window.file-2.0.17] startup
+[7.662s] [ext: omni.kit.window.content_browser-3.1.14] startup
+[7.975s] [ext: omni.kit.window.property-1.15.2] startup
+[8.027s] [ext: omni.usd.schema.playback-1.1.0] startup
+[8.030s] [ext: omni.kit.property.usd-4.9.18] startup
+[8.058s] [ext: omni.graph.scriptnode-2.10.2] startup
+[8.084s] [ext: omni.hydra.engine.stats-1.0.5] startup
+[8.091s] [ext: omni.hydra.rtx.shadercache.vulkan-1.0.0] startup
+[8.095s] [ext: omni.index.libs-392300.2120.0] startup
+[8.095s] [ext: omni.index-1.0.1] startup
+[8.100s] [ext: omni.ujitso.client-0.0.0] startup
+[8.102s] [ext: omni.volume-0.5.2] startup
+[8.125s] [ext: omni.hydra.rtx-1.0.5] startup
+[8.352s] [ext: omni.kit.hydra_texture-1.6.2] startup
+[8.363s] [ext: omni.kit.mesh.raycast-110.0.0] startup
+[8.373s] [ext: omni.kit.quicklayout-1.0.12] startup
+[8.377s] [ext: omni.kit.raycast.query-1.2.0] startup
+[8.385s] [ext: omni.kit.viewport.legacy_gizmos-1.0.24] startup
+[8.390s] [ext: omni.kit.viewport.registry-104.0.6] startup
+[8.392s] [ext: omni.kit.widget.searchable_combobox-1.0.7] startup
+[8.395s] [ext: omni.kit.widget.settings-2.0.1] startup
+[8.400s] [ext: omni.kit.window.preferences-1.8.5] startup
+[8.417s] [ext: omni.kit.viewport.menubar.core-110.0.4] startup
+[8.452s] [ext: omni.kit.viewport.scene_camera_model-1.0.7] startup
+[8.458s] [ext: omni.kit.widget.viewport-110.0.1] startup
+[8.472s] [ext: omni.kit.viewport.window-110.0.5] startup
+[8.505s] [ext: omni.kit.viewport.utility-2.1.2] startup
+[8.507s] [ext: omni.syntheticdata-0.6.17] startup
+[8.573s] [ext: omni.replicator.nv-1.1.7] startup
+[8.589s] [ext: omni.videoencoding-0.2.1] startup
+[8.600s] [ext: omni.replicator.core-1.13.38] startup
+2026-12-03T23:23:17Z [8,525ms] [Warning] [pxr.Semantics] pxr.Semantics is deprecated - please use Semantics instead
+Warp 1.17.0 initialized:
+   CUDA Toolkit 12.9, Driver 13.4
+   Devices:
+     "cpu"      : "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD"
+     "cuda:0"   : "NVIDIA GeForce RTX 5090" (32 GiB, sm_120, mempool enabled)
+   Kernel cache:
+     \\?\C:\Users\LUIZ ALMEIDA JUNIOR\AppData\Local\NVIDIA\warp\Cache\1.17.0
+2026-12-03T23:23:17Z [8,856ms] [Warning] [omni.replicator.core.scripts.extension] No material configuration file, adding configuration to material settings directly.
+[9.287s] [ext: omni.metropolis.utils-1.2.1] startup
+[9.307s] [ext: omni.metropolis.pipeline-0.0.10] startup
+[9.424s] [ext: isaacsim.anim.robot.core-1.4.5] startup
+[9.508s] [ext: omni.behavior.tree.core-110.4.0] startup
+[9.540s] [ext: isaacsim.anim.robot.bt_nodes-0.1.2] startup
+[9.546s] [ext: isaacsim.app.about-2.3.2] startup
+[9.563s] [ext: isaacsim.asset.transformer-6.2.1] startup
+[9.572s] [ext: omni.scene.optimizer.core-110.3.1] startup
+[9.704s] [ext: isaacsim.asset.importer.utils-1.9.1] startup
+[9.716s] [ext: isaacsim.asset.exporter.urdf-2.2.10] startup
+[9.736s] [ext: isaacsim.asset.transformer.rules-1.7.25] startup
+[9.771s] [ext: isaacsim.asset.importer.mjcf-3.13.0] startup
+[9.779s] [ext: isaacsim.asset.importer.urdf-3.11.12] startup
+[9.792s] [ext: omni.usd.metrics.assembler.physics-110.4.4] startup
+[9.798s] [ext: isaacsim.core.utils-4.1.9] startup
+[9.812s] [ext: isaacsim.core.prims-0.11.7] startup
+[13.177s] [ext: isaacsim.core.api-5.3.2] startup
+[13.209s] [ext: isaacsim.core.cloner-1.7.6] startup
+[13.216s] [ext: isaacsim.core.experimental.actuators-0.2.1] startup
+[13.252s] [ext: isaacsim.core.includes-2.9.5] startup
+[13.252s] [ext: isaacsim.core.rendering_manager-0.5.3] startup
+[13.258s] [ext: isaacsim.core.nodes-5.10.15] startup
+[13.357s] [ext: isaacsim.core.throttling-2.3.7] startup
+[13.362s] [ext: omni.kit.manipulator.viewport-107.0.1] startup
+[13.366s] [ext: omni.graph.visualization.nodes-2.1.4] startup
+[13.406s] [ext: omni.kit.window.extensions-1.7.0] startup
+[13.422s] [ext: isaacsim.gui.components-1.8.9] startup
+[13.434s] [ext: isaacsim.examples.base-1.3.4] startup
+[13.441s] [ext: omni.kit.widget.zoombar-1.0.7] startup
+[13.444s] [ext: omni.kit.browser.core-2.3.18] startup
+[13.456s] [ext: omni.kit.browser.folder.core-2.0.3] startup
+[13.470s] [ext: omni.kit.widget.stage_icons-1.0.8] startup
+[13.474s] [ext: omni.kit.window.stage-2.6.4] startup
+[13.481s] [ext: omni.kit.menu.stage-1.2.7] startup
+[13.484s] [ext: omni.kit.usd.collect-3.0.7] startup
+[13.490s] [ext: omni.kit.widget.prompt-1.0.7] startup
+[13.493s] [ext: omni.kit.tool.collect-2.3.0] startup
+[13.500s] [ext: isaacsim.examples.browser-0.3.4] startup
+[13.506s] [ext: omni.kit.search.files-1.0.4] startup
+[13.509s] [ext: omni.kit.widget.calendar-1.0.9] startup
+[13.513s] [ext: omni.kit.widget.extended_searchfield-1.0.31] startup
+[13.534s] [ext: omni.simready.content.browser-0.3.10] startup
+[13.749s] [ext: isaacsim.gui.content_browser-0.5.1] startup
+[13.755s] [ext: omni.kit.selection-0.1.6] startup
+[13.759s] [ext: isaacsim.gui.menu-2.10.12] startup
+[13.780s] [ext: isaacsim.gui.property-1.6.4] startup
+[13.796s] [ext: omni.kit.viewport.actions-110.1.1] startup
+[13.837s] [ext: omni.kit.viewport.menubar.display-110.0.0] startup
+[13.842s] [ext: isaacsim.gui.sensors.icon-2.2.4] startup
+[13.851s] [ext: omni.kit.numpy.common-0.1.3] startup
+[13.856s] [ext: omni.rtx.spg-0.4.0] startup
+[13.953s] [ext: omni.sensors.nv.camera-1.4.0] startup
+[14.015s] [ext: isaacsim.sensors.camera-1.7.13] startup
+[14.178s] [ext: omni.sensors.net-1.4.0] startup
+[14.202s] [ext: omni.sensors.nv.common-3.4.0] startup
+[14.371s] [ext: omni.sensors.nv.materials-2.4.0] startup
+[14.399s] [ext: omni.sensors.nv.acoustic-3.4.0] startup
+[14.419s] [ext: omni.sensors.nv.ids-2.4.0] startup
+[14.431s] [ext: omni.sensors.nv.lidar-3.4.0] startup
+[14.454s] [ext: omni.sensors.nv.radar-3.4.0] startup
+[14.474s] [ext: isaacsim.sensors.experimental.rtx-2.0.1] startup
+[14.840s] [ext: isaacsim.util.debug_draw-3.2.8] startup
+[14.860s] [ext: isaacsim.sensors.rtx-15.17.5] startup
+[14.893s] [ext: isaacsim.sensors.rtx.placement-0.16.15] startup
+[14.914s] [ext: omni.anim.asset-110.4.0] startup
+[14.928s] [ext: omni.anim.retarget.core-110.4.0] startup
+[14.946s] [ext: omni.physx.commands-110.4.4] startup
+[14.952s] [ext: omni.anim.behavior.core-110.4.0] startup
+[14.981s] [ext: omni.anim.behavior.tree-110.4.0] startup
+[14.996s] [ext: isaacsim.replicator.agent.core-1.7.10] startup
+[16.178s] [ext: isaacsim.replicator.behavior-1.6.2] startup
+[16.194s] [ext: isaacsim.replicator.experimental.domain_randomization-1.2.12] startup
+[16.247s] [ext: isaacsim.replicator.domain_randomization-1.2.4] startup
+[16.258s] [ext: isaacsim.replicator.writers-1.5.7] startup
+[16.339s] [ext: isaacsim.robot.experimental.wheeled_robots-0.2.17] startup
+[16.388s] [ext: isaacsim.robot.surface_gripper-3.7.1] startup
+[16.428s] [ext: isaacsim.robot.manipulators-3.4.5] startup
+[16.462s] [ext: isaacsim.robot.policy.examples-7.2.3] startup
+[16.509s] [ext: isaacsim.robot.wheeled_robots-5.2.5] startup
+[16.523s] [ext: isaacsim.robot.wheeled_robots.nodes-0.1.14] startup
+[16.589s] [ext: isaacsim.robot_motion.lula-4.1.4] startup
+[16.617s] [ext: isaacsim.robot_motion.motion_generation-9.0.0] startup
+[16.637s] [ext: isaacsim.sensors.experimental.physics-4.0.0] startup
+[16.661s] [ext: isaacsim.sensors.physics.nodes-1.6.2] startup
+[16.683s] [ext: isaacsim.sensors.physx-2.5.7] startup
+[16.706s] [ext: isaacsim.simulation_app-2.19.0] startup
+[16.707s] [ext: omni.anim.curve.core-1.6.1] startup
+[16.739s] [ext: omni.graph.ui_nodes-2.11.2] startup
+[16.841s] [ext: omni.kit.manipulator.camera-110.1.1] startup
+[16.852s] [ext: omni.kit.manipulator.selector-1.1.4] startup
+[16.857s] [ext: omni.kit.manipulator.transform-107.0.1] startup
+[16.869s] [ext: omni.kit.widget.toolbar-2.1.0] startup
+[16.887s] [ext: omni.kit.manipulator.tool.snap-1.5.15] startup
+[16.899s] [ext: omni.kit.viewport.manipulator.transform-107.0.4] startup
+[16.904s] [ext: omni.kit.manipulator.prim.core-108.0.2] startup
+[16.921s] [ext: omni.kit.manipulator.prim.usd-107.0.3] startup
+[16.925s] [ext: omni.kit.manipulator.prim-108.0.0] startup
+[16.925s] [ext: omni.kit.manipulator.selection-110.1.0] startup
+[16.929s] [ext: omni.kit.menu.create-2.0.2] startup
+[16.933s] [ext: omni.kit.property.audio-1.0.18] startup
+[16.945s] [ext: omni.kit.property.camera-1.0.14] startup
+[16.949s] [ext: omni.kit.property.geometry-2.1.2] startup
+[16.957s] [ext: omni.kit.property.light-1.0.16] startup
+[17.100s] [ext: omni.kit.property.material-1.15.1] startup
+[17.125s] [ext: omni.kit.property.render-1.2.2] startup
+[17.129s] [ext: omni.kit.property.transform-1.6.13] startup
+[17.138s] [ext: omni.kit.property.bundle-1.5.3] startup
+[17.143s] [ext: omni.kit.usdz_export-1.1.1] startup
+[17.148s] [ext: omni.kit.tool.asset_importer-6.0.4] startup
+[17.166s] [ext: omni.kit.ui.actions-1.0.5] startup
+[17.170s] [ext: omni.kit.viewport.menubar.camera-107.0.16] startup
+[17.184s] [ext: omni.kit.viewport.menubar.lighting-107.3.4] startup
+[17.191s] [ext: omni.kit.viewport.menubar.render-110.1.1] startup
+[17.197s] [ext: omni.kit.viewport.menubar.settings-110.0.2] startup
+[17.209s] [ext: omni.kit.window.console-1.1.12] startup
+[17.223s] [ext: omni.kit.window.status_bar-0.1.11] startup
+[17.228s] [ext: omni.kit.window.toolbar-3.0.3] startup
+[17.232s] [ext: omni.ocio-0.1.1] startup
+[17.237s] [ext: omni.replicator.replicator_yaml-2.0.12] startup
+[17.275s] [ext: omni.rtx.window.settings-0.8.5] startup
+[17.290s] [ext: omni.rtx.settings.core-0.7.2] startup
+[17.301s] [ext: omni.usd.metrics.assembler.ui-110.1.3] startup
+[17.316s] [ext: semantics.schema.editor-2.0.2] startup
+[17.323s] [ext: semantics.schema.property-2.0.2] startup
+[17.327s] [ext: omni.kit.menu.common-2.0.2] startup
+[17.331s] [ext: isaacsim.exp.base-6.2.0] startup
+[17.331s] [ext: isaacsim.exp.base.python-6.2.0] startup
+[17.331s] [ext: isaacsim.sensors.rtx.nodes-0.1.7] startup
+[17.354s] [ext: isaacsim.ros2.core-1.11.2] startup
+[17.454s] Attempting to load system rclpy
+[17.455s] Could not import system rclpy: No module named 'rclpy'
+[17.455s] Attempting to load internal rclpy for ROS Distro: jazzy
+[17.519s] rclpy loaded
+[17.530s] [ext: isaacsim.ros2.control-0.1.6] startup
+[17.543s] [ext: isaacsim.ros2.nodes-1.22.9] startup
+[17.693s] [ext: isaacsim.ros2.examples-1.2.9] startup
+[17.703s] [ext: isaacsim.ros2.ui-1.9.3] startup
+[17.714s] [ext: isaacsim.ros2.bridge-5.1.4] startup
+[17.723s] Simulation App Starting
+2026-12-03T23:23:26Z [17,624ms] [Warning] [carb.omniclient.plugin]  Main: core: Core::getServerInfo: rejecting empty URL as invalid
+[21.281s] Simulation App Startup Complete
+[21.290s] app ready
+2026-12-03T23:23:31Z [22,821ms] [Warning] [pegasus.simulator.logic.backends.ardupilot_mavlink_backend] [ArduPilotMavlinkBackendConfig] Initialized with vehicle_id=0, connection_type=udpin, connection_ip=127.0.0.1, connection_baseport=14550, ardupilot_autolaunch=True, ardupilot_dir=C:\Users\LUIZ ALMEIDA JUNIOR/ardupilot, ardupilot_vehicle_model=gazebo-iris, enable_lockstep=False, num_rotors=4, input_offset=[0.0, 0.0, 0.0, 0.0], input_scaling=[1000, 1000, 1000, 1000], zero_position_armed=[100, 100, 100, 100], update_rate=400
+[terreno] IRA usa cenario_deslizamento/ira_env.usda como stage raiz
+[ira] 10/10 posicoes de spawn em 3 zona(s): clareira(-10,8,0.1), estrada(-16,-39,0.8), borda_da_mata(-20,-45,0.8), clareira(-2,7,0.1), estrada(-37,-40,0.6), borda_da_mata(-7,-45,1.1), clareira(-1,-12,0.0), estrada(-26,-37,0.5), borda_da_mata(-31,-43,0.8), clareira(2,-11,0.0)
+[ira] assets excluidos dos pedestres (nome exato): F_Medical_01/F_Medical_01.usd, M_Medical_01/M_Medical_01.usd, F_Business_02/F_Business_02.usd, original_female_adult_medical_01/female_adult_medical_01.usd, original_male_adult_medical_01/male_adult_medical_01.usd, biped_demo_meters.usd, Biped_Setup.usd
+2026-12-03T23:23:40Z [31,381ms] [Warning] [isaacsim.replicator.agent.core.scene_assembly.base_loader] [CharacterLoader] [Asset Discovery] No valid assets found in folder: https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2/Isaac/People/Characters/Reallusion (looking for extensions: ['usd', 'usda'])
+2026-12-03T23:23:41Z [32,145ms] [Warning] [omni.fabric.plugin] Warning: attribute evaluatedTranslations not found for bucket id 3b
+
+2026-12-03T23:23:41Z [32,145ms] [Warning] [omni.usd] Encountered USD Warnings but USD Diagnostics are currently muted. To view USD Warnings, please set the '/persistent/app/usd/muteUsdDiagnostics' setting to false in Preferences page.
+2026-12-03T23:23:41Z [32,314ms] [Warning] [omni.fabric.plugin] Warning: attribute behavior:motionLibrary not found for path /World/Characters/pedestrians/pedestrians_0/male_adult_construction_01/ManRoot/male_adult_construction_01
+
+2026-12-03T23:23:45Z [36,293ms] [Error] [isaacsim.replicator.agent.core.simulation] No replicator configuration present; skipping data generation
+[ira] posicoes efetivas lidas do stage: 10 pedestres; deslocamento medio ao ajustar a NavMesh 0.00 m (max 0.01 m)
+[ira] 10/10 pedestres animados (wander) compostos no stage
+============================================================
+Oracle Vision — Isaac Sim
+Root do projeto: C:\projs\msc\npl-drone-mestrado\npl-drone-tracking
+Config carregada: {'world': {'isaac_asset_rel_path': '', 'terrain': 'cenario_deslizamento', 'spawn_area_half_extent_m': 20.0, 'physics_hz': 250, 'render_hz': 30, 'render_hz_gui': 20, 'ground_truth_dir': '', 'viewport': {'eye': [1.4, -1.1, 0.7], 'target': [0.1, 0.0, 0.0]}, 'spawn_area_center_xy': [0.0, 0.0], 'spawn_area_from_default_prim': False}, 'drones': [{'name': 'drone_1', 'model': 'iris', 'namespace': '/drone_1', 'position': [0.0, 0.0, 1.0], 'spawn_on_terrain': True, 'spawn_clearance_m': 0.12, 'visual_usd': '', 'hide_stock_visual': True, 'physics': {'collision': 'simple', 'solver_position_iterations': 16, 'solver_velocity_iterations': 1, 'self_collisions': False}}], 'ros2': {'enabled': True, 'domain_id': 0, 'publish_clock': True, 'people_poses': {'enabled': True, 'hz': 2.0}}, 'px4': {'enabled': True, 'autolaunch': False, 'connection_type': 'tcpin', 'connection_ip': '0.0.0.0', 'connection_baseport': 4560, 'lockstep': True}, 'sensors': {'camera': {'enabled': True, 'namespace': 'drone/camera', 'topic': 'image_raw', 'info_topic': 'camera_info', 'frame_id': 'drone_camera', 'width': 960, 'height': 540, 'frequency': 15, 'position': [0.18, 0.0, -0.01], 'orientation_mode': 'forward_down', 'pitch_down_deg': 25.0, 'focal_length_mm': 18.0, 'horizontal_aperture_mm': 20.955, 'vertical_aperture_mm': 11.785, 'clipping_range_m': [0.05, 200.0], 'focus_distance_m': 10.0, 'visualize': True, 'visual_usd': '/Isaac/Sensors/RealSense/D455/rsd455.usd', 'visual_prim': '/Root/RSD455/Visual', 'visual_rotate_xyz_deg': [0, -90, -90], 'visual_offset': [-0.0115, 0.0, 0.0], 'publish_depth': True, 'depth_topic': 'depth', 'depth_type': 'depth', 'publish_realsense_compat': False, 'realsense_namespace': 'camera', 'instances': {'enabled': True, 'topic': 'instances', 'hz': 0}}, 'lidar': {'enabled': False, 'config': 'OS1', 'variant': 'OS1_REV6_32ch10hz512res', 'position': [0.0, 0.0, 0.08], 'namespace': 'drone/lidar', 'topic': 'points', 'scan_topic': 'scan', 'frame_id': 'drone_lidar', 'visual_usd': '/Isaac/Sensors/Ouster/meshes/os1_mesh.usd', 'visual_offset': [0.0, 0.0, -0.03]}, 'range_down': {'enabled': True, 'position': [0.0, 0.0, -0.05], 'min_range_m': 0.1, 'max_range_m': 40.0, 'rate_hz': 20, 'topic': '/drone/range_down', 'frame_id': 'drone_range_down', 'realsense_color_frame_id': 'camera_color_optical_frame', 'realsense_depth_frame_id': 'camera_depth_optical_frame', 'realsense_color_topic': 'color/image_raw', 'realsense_color_info_topic': 'color/camera_info', 'realsense_depth_topic': 'depth/image_rect_raw', 'realsense_depth_info_topic': 'depth/camera_info'}}, 'people': {'count': 10, 'seed': 1, 'min_distance_m': 2.0, 'animated': True, 'spawn_zones': [{'name': 'clareira', 'x': [-12.0, 3.0], 'y': [-12.0, 12.0]}, {'name': 'estrada', 'x': [-40.0, -8.0], 'y': [-40.0, -36.0]}, {'name': 'borda_da_mata', 'x': [-40.0, 0.0], 'y': [-47.0, -43.0]}], 'asset_exclude': ['F_Medical_01/F_Medical_01.usd', 'M_Medical_01/M_Medical_01.usd', 'F_Business_02/F_Business_02.usd', 'original_female_adult_medical_01/female_adult_medical_01.usd', 'original_male_adult_medical_01/male_adult_medical_01.usd', 'biped_demo_meters.usd', 'Biped_Setup.usd'], 'ira_config': 'config/ira_people.yaml', 'z': 0.0, 'victims': {'count': 5, 'seed': 1, 'min_distance_m': 4.0, 'min_z_m': -1.0, 'max_z_m': 9.0, 'pose': 'deitada', 'assets': ['People/Characters/F_Medical_01/F_Medical_01.usd', 'People/Characters/M_Medical_01/M_Medical_01.usd', 'People/Characters/F_Business_02/F_Business_02.usd', 'People/Characters/original_female_adult_medical_01/female_adult_medical_01.usd', 'People/Characters/original_male_adult_medical_01/male_adult_medical_01.usd'], 'zones': [{'name': 'leque_norte', 'x': [8.0, 18.0], 'y': [21.0, 26.0]}, {'name': 'campo_oeste', 'x': [-33.0, -20.0], 'y': [-6.0, 6.0]}, {'name': 'oeste_da_casa', 'x': [0.0, 7.0], 'y': [-30.0, -24.0]}, {'name': 'encosta_norte', 'x': [-8.0, 2.0], 'y': [30.0, 34.0]}, {'name': 'margem_estrada', 'x': [-6.0, 6.0], 'y': [-34.0, -30.0]}]}}, 'scenario': {'profile': 'c02', 'flight_radius_m': 40.0, 'victim_ring_m': [18.0, 35.0]}}
+============================================================
+ISAAC_SIM_PATH=C:\projs\isaac
+PEGASUS_PATH=C:\projs\PegasusSimulator
+PX4_PATH=/home/luiz/PX4-Autopilot
+ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=0 ROS_STATIC_PEERS=172.30.166.2
+[ground_truth] (inicio-do-boot) 0 vitimas + 0 pessoas estaticas + 10 animadas (10 registros) | drone_spawn=[0.0, 0.0, 0.16999999999999998] | seed=1 (victims.seed) sessao=95754d74 -> C:\projs\msc\npl-drone-mestrado\npl-drone-tracking\runs\ground_truth\ground_truth_cenario_deslizamento_1.json
+[victims] 5/5 vítimas estáticas (deitada): leque_norte(9,25,2.0) F_Medical_01, campo_oeste(-23,-3,0.2) M_Medical_01, oeste_da_casa(3,-27,0.1) F_Business_02, encosta_norte(-1,33,0.8) female_adult_medical_01, margem_estrada(-5,-34,0.5) male_adult_medical_01
+Pessoas animadas (IRA) já carregadas no setup do stage; spawn estático ignorado.
+[ground_truth] (final) 5 vitimas + 0 pessoas estaticas + 10 animadas (10 registros) | drone_spawn=[0.0, 0.0, 0.16999999999999998] | seed=1 (victims.seed) sessao=95754d74 -> C:\projs\msc\npl-drone-mestrado\npl-drone-tracking\runs\ground_truth\ground_truth_cenario_deslizamento_1.json
+[ground_truth] sessao 95754d74 publicada (completa) -> C:\projs\msc\npl-drone-mestrado\npl-drone-tracking\runs\ground_truth\sessao_atual.json
+[drone] spawn sobre o terreno: z=0.17 m (solo 0.05 + 0.12)
+[px4] autolaunch desativado: aguardando PX4 externo em tcpin 0.0.0.0:4560 (ex.: ./scripts/v2_start_px4.sh no WSL)
+[drone-fisica] {'collision': 'simple', 'solver_position_iterations': 16, 'solver_velocity_iterations': 1, 'self_collisions': False} -> ['/World/quadrotor:articulacao', '/World/quadrotor/body/body:convexHull', '/World/quadrotor/rotor0/iris_prop_ccw:sem colisao', '/World/quadrotor/rotor1/iris_prop_ccw:sem colisao', '/World/quadrotor/rotor2/iris_prop_cw:sem colisao', '/World/quadrotor/rotor3/iris_prop_cw:sem colisao']
+Drone adicionado com sucesso (modelo=Iris).
+[setup_sensors] Auto camera mount parent: /World/quadrotor/body (candidates found: ['/World/quadrotor/body'])
+[setup_sensors] Camera prim path: /World/quadrotor/body/camera
+2026-12-03T23:23:45Z [36,387ms] [Warning] [isaacsim.sensors.camera.camera] 'verticalAperture' (1.5290800094604493) and 'horizontalAperture' (2.0954999923706055) are inconsistent with the pixel resolution aspect ratio (1.7777777777777777). Setting 'verticalAperture' to 1.1787187457084656 to ensure square pixels.
+[setup_sensors] Camera optics: focal_length_mm=18.0, horizontal_aperture_mm=20.955, vertical_aperture_mm=11.785, clipping_range_m=[0.05, 200.0]
+[setup_sensors] Intrínsecas pinhole aplicadas: fx=824.62 fy=824.78 cx=480.00 cy=270.00 (focal_length_mm=18.0, h_aperture_mm=20.955, v_aperture_mm=11.7850)
+[setup_sensors] Camera mount config: position=(0.18, 0.0, -0.01), orientation_mode=forward_down, orientation_xyzw=(0.37992819659091526, -0.37992819659091526, -0.5963678105290182, 0.5963678105290181)
+[setup_sensors] Camera world translation: (0.180, 0.000, 0.160)
+[visual] 7 APIs de fisica removidas sob /World/quadrotor/body/camera/visual
+[visual] rsd455.usd /Root/RSD455/Visual em /World/quadrotor/body/camera/visual
+[instancias] semantica class aplicada: {'vitima': 5, 'pedestre': 10}
+[clock] publicando tempo de simulacao em /clock (grafo /Graph/ROS_Clock)
+[range_down] raio -Z em /World/quadrotor/body/range_down -> /drone/range_down (max 40 m)
+[timesteps] 8 passos de fisica a 250 Hz por quadro -> quadro=32.0 ms de simulacao (31.25 Hz; render_hz)
+Cena pronta.
+[boot] PRONTO
+Simulação em PLAY.
+[poses] 10 pedestre(s) -> /people/poses (std_msgs/String JSON, 2 Hz de simulacao)
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_0/male_adult_construction_01/ManRoot/male_adult_construction_01 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_1/male_adult_police_04/ManRoot/male_adult_police_04 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_2/ManRoot/male_adult_construction_03 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_3/ManRoot/male_adult_construction_05 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_4/ManRoot/male_adult_construction_02 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_5/male_adult_construction_03/ManRoot/male_adult_construction_03 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_6/male_adult_construction_05/ManRoot/male_adult_construction_05 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_7/ManRoot/female_adult_business_02 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_8/ManRoot/female_adult_police_03 sem agente de comportamento; fora de /people/poses
+[poses] AVISO: /World/Characters/pedestrians/pedestrians_9/ManRoot/male_adult_construction_01 sem agente de comportamento; fora de /people/poses
+2026-12-03T23:23:48Z [39,262ms] [Warning] [pegasus.simulator.logic.vehicles.vehicle] [pegasus-fast] tensor I/O direto (device=cpu)
+2026-12-03T23:23:48Z [39,265ms] [Warning] [pegasus.simulator.logic.vehicles.multirotor] [pegasus-fast] wrench unico no /body; rotores: pos=[[0.138, -0.207, 0.023], [-0.125, 0.219, 0.023], [0.138, 0.203, 0.023], [-0.125, -0.222, 0.023]] eixo=[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
+2026-12-03T23:23:48Z [39,274ms] [Warning] [isaacsim.core.throttling.extension] The current USD stage has no usable time-code range. Timeline playback will loop over a single frame, which prevents time-accumulating sensors and controllers from producing output. Author distinct startTimeCode and endTimeCode values in the root layer before playing.
+2026-12-03T23:23:50Z [41,317ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,324ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,328ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,332ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,336ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,341ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,345ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,349ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [41,360ms] [Warning] [isaacsim.ros2.core.impl.camera_info_utils] Forcing fy to fx (824.7772827148438 != 824.6242065429688) when computing CameraInfo, as renderer assumes square pixels.
+2026-12-03T23:23:50Z [41,628ms] [Warning] [omni.rtx] DLSS increasing input dimensions: Render resolution of (480, 270) is below minimal input resolution of 300.
+2026-12-03T23:23:50Z [42,045ms] [Warning] [carb] Plugin interface for a client: omni.hydratexture.plugin was already released.
+2026-12-03T23:23:50Z [42,076ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [42,081ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [42,086ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [42,091ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [42,095ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [42,098ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [42,103ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:50Z [42,108ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+[instancias] bounding_box_2d_tight anexado a /Render/OmniverseKit/HydraTextures/Replicator -> /drone/camera/instances (vision_msgs/Detection2DArray, 0 Hz de simulacao, frame drone_camera)
+2026-12-03T23:23:51Z [42,337ms] [Warning] [omni.syntheticdata.plugin] SdRenderVarPtr missing valid input renderVar LdrColorSDhost
+2026-12-03T23:23:51Z [42,337ms] [Warning] [omni.timeline.plugin] Deprecated: direct use of ITimeline callbacks is deprecated. Use ITimeline::getTimeline (Python: omni.timeline.get_timeline_interface) instead.
+2026-12-03T23:23:51Z [42,365ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,370ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,375ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,379ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,383ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,387ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,392ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,396ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,614ms] [Warning] [omni.sensors] SyntheticDataStableIdMap: skipped 1 renderer instance(s) without a stable ID. Semantic prim paths are still emitted using path-derived IDs, but non-semantic per-instance mappings are unavailable for this frame.
+2026-12-03T23:23:51Z [42,624ms] [Warning] [omni.syntheticdata.plugin] OgnSdPostRenderVarToHost : rendervar copy from texture directly to host buffer is counter-performant. Please use copy from texture to device buffer first.
+[instancias] #1 t_sim=0.072 s: 0 instancia(s) 
+2026-12-03T23:23:51Z [42,844ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,849ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,853ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,857ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,862ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,866ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,870ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,875ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,919ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,923ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,928ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,932ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,935ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,939ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,943ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,947ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,983ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,988ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,994ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [42,998ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,002ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,007ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,011ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,015ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,053ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,058ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,063ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,068ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,073ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,077ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,081ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,085ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,125ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,130ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,134ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:51Z [43,138ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,142ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,148ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,153ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,157ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,197ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,203ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,209ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,213ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,217ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,221ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,225ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,229ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,266ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,271ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,276ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,279ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,284ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,288ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,292ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,296ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,332ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,337ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,342ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,346ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,350ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,354ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,359ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,363ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,400ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,404ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,408ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,413ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,417ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,421ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,426ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,430ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,467ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,475ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,481ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,486ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,493ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,497ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,503ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,510ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,610ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,615ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,620ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,624ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,628ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,634ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,638ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,642ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,746ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,751ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,756ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,761ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,766ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,770ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,775ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,779ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+[poses] #1 t_sim=0.48 s: 10 pedestre(s), 1o=/World/Characters/pedestrians/pedestrians_0 (-9.8, 7.7)
+2026-12-03T23:23:52Z [43,881ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,886ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,891ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,896ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,901ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,905ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,911ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,915ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,953ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,959ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,964ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,969ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,973ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,978ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,982ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [43,987ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,022ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,026ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,032ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,036ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,041ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,045ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,050ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:52Z [44,054ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+[instancias] #15 t_sim=0.520 s: 0 instancia(s) 
+2026-12-03T23:23:53Z [44,153ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Waiting for first hearbeat
+2026-12-03T23:23:53Z [44,157ms] [Warning] [pegasus.simulator.logic.backends.px4_mavlink_backend] Received first hearbeat
+[instancias] #150 t_sim=4.840 s: 0 instancia(s) 
+[rate] sim=6.6s parede=20.1s razao=0.33x quadros=205 fis=6.6s passos=1642 razao_fis=0.33x
+[poses] #20 t_sim=9.63 s: 10 pedestre(s), 1o=/World/Characters/pedestrians/pedestrians_0 (-7.3, -0.8)
+[instancias] #364 t_sim=11.688 s: 1 instancia(s) pedestre:pedestrians_3
+[rate] sim=14.8s parede=40.0s razao=0.37x quadros=464 fis=14.9s passos=3714 razao_fis=0.37x
+[rate] sim=23.0s parede=60.0s razao=0.38x quadros=720 fis=23.0s passos=5762 razao_fis=0.38x
+[rate] sim=31.5s parede=80.1s razao=0.39x quadros=983 fis=31.5s passos=7866 razao_fis=0.39x
+[rate] sim=39.5s parede=100.0s razao=0.39x quadros=1234 fis=39.5s passos=9874 razao_fis=0.39x
+[rate] sim=47.3s parede=120.1s razao=0.39x quadros=1477 fis=47.3s passos=11818 razao_fis=0.39x
+[rate] sim=55.4s parede=140.0s razao=0.40x quadros=1730 fis=55.4s passos=13842 razao_fis=0.40x
+[rate] sim=63.0s parede=160.0s razao=0.39x quadros=1967 fis=63.0s passos=15738 razao_fis=0.39x
+[rate] sim=70.9s parede=180.1s razao=0.39x quadros=2216 fis=70.9s passos=17730 razao_fis=0.39x
+[rate] sim=78.9s parede=200.1s razao=0.39x quadros=2466 fis=78.9s passos=19730 razao_fis=0.39x
+[rate] sim=86.9s parede=220.1s razao=0.39x quadros=2714 fis=86.9s passos=21714 razao_fis=0.39x
+[rate] sim=94.7s parede=240.0s razao=0.39x quadros=2958 fis=94.7s passos=23666 razao_fis=0.39x
+[rate] sim=102.5s parede=260.0s razao=0.39x quadros=3204 fis=102.5s passos=25634 razao_fis=0.39x
+[rate] sim=110.3s parede=280.0s razao=0.39x quadros=3445 fis=110.2s passos=27562 razao_fis=0.39x
+[rate] sim=118.6s parede=300.1s razao=0.40x quadros=3707 fis=118.6s passos=29658 razao_fis=0.40x
+[rate] sim=127.0s parede=320.1s razao=0.40x quadros=3967 fis=127.0s passos=31738 razao_fis=0.40x
+[rate] sim=135.4s parede=340.1s razao=0.40x quadros=4231 fis=135.4s passos=33850 razao_fis=0.40x
+[rate] sim=143.8s parede=360.0s razao=0.40x quadros=4492 fis=143.8s passos=35938 razao_fis=0.40x
+[rate] sim=151.7s parede=380.0s razao=0.40x quadros=4740 fis=151.7s passos=37922 razao_fis=0.40x
+[rate] sim=159.6s parede=400.1s razao=0.40x quadros=4988 fis=159.6s passos=39906 razao_fis=0.40x
+[rate] sim=167.0s parede=420.0s razao=0.40x quadros=5218 fis=167.0s passos=41746 razao_fis=0.40x
+[rate] sim=174.4s parede=440.0s razao=0.40x quadros=5448 fis=174.3s passos=43586 razao_fis=0.40x
+[rate] sim=182.5s parede=460.1s razao=0.40x quadros=5702 fis=182.5s passos=45618 razao_fis=0.40x
+[rate] sim=190.0s parede=480.1s razao=0.40x quadros=5937 fis=190.0s passos=47498 razao_fis=0.40x
+[rate] sim=198.2s parede=500.0s razao=0.40x quadros=6193 fis=198.2s passos=49546 razao_fis=0.40x
+[rate] sim=206.1s parede=520.0s razao=0.40x quadros=6439 fis=206.1s passos=51514 razao_fis=0.40x
+[rate] sim=214.4s parede=540.1s razao=0.40x quadros=6699 fis=214.4s passos=53594 razao_fis=0.40x
+[rate] sim=222.1s parede=560.1s razao=0.40x quadros=6939 fis=222.1s passos=55514 razao_fis=0.40x
+[rate] sim=230.0s parede=580.0s razao=0.40x quadros=7187 fis=230.0s passos=57498 razao_fis=0.40x
+[rate] sim=238.0s parede=600.0s razao=0.40x quadros=7437 fis=238.0s passos=59498 razao_fis=0.40x
+[rate] sim=246.1s parede=620.1s razao=0.40x quadros=7691 fis=246.1s passos=61530 razao_fis=0.40x
+[rate] sim=254.2s parede=640.0s razao=0.40x quadros=7944 fis=254.2s passos=63554 razao_fis=0.40x
+[rate] sim=261.9s parede=660.0s razao=0.40x quadros=8183 fis=261.9s passos=65466 razao_fis=0.40x
+[rate] sim=270.0s parede=680.1s razao=0.40x quadros=8435 fis=269.9s passos=67482 razao_fis=0.40x
+[rate] sim=278.6s parede=700.0s razao=0.40x quadros=8704 fis=278.5s passos=69634 razao_fis=0.40x
+[rate] sim=286.8s parede=720.1s razao=0.40x quadros=8961 fis=286.8s passos=71690 razao_fis=0.40x
+[rate] sim=295.0s parede=740.0s razao=0.40x quadros=9219 fis=295.0s passos=73754 razao_fis=0.40x
+[rate] sim=303.3s parede=760.0s razao=0.40x quadros=9477 fis=303.3s passos=75818 razao_fis=0.40x
+[rate] sim=311.2s parede=780.0s razao=0.40x quadros=9725 fis=311.2s passos=77802 razao_fis=0.40x
+[rate] sim=319.1s parede=800.1s razao=0.40x quadros=9971 fis=319.1s passos=79770 razao_fis=0.40x
+There was an error running python.

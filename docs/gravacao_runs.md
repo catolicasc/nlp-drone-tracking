@@ -970,18 +970,145 @@ Troca: `python scripts/lib/yamlset.py scenario.profile=c02` (e `=c01` para volta
 - O GT ganha `perfil_cenario` (perfil, raio, anel, distância real de cada vítima à decolagem, `fora_do_anel`) e
   `dist_decolagem_m` por vítima. Seed 7: 24,5 / 25,1 / 28,1 / 32,9 / 32,7 m, `fora_do_anel = []`.
 
-### Custo (headless, sem PX4, `RATE_LOG_S=20`, RTX 5090)
+### Custo (headless, `RATE_LOG_S=20`, RTX 5090)
 
 A carga externa da máquina variou entre as medições (a mesma configuração c01 deu 0,61× cedo e 0,43× depois, com
-outro programa usando a GPU); a comparação válida é a de execuções seguidas. Taxa sim/parede em regime (de 40 s a
-140 s de parede):
+outro programa usando a GPU; no smoke da #105 a mesma configuração c02 com anotador deu 0,45× e, uma hora depois,
+0,395×): a comparação válida é a de execuções **seguidas, alternando só `instances.enabled`** (mesmo cenário, seed 1,
+perfil c02, poses dos pedestres ligadas, `hz: 0`). Medida do smoke da #105 (`runs/c02_smoke_gt/`, `[rate]` dos logs do Isaac
+em `logs/`; razão = Δsim/Δparede em regime, de 20 s ao fim da janela):
 
-| Configuração | razão sim/parede |
+| Par (mesma sessão) | Configuração | anotador desligado | anotador ligado | efeito do anotador |
+| --- | --- | ---: | ---: | ---: |
+| 1. sem PX4, drone parado, 300 s, A-B-A-B | só Isaac + câmera + poses | 0,541× / 0,538× | 0,504× / 0,511× | **−5,9 %** (média 0,540× → 0,508×) |
+| 2. PX4 + MAVROS + agente `varredura_fixa` + gravador, missões de 40–63 s | missão real (decolar, 2–6 passos, pousar) | 0,450× / 0,450× (runs 003, 004) | 0,452× / 0,457× (runs 001, 002) | **+0,6 %** (dentro do ruído: ±0,005) |
+| 3. PX4 + MAVROS ociosos (sem voo, sem agente) | anotador desligado | 0,544× (220–440 s do log `px4_off_b`) | — (a sessão `px4_on_d` teve 2 voos, 0,503×: não comparável) | não isolado |
+
+Leituras: (i) o anotador custa ≈ 6 % da taxa quando só o Isaac roda e **nada mensurável** com o agente ativo (a taxa da missão
+é dominada pelo agente + YOLO + gravador: 0,45× nas duas variantes); (ii) PX4 + MAVROS ociosos não custam (0,544× contra 0,538–
+0,541× sem PX4); (iii) a deriva da máquina (0,45× → 0,395× na mesma configuração, ver acima) é **maior** que qualquer efeito do
+anotador, então a taxa de referência da c02 em missão é **≈ 0,40–0,45×** (um orçamento de 600 s de simulação = 22–25 min de parede),
+não ≥ 0,5×.
+
+**Correção (#105, achado 4).** A frase anterior "o anotador e as poses não derrubam a taxa de forma mensurável (≥ 0,5× em
+todas as execuções)" estava **errada**: o par c02 da tabela antiga (0,43× e 0,42×) ficava abaixo de 0,5×, e a linha de 0,59×
+comparava com um controle c01 de outra janela (0,61×, perfil diferente). O que está medido acima: ≈ −6 % do anotador sem PX4,
+≈ 0 com agente, e **nenhuma configuração com PX4 + agente chega a 0,5×** (0,395–0,457×). A tabela antiga, mantida só como
+histórico (carga da máquina variável, perfis diferentes entre linhas):
+
+| Configuração (histórico) | razão sim/parede |
 | --- | --- |
 | c01, sem anotador nem poses (controle) | 0,61× (cedo) / 0,43× (com a máquina carregada) |
 | c02, só poses (anotador desligado) | 0,43× |
-| c02, anotador a 15 Hz + poses | 0,42× (−2 % sobre o controle da mesma janela) |
-| c02, anotador a cada quadro (padrão) + poses, janela limpa | 0,59× (controle cedo: 0,61×, −3 %) |
+| c02, anotador a 15 Hz + poses | 0,42× |
+| c02, anotador a cada quadro (padrão) + poses, janela limpa | 0,59× (controle c01 cedo: 0,61×) |
 
-O anotador e as poses não derrubam a taxa de forma mensurável (≥ 0,5× em todas as execuções). Conferência rápida do GT
-dinâmico: `scripts/v2_gt_dinamico_check.sh --segundos 20` no WSL (taxas, pareamento de carimbos, classes, pedestres).
+Conferência rápida do GT dinâmico: `scripts/v2_gt_dinamico_check.sh --segundos 20` no WSL (taxas, pareamento de carimbos, classes,
+pedestres); o smoke completo da #105 está na seção seguinte.
+
+### Smoke no Isaac: alinhamento do GT por quadro (#105)
+
+Ambiente: Isaac 6.2 headless, `cenario_deslizamento`, perfil `c02`, seed 1 (`runs/c02_smoke_gt/sim.yaml.smoke`; só difere do
+`sim.yaml` do repositório em `scenario.profile: c02` e `people.seed`/`people.victims.seed: 1`, que **não** entram no
+repositório: a c02 troca o perfil por `scripts/lib/yamlset.py scenario.profile=c02` e o c01 continua reproduzível). Voo roteirizado
+sem agente (`scripts/v2_voo_gt.sh --preset giro`: decola a 6 m em OFFBOARD e gira 360° em passos de 45°), `scripts/v2_gt_dinamico_check.py`
+escutando `image_raw`, `/drone/camera/instances`, `/people/poses`, `/clock` e a pose do MAVROS. Relatório consolidado, overlays e
+números completos em `runs/c02_smoke_gt/relatorio.md`.
+
+- **Render product explícito 960×540.** O anotador ligou em `/Render/OmniverseKit/HydraTextures/Replicator` (resolução conferida
+  contra `sensors.camera.width/height`); `image_raw` e instâncias chegam **na mesma contagem** (2637 imagens, 2636 mensagens de instâncias
+  em 150 s); o carimbo da instância é idêntico em ns ao da imagem em 2608/2636 e a 1 ns nos outros 28; o `/clock` = carimbo da imagem (≤ 1 µs) em 2636/2637.
+- **Caixa sobre os pixels (inspeção visual dos overlays, 3 dos 16 PNGs em `runs/c02_smoke_gt/overlay/`):** as caixas vermelhas (vítima)
+  e azuis (pedestre) cobrem os alvos; a cruz magenta é a projeção independente (pose do PX4 + GT + modelo da câmera).
+- **Erro do centro (caixa publicada − projeção independente), mediana em px, por base de tempo da pose:**
+
+| Pose do MAVROS | pedestre (n) | pedestre, melhor deslocamento temporal | vítima (n) | Δt pose-imagem |
+| --- | ---: | ---: | ---: | --- |
+| `use_sim_time:=true` (carimbo em simulação), giro 150 s | **12,5 px** (807; p90 28,0; drone parado 11,8 px, n = 618) | **10,2 px** a −0,4 s | 26,9 px (945; p90 41,1) | mediana 0,000 s, p90 0,000, máx 0,096 s (`origem`) |
+| `use_sim_time:=false` (parede), giro 190 s | 16,4 px (808; p90 38,4; parado 15,7 px) | **15,8 px** a −0,1 s | 29,4 px (946; p90 41,3) | `recepcao`: mediana 0,011 s, p90 0,025, máx 0,063 (informativa) |
+| `use_sim_time:=false` (parede), giro 330 s | 26,2 px (790; p90 38,7) | 23,9 px a +0,3 s | 24,9 px (810; p90 51,5) | `recepcao`: mediana 0,012 s, p90 0,028, máx 0,145; 34 quadros sem pose |
+
+  A curva do erro contra o deslocamento temporal é plana (10,2–12,5 px em sim; 15,8–19,9 px em parede): o resíduo é **geométrico**, não de
+  tempo. 10–12 px a 26 m equivalem a ≈ 0,35 m no mundo (≈ meia largura de um pedestre). O erro da **vítima** (≈ 27 px ≈ 0,85 m a 26 m,
+  viés `du` ≈ +23 px contra −1 px do pedestre) é maior e **de sinal diferente**: compatível com o ponto do GT da vítima não ser o centro do
+  corpo visível (o corpo deitado tem ≈ 1,7 m); **não investigado**. O viés de `du` também depende do yaw da pose (de −19 a +34 px
+  entre as faixas de 45° do giro), o que indica erro de yaw/montagem da câmera na pose do PX4, não do anotador; o verificador passou a
+  gravar o **erro relativo pedestre − vítima no mesmo quadro** (a mesma pose nos dois, o erro de pose sai da diferença) para
+  separar as duas causas no próximo smoke.
+- **Alvos em movimento.** `/people/poses` 1,17 Hz de parede (passo mediano 0,48 s de simulação), 10 pedestres distintos, deslocamentos máximos de 10,6 a
+  24,3 m no giro; classes vistas: `vitima` 966 e `pedestre` 1451 detecções em 945 quadros, **339 quadros com as duas classes juntas**.
+- **Sem PX4** (drone parado no spawn; `sem_px4_check.json`): 459 quadros com instâncias em 30 s, nenhuma detecção no campo de visão da
+  decolagem (o campo não tem alvo): o verificador reprova por exigir as duas classes, como esperado; serve só à conferência dos carimbos.
+- **Cobertura `gt_por_frame` das missões gravadas** (agente `varredura_fixa`, gravador novo por missão):
+
+| run | anotador | analisados | casados | expirados | perdidos | reinícios | classe da confirmação |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 001, 002 (MAVROS parede) | ligado | 6 / 6 | 6 / 6 | 0 | 0 | 0 | por instância (IoU 0,87–0,91), `pedestre` = falso positivo |
+| 003, 004 (MAVROS parede) | desligado | 2 / 1 | 0 | 2 / 1 | 0 | 0 | `nao_verificavel` (`sem_gt_por_frame` → projeção → `pose_nao_associada`) |
+| 005, 006 (MAVROS sim) | ligado | 2 / 3 | 2 / 3 | 0 | 0 | 0 | por instância (IoU 0,91–0,93), `pedestre` = falso positivo |
+
+  100 % dos quadros analisados com o anotador ligado casaram (11/11); com ele desligado (c01) 100 % expiram, como projetado. As runs 003 e
+  004 mostram o problema da #106 em manifest real: sem GT por quadro, a projeção cai em `nao_verificavel` porque a pose está em parede.
+
+### Base de tempo da pose: `use_sim_time` no MAVROS (#106)
+
+**Conclusão: VIÁVEL** (opção (a) da #106). Com `MAVROS_USE_SIM_TIME=true` a pose entra na mesma base do quadro e o fallback por projeção deixa
+de ser sempre `nao_verificavel`; nada se degradou no MAVROS/PX4 nas duas sessões voadas em `true` (`pc2` e `sm`).
+
+**Cuidado de implementação.** O `px4.launch` do pacote `mavros` **não tem** o argumento `use_sim_time`: `ros2 launch mavros px4.launch use_sim_time:=true` é
+ignorado em silêncio e o nó sobe com `false` (verificado com `ros2 param get` no smoke; ver o comentário do launch). `config/mavros_px4.launch`
+repassa o parâmetro ao `<node>` e `scripts/run_mavros_px4.sh` o usa; `ros2 param get /mavros/mavros use_sim_time` → `True` confere. Padrão
+continua `false` (`MAVROS_USE_SIM_TIME=true ./scripts/v2_start_mavros.sh` liga); **a campanha c02 deve exportá-lo**. Os demais nós do projeto
+seguem em `use_sim_time:=false` (ver `scripts/lib/env.sh`).
+
+| Medida | `false` (parede) | `true` (simulação) |
+| --- | --- | --- |
+| Base do carimbo da pose (`mavros_base`) | `parede` em 2760/2760 e 4529/4529 | `simulacao` em 2528/2528 |
+| Δt pose − imagem | só por recepção: mediana 0,011–0,012 s (n = 2846, 4718) | **mediana 0,000 s, p90 0,000, máx 0,096 s; 2637/2637 dentro de 0,1 s** |
+| `associacao=origem` (regra do agente, `associar_pose_ao_quadro`) | **0/2877 e 0/4752** (0 %; `base temporal distinta`) | **2634/2637 = 99,89 %** (3 sem pose anterior ao 1º quadro) |
+| `associacao` nos manifests de missão | `indisponivel` em 4/4 (runs 001–004) | `origem` em 2/2 (runs 005 e 006; `pose_dt_s` 0,004 e 0,008 s) |
+| Conjunto de postura (651 caixas, pose 6-DoF) | — | `associacao=origem`, `base_origem=simulacao` em 651/651 |
+| Último carimbo da pose − `/clock` | — | −0,032 s |
+| Taxa da pose (pose/imagem) | 14,5 Hz / 15,1 Hz = 0,96 | 16,9 Hz / 17,6 Hz = 0,96 (igual: o `/clock` não altera o fluxo) |
+
+Estabilidade (logs do MAVROS e do PX4 SITL de cada sessão, copiados para `runs/c02_smoke_gt/logs/{mavros,px4sitl}_*.out`):
+
+| Sessão | `use_sim_time` | `HEARTBEAT` | timeouts / perdas | `TM: Time jump` | PX4: armar → decolar → pousar → desarmar por pouso | falhas de failsafe |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pa` (≈ 14 min) | false | ok | 0 | 16 | 4 → 4 → 4 → 3 (a 4ª interrompida ao derrubar a sessão) | 0 |
+| `pb` (≈ 7 min) | false | ok | 0 | 8 | 4 → 4 → 4 → 4 | 0 |
+| `pd` (≈ 5 min) | false | ok | 0 | 5 | 2 → 2 → 2 → 2 (2 `poll timeout` do lockstep) | 0 |
+| `pc2` (≈ 19 min) | **true** | ok | 0 | 23 | 3 → 3 → 3 → 3 (PX4 `pc`) | 0 |
+| `sm` (≈ 14 min) | **true** | ok | 0 | 0 | 4 → 4 → 4 → 4 | 0 |
+
+`TM: Time jump detected` é a ressincronização de relógio do MAVROS com o FCU: 1,1/min com `false` e 0,7/min com `true` (23 em ≈ 33 min), sem
+relação com a base. Em `true` voaram: 3 ciclos na sessão `pc2` (giro a 6 m do check e coleta de postura) e, na `sm`, 2 missões `varredura_fixa` pelo agente (decolar,
+varrer a 3 e 6 m, `land`, `complete_task`; `armed:false` ao fim de cada uma), 1 voo de giro a 3 m e 1 missão híbrida (decolar 5 m, `goto_relative`,
+`safe_abort` → AUTO.RTL aceito e pouso; **sem gravador**, ver o relatório): armar, OFFBOARD, decolar e pousar funcionaram em todos. Ressalvas:
+(i) logo depois do `HEARTBEAT` o `/mavros/state` ainda mostrou `connected: false` no `/clock` 16 s e `true` no 35 s (≈ 45 s de parede a 0,4×) com `true`
+(sem medida equivalente com `false`); os scripts já esperam `armed:false` antes de cada missão e isso é coberto; (ii) a razão sim/parede **não** foi isolada (a sessão `sm`
+rodou a 0,395× contra 0,45× antes, já nos primeiros 120 s, antes das missões: deriva da máquina, não do MAVROS); (iii) não houve missão
+com VLM hospedado gravada em `true` (só a híbrida acidental, sem gravador), então o Δt e a taxa de `origem` de uma missão híbrida
+completa ficam para o lote de fumaça da c02.
+
+### Continuidade do `/clock` entre missões do mesmo boot (#112)
+
+Seis missões em três boots do Isaac (001+002, 003+004 e 005+006: um boot por par): `config.clock.regressoes = 0` e
+`clock.problema = ''` em **6/6**, `anomalias.recuo_clock = []` em 6/6, `deteccao.gt_por_frame.reinicios = 0` em 6/6. O `/clock` é
+contínuo entre as missões do mesmo boot (carimbos do GT: 001 termina em 346,1 s de simulação e 002 começa em 386,2 s; 005 termina em 63,8 s e
+006 começa em 97,0 s), sem recuo: **não houve recuo para exercitar `recuo_clock`**. `reinicios = 0` é o esperado porque `scripts/win/campanha.sh` e
+`missao.sh` relançam o gravador por missão (a garantia de código da #112 só aparece num gravador reutilizado; coberta por
+`tests/test_epoca_pareamento_112.py`, não pelo smoke).
+
+### `range_down` e a malha do terreno (épico #43, item A6)
+
+O raio único para baixo **atravessa a malha quando o corpo do drone está encostado no solo** (z local < ≈ 0,15–0,2 m): em repouso e nos
+últimos centímetros do pouso o sensor devolve **1,06 m** (e 1,07–1,14 m no primeiro segundo de decolagem, z < ≈ 0,1 m), não ≈ 0,1–0,2 m. No ar o sensor acompanha o
+solo: a diferença `range − z` tem mediana 0,00–0,01 m por run (p5 de −0,24 a −0,02 m e p95 de +0,05 a +0,10 m; n = 1138 leituras acima de 2,5 m nas 4 missões 001–004) e
+0 leituras não finitas em 2404. Voo `giro` a 3 m (`logs/voo_giro_pouso_simtime.out`, pouso em AUTO.LAND): `range/z` = 0,25/0,20 m a 4,5 s do
+início do pouso e **1,12/0,01 m** a 4,8 s, depois 1,06 m constante até desarmar (8,1 s de simulação). **Não bloqueia pouso nem guarda de altura**:
+(i) nenhum código consome `range_down` para decidir (a guarda de altura é `clamp(z, min_alt_m, max_alt_m)` do setpoint, `ros_tools.py`; o pouso
+é do detector de pouso do PX4; `range_down` só é gravado e resumido em `seguranca.agl_min_m`); (ii) PX4 desarmou por pouso em 16 de 17 ciclos
+dos logs (o 17º, em `pa`, foi interrompido ao derrubar a sessão), `setpoints_recusados = 0` e `setpoints_clampados = 0` nas 6 runs; (iii) o `agl_min_m` do manifest
+ignora leituras < 0,3 m e a leitura espúria de 1,06 m não o afeta (0,30–0,40 m nas 6 runs). Se algum dia a guarda passar a usar `range_down`,
+tratar leitura > `z` + 0,5 m com `z` < 0,3 m como solo (ou ignorar o sensor abaixo de 0,3 m).

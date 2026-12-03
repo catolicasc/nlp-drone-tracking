@@ -1,0 +1,132 @@
+==> Oracle Vision V2: PX4 SITL
+    PX4_PATH=/home/luiz/PX4-Autopilot
+    PX4_SIM_MODEL=gazebo-classic_iris  PX4_SIM_HOSTNAME=172.30.160.1 (TCP 4560)
+    instância=0  rootfs=/home/luiz/PX4-Autopilot/build/px4_sitl_default/rootfs
+    MAVROS (link onboard): udp://:14540@127.0.0.1:14580   GCS/QGC: UDP 18570 / broadcast 14550
+    Aguarde 'Simulator connected on TCP port 4560' e 'Ready for takeoff!'
+
+INFO  [px4] instance: 0
+
+______  __   __    ___ 
+| ___ \ \ \ / /   /   |
+| |_/ /  \ V /   / /| |
+|  __/   /   \  / /_| |
+| |     / /^\ \ \___  |
+\_|     \/   \/     |_/
+
+px4 starting.
+
+INFO  [px4] startup script: /bin/sh etc/init.d-posix/rcS 0
+INFO  [init] found model autostart file as SYS_AUTOSTART=10015
+INFO  [param] selected parameter default file parameters.bson
+INFO  [param] importing from 'parameters.bson'
+INFO  [parameters] BSON document size 404 bytes, decoded 404 bytes (INT32:14, FLOAT:6)
+INFO  [param] selected parameter backup file parameters_backup.bson
+INFO  [dataman] data manager file './dataman' size is 7866640 bytes
+etc/init.d-posix/rcS: 39: [: Illegal number: 
+INFO  [init] PX4_SIM_HOSTNAME: 172.30.160.1
+INFO  [simulator_mavlink] using TCP on remote host 172.30.160.1 port 4560
+WARN  [simulator_mavlink] Please ensure port 4560 is not blocked by a firewall.
+INFO  [simulator_mavlink] Resolved host '172.30.160.1' to address: 172.30.160.1
+INFO  [simulator_mavlink] Waiting for simulator to accept connection on TCP port 4560
+INFO  [simulator_mavlink] Simulator connected on TCP port 4560.
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [simulator_mavlink] poll timeout 0, 25
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running
+ERROR [px4] PX4 server not running

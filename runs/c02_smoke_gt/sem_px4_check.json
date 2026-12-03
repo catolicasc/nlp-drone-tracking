@@ -1,0 +1,195 @@
+{
+  "janela_s": 30.0,
+  "gt": "ground_truth_cenario_deslizamento_1.json",
+  "drone_spawn": [
+    0.0,
+    0.0,
+    0.16999999999999998
+  ],
+  "pose_fonte": "estatica",
+  "frame_wh": [
+    960,
+    540
+  ],
+  "resolucao_esperada": [
+    960,
+    540
+  ],
+  "bases_de_tempo": {
+    "imagens": 458,
+    "clock_msgs": 459,
+    "mavros_msgs": 0,
+    "mavros_base": {},
+    "clock_menos_imagem_s": {
+      "n": 458,
+      "mediana": 0.0,
+      "p90": 0.0,
+      "max": 0.03200000000000003,
+      "mediana_assinada": 0.0,
+      "identicos_1us": 457,
+      "n_total": 458
+    },
+    "clock_menos_poses_s": {
+      "n": 30,
+      "mediana": 0.003999999999997783,
+      "p90": 0.004999999999999005,
+      "max": 0.005000000000002558,
+      "mediana_assinada": 0.003999999999997783
+    }
+  },
+  "classes_vistas": {},
+  "quadros_com_duas_classes": 0,
+  "quadros_com_deteccao": 0,
+  "quadros_total": 459,
+  "erros": {
+    "associacao": {
+      "estatica": 459
+    },
+    "dt_pose_s": {
+      "n": 459,
+      "mediana": 0.0,
+      "p90": 0.0,
+      "max": 0.0
+    },
+    "pedestre": {
+      "dist_px": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "rel_altura": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "du_mediana": null,
+      "dv_mediana": null,
+      "profundidade_m": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      }
+    },
+    "vitima": {
+      "dist_px": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "rel_altura": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "du_mediana": null,
+      "dv_mediana": null,
+      "profundidade_m": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      }
+    },
+    "pedestre_iou_aprox": {
+      "n": 0,
+      "mediana": null,
+      "p90": null,
+      "max": null
+    },
+    "varredura_s": {
+      "-0.6": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "-0.5": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "-0.4": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "-0.3": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "-0.2": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "-0.1": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "0.0": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "0.1": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "0.2": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "0.3": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "0.4": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "0.5": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      },
+      "0.6": {
+        "n": 0,
+        "mediana": null,
+        "p90": null,
+        "max": null
+      }
+    },
+    "melhor_deslocamento_s": null
+  },
+  "overlays": [],
+  "classes_exigidas": [
+    "vitima",
+    "pedestre"
+  ],
+  "classes_faltando": [
+    "vitima",
+    "pedestre"
+  ]
+}

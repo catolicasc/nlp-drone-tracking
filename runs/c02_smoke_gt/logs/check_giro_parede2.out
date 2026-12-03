@@ -1,0 +1,39 @@
+== janela de 190 s ==
+image_raw: 2877 msgs (15.14 Hz de parede)
+/drone/camera/instances: 2877 msgs (15.14 Hz de parede), 2732 deteccoes em 794 msgs nao vazias
+  carimbo identico (ns) ao de um image_raw: 2848/2876 na janela das imagens; os outros 28 a 1..1 ns do mais proximo
+  1os carimbos image_raw   (s): 206.568 206.600 206.632 206.664 206.696 206.728 206.760 206.792 206.824 206.856 206.888 206.920
+  1os carimbos instances   (s): 206.536 206.568 206.600 206.632 206.664 206.696 206.728 206.760 206.792 206.824 206.856 206.888
+  frame_id: ['drone_camera']  classes: {'vitima': 966, 'pedestre': 1766}  prims distintos: 15
+  amostra: /World/Victims/victim_1 classe=vitima vis=1.00 bbox=(3,68) 6x7px
+  amostra: /World/Victims/victim_1 classe=vitima vis=1.00 bbox=(11,66) 22x13px
+  amostra: /World/Victims/victim_1 classe=vitima vis=1.00 bbox=(18,62) 35x15px
+  amostra: /World/Victims/victim_1 classe=vitima vis=1.00 bbox=(24,59) 48x16px
+  amostra: /World/Victims/victim_1 classe=vitima vis=1.00 bbox=(29,56) 58x15px
+/people/poses: 191 msgs (1.01 Hz de parede), 0 com formato invalido
+  t_sim 205.47..297.03 s; passo mediano 0.48 s
+  pedestres distintos: 10; deslocamento maximo (m): pedestrians_0=18.9, pedestrians_1=9.9, pedestrians_2=20.5, pedestrians_3=20.4, pedestrians_4=20.2, pedestrians_5=14.3, pedestrians_6=19.7, pedestrians_7=25.6, pedestrians_8=15.9, pedestrians_9=16.1
+== verificacao de GT por quadro (#105) ==
+ground truth: ground_truth_cenario_deslizamento_1.json; drone_spawn=(0.0, 0.0, 0.17); pose da camera: mavros; image_raw (960, 540)
+quadros com instancias: 2877; com deteccao: 794; com vitima E pedestre juntos: 494; classes: {'vitima': 966, 'pedestre': 1766}
+  base de tempo imagens: 2877
+  base de tempo clock_msgs: 2878
+  base de tempo mavros_msgs: 2760
+  base de tempo mavros_base: {'parede': 2760}
+  base de tempo clock_menos_imagem_s: {'n': 2877, 'mediana': 0.0, 'p90': 0.0, 'max': 0.031999999999982265, 'mediana_assinada': 0.0, 'identicos_1us': 2876, 'n_total': 2877}
+  base de tempo clock_menos_poses_s: {'n': 191, 'mediana': 0.00899999999998613, 'p90': 0.01300000000000523, 'max': 0.014000000000010004, 'mediana_assinada': 0.00899999999998613}
+  base de tempo mavros_base_dominante: parede
+  base de tempo associacao_agente: {'origem': 0, 'indisponivel': 2877, 'n': 2877, 'taxa_origem': 0.0, 'motivos': {'base temporal distinta': 2877}}
+  base de tempo pose_ultimo_carimbo_menos_clock_s: None
+  base de tempo mavros_taxa_hz_parede: 14.543260758939981
+associacao da pose por quadro: {'sem_pose': 31, 'recepcao': 2846}; |dt| pose-quadro: n=2846, mediana 0.011 s, p90 0.025, max 0.063
+  (pedestre) so com o drone quase parado (<= 1 grau de yaw em +-3 amostras): n=618, mediana 15.7 px, p90 36.8, max 44.2; vies du=7.670005483427673 dv=-4.508297469243601
+erro do centro da caixa (pedestre): n=808, mediana 16.4 px, p90 38.4, max 94.6; relativo a altura da caixa: n=808, mediana 0.23 , p90 0.42, max 2.14; vies du=6.718684778004473 dv=-4.483869116715738; profundidade n=808, mediana 15.1 m, p90 27.2, max 36.2
+  (vitima) so com o drone quase parado (<= 1 grau de yaw em +-3 amostras): n=741, mediana 29.5 px, p90 40.3, max 46.5; vies du=22.497608752285714 dv=4.629242345808819
+erro do centro da caixa (vitima): n=946, mediana 29.4 px, p90 41.3, max 103.2; relativo a altura da caixa: n=946, mediana 2.14 , p90 3.72, max 11.50; vies du=20.517536409916772 dv=4.609911797401153; profundidade n=946, mediana 26.3 m, p90 32.9, max 33.2
+IoU aproximado (caixa justa x prisma ideal 0,5x1.75 m, pedestre): n=808, mediana 0.18 , p90 0.56, max 0.87
+varredura de deslocamento temporal das poses dos pedestres (mediana do erro px por deslocamento):
+  -0.6s=19.9  -0.5s=18.2  -0.4s=17.0  -0.3s=16.7  -0.2s=16.5  -0.1s=15.8  +0.0s=16.4  +0.1s=16.8  +0.2s=17.6  +0.3s=18.7  +0.4s=19.0  +0.5s=19.0  +0.6s=18.4
+  melhor deslocamento: {'deslocamento_s': -0.1, 'mediana_px': 15.808836811291723}
+classes exigidas ['vitima', 'pedestre']: OK
+overlays em runs/c02_smoke_gt/overlay/px4_giro_mavros_parede: ['quadro_t00220.584_ns220584000000.png', 'quadro_t00225.320_ns225320000000.png', 'quadro_t00226.824_ns226824000000.png', 'quadro_t00229.832_ns229832000000.png', 'quadro_t00236.872_ns236872000000.png', 'quadro_t00239.880_ns239880000000.png', 'quadro_t00245.288_ns245288000000.png', 'quadro_t00246.792_ns246792000000.png']

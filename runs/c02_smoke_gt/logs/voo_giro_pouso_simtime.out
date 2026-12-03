@@ -1,0 +1,21 @@
+armed: false
+[voo-gt] decolou (6.7 s sim); 8 waypoints
+[voo-gt]   range_down no wp: 153 leituras, mediana 2.94 m (z local mediano 2.92 m; z - range = -0.02 m)
+[voo-gt] wp 1/8 (0.0, 0.0, 3.0) yaw 0: chegou em 0.0 s sim, espera 5 s; t_sim=272.4
+[voo-gt]   range_down no wp: 151 leituras, mediana 3.00 m (z local mediano 2.99 m; z - range = -0.01 m)
+[voo-gt] wp 2/8 (0.0, 0.0, 3.0) yaw 45: chegou em 0.0 s sim, espera 5 s; t_sim=277.4
+[voo-gt]   range_down no wp: 155 leituras, mediana 3.00 m (z local mediano 3.00 m; z - range = -0.01 m)
+[voo-gt] wp 3/8 (0.0, 0.0, 3.0) yaw 90: chegou em 0.0 s sim, espera 5 s; t_sim=282.5
+[voo-gt]   range_down no wp: 154 leituras, mediana 3.00 m (z local mediano 3.00 m; z - range = -0.00 m)
+[voo-gt] wp 4/8 (0.0, 0.0, 3.0) yaw 135: chegou em 0.0 s sim, espera 5 s; t_sim=287.5
+[voo-gt]   range_down no wp: 153 leituras, mediana 3.00 m (z local mediano 3.00 m; z - range = -0.01 m)
+[voo-gt] wp 5/8 (0.0, 0.0, 3.0) yaw 180: chegou em 0.0 s sim, espera 5 s; t_sim=292.5
+[voo-gt]   range_down no wp: 153 leituras, mediana 3.01 m (z local mediano 3.00 m; z - range = -0.01 m)
+[voo-gt] wp 6/8 (0.0, 0.0, 3.0) yaw 225: chegou em 0.0 s sim, espera 5 s; t_sim=297.5
+[voo-gt]   range_down no wp: 153 leituras, mediana 3.01 m (z local mediano 3.00 m; z - range = -0.01 m)
+[voo-gt] wp 7/8 (0.0, 0.0, 3.0) yaw 270: chegou em 0.0 s sim, espera 5 s; t_sim=302.6
+[voo-gt]   range_down no wp: 153 leituras, mediana 3.01 m (z local mediano 3.00 m; z - range = -0.01 m)
+[voo-gt] wp 8/8 (0.0, 0.0, 3.0) yaw 315: chegou em 0.0 s sim, espera 5 s; t_sim=307.6
+[voo-gt] range_down: 1681 leituras no voo, min 0.11 m, max 3.03 m, nao finitas 0; nos ultimos 8 s de pouso: min 0.11 m, ultima 1.06 m (z local 0.01 m)
+[voo-gt] range_down no pouso (t desde AUTO.LAND s: range m / z local m): 0.3: 2.99/2.99 0.6: 2.89/2.87 0.8: 2.72/2.66 1.1: 2.56/2.51 1.3: 2.42/2.35 1.6: 2.26/2.19 1.9: 2.06/2.00 2.2: 1.89/1.82 2.4: 1.71/1.64 2.7: 1.54/1.48 2.9: 1.36/1.29 3.2: 1.18/1.11 3.5: 1.00/0.94 3.7: 0.79/0.73 4.0: 0.61/0.54 4.3: 0.43/0.38 4.5: 0.25/0.20 4.8: 1.12/0.01 5.1: 1.06/-0.01 5.3: 1.06/0.02 5.6: 1.06/0.03 5.9: 1.06/0.03 6.2: 1.06/0.03 6.4: 1.06/0.03 6.7: 1.06/0.03 7.0: 1.06/0.03 7.3: 1.06/0.02 7.6: 1.06/0.02 7.8: 1.06/0.02 8.1: 1.06/0.02
+[voo-gt] pouso: desarmou em 8.1 s sim; voo 55.0 s sim / 134.2 s parede = 0.41x
