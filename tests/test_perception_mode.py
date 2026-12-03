@@ -22,6 +22,7 @@ pytest.importorskip("mavros_msgs")
 
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.ros_tools import V2RosTools  # noqa: E402
+from v2_vlm_drone.vlm_client import VlmClient  # noqa: E402
 
 
 class _State:
@@ -49,6 +50,9 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
     t._search_timeout_sec = 180.0
     t._min_battery_pct = 15.0
     t.setpoints_clamped = 0
+    t._last_statustext = ""
+    t._statustext_history = []
+    t._min_alt_m, t._max_alt_m, t._max_radius_m = 0.5, 10.0, 15.0
     t._task_done = False
     t._task_result = None
     t.calls = {"yolo": 0, "vlm": 0}
@@ -72,7 +76,7 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
 def test_hybrid_chama_vlm_so_com_candidato_yolo():
     t = make_tools("hybrid", yolo_found=True, vlm_found=True)
     r = t._perceive_person("mulher de azul")
-    assert r["found"] and r["vlm_confirmed"] and r["backend"] == "hybrid"
+    assert r["found"] and r["vlm_confirmed"] and r["backend"] == "yolo+vlm" and r["perception_mode"] == "hybrid"
     assert t.calls == {"yolo": 1, "vlm": 1}
     t2 = make_tools("hybrid", yolo_found=False, vlm_found=True)
     r2 = t2._perceive_person()
@@ -88,14 +92,14 @@ def test_hybrid_vlm_rejeita_candidato():
 def test_yolo_only_nunca_chama_vlm_mesmo_com_confirm_vlm():
     t = make_tools("yolo_only", yolo_found=True, vlm_found=False)
     r = t._perceive_person("x", confirm_vlm=True)
-    assert r["found"] is True and r["vlm_confirmed"] is False and r["backend"] == "yolo_only"
+    assert r["found"] is True and r["vlm_confirmed"] is False and r["backend"] == "yolo" and r["perception_mode"] == "yolo_only"
     assert r["confidence"] == "high" and t.calls == {"yolo": 1, "vlm": 0}
 
 
 def test_vlm_only_nunca_chama_yolo():
     t = make_tools("vlm_only", yolo_found=False, vlm_found=True)
     r = t._perceive_person("homem de chapéu")
-    assert r["found"] and r["vlm_confirmed"] and r["backend"] == "vlm_only" and "yolo" not in r
+    assert r["found"] and r["vlm_confirmed"] and r["backend"] == "vlm" and r["perception_mode"] == "vlm_only" and "yolo" not in r
     assert r["description"] == "vlm:homem de chapéu"
     assert t.calls == {"yolo": 0, "vlm": 1}
 
@@ -119,7 +123,7 @@ def test_modo_invalido_e_aliases():
 def test_scan_for_people_por_modo(mode, yolo_found, vlm_found, esperado, chamadas):
     t = make_tools(mode, yolo_found=yolo_found, vlm_found=vlm_found)
     r = json.loads(t.scan_for_people({"sweeps": 1, "step_deg": 45}))
-    assert r["ok"] and r["found"] is esperado and r["backend"] == t.perception_mode
+    assert r["ok"] and r["found"] is esperado and r["perception_mode"] == t.perception_mode
     assert t.calls == chamadas
     assert len(r["observations"]) == (1 if esperado else 8)
 
@@ -143,7 +147,7 @@ def test_search_for_target_yolo_only_nao_confirma_sem_deteccao():
 def test_detect_person_in_frame_respeita_modo():
     t = make_tools("vlm_only", yolo_found=False, vlm_found=True)
     r = json.loads(t.detect_person_in_frame({}))
-    assert r["found"] and r["backend"] == "vlm_only" and "pose" in r
+    assert r["found"] and r["backend"] == "vlm" and r["perception_mode"] == "vlm_only" and "pose" in r
     t = make_tools("hybrid", yolo_found=True, vlm_found=False, confirm_env=True)
     r = json.loads(t.detect_person_in_frame({"confirm_vlm": False}))
     assert r["found"] is True and r["vlm_confirmed"] is False and t.calls["vlm"] == 0
@@ -240,3 +244,141 @@ def test_orcamento_de_tempo_na_base_simulada_e_teto_de_parede():
     assert "teto de parede" in t.deadline_exceeded()[1]
     ok, motivo = t._safety_check(_t.monotonic())
     assert ok is False and motivo.startswith("timeout_tempo")
+
+
+# ---------------------------------------------------------------- isolamento no dispatcher (issue #34)
+CONTRATO = {"ok", "found", "vlm_confirmed", "perception_mode", "backend"}
+
+
+class _VlmEspia:
+    """VlmClient falso: registra cada chamada (tipo) e responde conforme `resposta`."""
+
+    def __init__(self, resposta='{"found": true, "confidence": "high", "description": "pessoa"}'):
+        self.resposta = resposta
+        self.chamadas: list[str] = []
+
+    def chat(self, messages, *, tools=None, temperature=0.2, kind="planejamento"):
+        self.chamadas.append(kind)
+        return {"choices": [{"message": {"role": "assistant", "content": self.resposta}}]}
+
+    assistant_message = staticmethod(VlmClient.assistant_message)
+
+
+def make_real_tools(mode: str, *, yolo_found=True, vlm_resposta=None, confirm_env=True, image=True):
+    """V2RosTools com o encadeamento REAL (execute -> tool -> _perceive_person -> _inspect_image -> cliente);
+    so o YOLO e o cliente VLM sao espioes, e ha uma imagem de verdade (2x2 rgb8)."""
+    from sensor_msgs.msg import Image
+
+    t = make_tools(mode, yolo_found=yolo_found, vlm_found=True, confirm_env=confirm_env)
+    del t._run_yolo_detection, t._vlm_person_confirmation  # volta aos metodos reais
+    t.calls = {"yolo": 0}
+    t._vlm = _VlmEspia(*([vlm_resposta] if vlm_resposta else []))
+    if image:
+        img = Image()
+        img.width, img.height, img.step, img.encoding = 2, 2, 6, "rgb8"
+        img.data = bytes(range(12))
+        t._last_image = img
+
+    def yolo(image=None):
+        t.calls["yolo"] += 1
+        if image is None and t._last_image is None:
+            return {"ok": False, "error": "sem imagem"}
+        return {"ok": True, "found": yolo_found, "count": int(yolo_found), "best": {"confidence": 0.8} if yolo_found else None}
+
+    t._run_yolo_detection = yolo
+    t._handlers = t._build_handlers()
+    return t
+
+
+def _chama_todas(t):
+    out = {}
+    for nome, args in (
+        ("inspect_camera", {"question": "onde estao as pessoas?"}),
+        ("detect_person_in_frame", {"confirm_vlm": True}),
+        ("scan_for_people", {"sweeps": 1, "step_deg": 120, "confirm_vlm": True}),
+        ("search_for_target", {"target_description": "homem de azul", "sweeps": 1, "step_deg": 120, "confirm_vlm": True}),
+    ):
+        out[nome] = json.loads(t.execute(nome, args))
+    return out
+
+
+def test_modos_isolam_backend_visual_no_dispatcher():
+    from v2_vlm_drone.tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
+
+    # --- yolo_only: zero chamadas visuais ao VLM, inclusive via inspect_camera
+    t = make_real_tools("yolo_only")
+    r = _chama_todas(t)
+    assert t._vlm.chamadas == [] and t.calls["yolo"] > 0
+    assert r["inspect_camera"]["ok"] is False and r["inspect_camera"]["blocked"] is True
+    for nome in ("detect_person_in_frame", "scan_for_people", "search_for_target"):
+        assert r[nome]["found"] is True and r[nome]["vlm_confirmed"] is False and r[nome]["backend"] == "yolo", nome
+    # o modelo nem enxerga a tool nos schemas nem no prompt
+    assert "inspect_camera" not in {x["function"]["name"] for x in tool_schemas("yolo_only")}
+    assert "inspect_camera" not in json_tool_protocol_prompt("yolo_only")
+    assert "inspect_camera" not in system_prompt("yolo_only") and "yolo_only" in system_prompt("yolo_only")
+    assert "inspect_camera" in {x["function"]["name"] for x in tool_schemas("hybrid")}
+    assert "inspect_camera" in system_prompt("hybrid")
+    # defesa em profundidade: mesmo chamando o backend direto, nada chega ao VLM
+    assert t._inspect_image("q")["ok"] is False and t._vlm.chamadas == []
+
+    # --- vlm_only: zero chamadas ao YOLO; todas as chamadas do VLM sao de visao
+    t = make_real_tools("vlm_only", yolo_found=False)
+    r = _chama_todas(t)
+    assert t.calls["yolo"] == 0 and t._vlm.chamadas and set(t._vlm.chamadas) == {"visao"}
+    for nome in ("detect_person_in_frame", "scan_for_people", "search_for_target"):
+        assert r[nome]["backend"] == "vlm" and r[nome]["perception_mode"] == "vlm_only" and r[nome]["vlm_confirmed"] is True
+    assert r["inspect_camera"]["ok"] is True
+    # a memoria do agente cita a origem real, nunca "YOLO" em vlm_only
+    memoria = " ".join(map(str, t._memory.findings)) if hasattr(t._memory, "findings") else t._memory.summary()
+    assert "YOLO" not in memoria and "VLM" in memoria
+
+
+def test_hibrido_candidato_sem_confirmacao_e_found_string_false_nao_sao_confirmacao():
+    # confirm_vlm=false: candidato YOLO, sem chamada VLM, nao confirmado pelo backend do c01
+    t = make_real_tools("hybrid")
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": False}))
+    assert r["found"] is True and r["vlm_confirmed"] is False and r["backend"] == "yolo"
+    assert r["candidato_sem_confirmacao"] is True and t._vlm.chamadas == []
+    from v2_vlm_drone.run_manifest import elegibilidade
+    assert elegibilidade(r, "hybrid", 0.5)[0] is False
+
+    # VLM responde {"found": "false"} (string): nao confirma
+    t = make_real_tools("hybrid", vlm_resposta='{"found": "false", "description": "so uma sombra"}')
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": True}))
+    assert r["found"] is False and r["vlm_confirmed"] is False and r["backend"] == "yolo+vlm"
+    assert t._vlm.chamadas == ["visao"]
+
+    # confirmacao real: elegivel
+    t = make_real_tools("hybrid")
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": True}))
+    assert r["found"] and r["vlm_confirmed"] and elegibilidade(r, "hybrid", 0.5)[0] is True
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "yolo_only", "vlm_only"])
+def test_contrato_estavel_em_positivo_negativo_e_erro(mode):
+    positivo = make_real_tools(mode, yolo_found=True)
+    negativo = make_real_tools(mode, yolo_found=False, vlm_resposta='{"found": false, "description": "nada"}')
+    sem_imagem = make_real_tools(mode, image=False)
+    sem_imagem._last_image = None
+    nao_armado = make_real_tools(mode)
+    nao_armado._state.armed = False
+    saidas = []
+    for t, nome, args in (
+        (positivo, "detect_person_in_frame", {}), (negativo, "detect_person_in_frame", {}),
+        (sem_imagem, "detect_person_in_frame", {}),
+        (positivo, "scan_for_people", {"sweeps": 1, "step_deg": 120}), (negativo, "scan_for_people", {"sweeps": 1, "step_deg": 120}),
+        (positivo, "search_for_target", {"target_description": "x", "sweeps": 1, "step_deg": 120}),
+        (negativo, "search_for_target", {"target_description": "x", "sweeps": 1, "step_deg": 120}),
+        (negativo, "search_for_target", {}),  # erro: sem descricao
+        (nao_armado, "scan_for_people", {}),  # erro: nao armado
+        (nao_armado, "search_for_target", {"target_description": "x"}),
+    ):
+        r = json.loads(t.execute(nome, args))
+        saidas.append((nome, r))
+        assert CONTRATO <= set(r), (nome, sorted(r))
+        assert r["perception_mode"] == mode and isinstance(r["found"], bool) and isinstance(r["vlm_confirmed"], bool)
+        if r["ok"] is False:
+            assert r["found"] is False and r["vlm_confirmed"] is False and r.get("error")
+        for o in r.get("observations") or []:  # observacoes (inclusive as com erro) no mesmo formato
+            assert CONTRATO <= set(o), (nome, o)
+    assert any(r["ok"] is False for _, r in saidas) and any(r["found"] for _, r in saidas)

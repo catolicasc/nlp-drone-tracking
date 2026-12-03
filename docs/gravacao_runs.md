@@ -113,19 +113,34 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   longe das vítimas estáticas ficam `nao_verificavel` (regra provisória, issue #36); a
   alternativa completa é o app publicar as poses dos agentes IRA a 2 Hz.
 
-## Modo de percepção (`perception_mode`, issue #2)
+## Modo de percepção (`perception_mode`, issues #2 e #34)
 
 Parâmetro ROS do `v2_vlm_agent` (ou env `PERCEPTION_MODE`), fixado pelo
 operador por execução e registrado em `started`/`manifest.config.perception_mode`:
 
-| Modo | `detect_person_in_frame` / `scan_for_people` / `search_for_target` | Chamadas ao VLM |
-| --- | --- | --- |
-| `hybrid` (padrão) | YOLO em todo frame; com candidato, VLM confirma contra a descrição do alvo (`confirm_vlm` pode desligar por chamada) | só nos candidatos |
-| `yolo_only` | YOLO em todo frame; `found` = detecção com conf ≥ `YOLO_CONF`; VLM nunca é chamado | 0 |
-| `vlm_only` | YOLO desligado; VLM julga todo frame contra a descrição | 1 por frame |
+| Modo | `detect_person_in_frame` / `scan_for_people` / `search_for_target` | `inspect_camera` | Chamadas de **visão** ao VLM |
+| --- | --- | --- | --- |
+| `hybrid` (padrão) | YOLO em todo frame; com candidato, VLM confirma contra a descrição do alvo (`confirm_vlm=false` deixa só candidato, não pontuado) | disponível | só nos candidatos (+ `inspect_camera`) |
+| `yolo_only` | YOLO em todo frame; `found` = detecção com conf ≥ `YOLO_CONF`; o VLM nunca vê a imagem | **removida** dos schemas e do prompt JSON, **recusada** no dispatcher (`ok=false, blocked=true`) e no backend visual | **0** (run inválida se > 0) |
+| `vlm_only` | YOLO desligado; VLM julga todo frame contra a descrição | disponível | 1 por frame (+ `inspect_camera`) |
 
-Implementação: `V2RosTools._perceive_person` (`ros_tools.py`); testes em
-`tests/test_perception_mode.py`. Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
+**Planejamento × visão.** O laço do agente (escolher a próxima tool) usa o VLM como modelo de
+linguagem **sem imagem** em *todos* os modos, inclusive `yolo_only`: isso é o
+*planejador textual* e é contado à parte. `vlm.chamadas_planejamento` (sempre > 0 num
+agente) separa-se de `vlm.chamadas_visao` (tools que enviam a imagem). A comparação de
+percepção do c01 usa `chamadas_visao`; `yolo_only` isola a **percepção**, não o planejador.
+O baseline `varredura_fixa` não tem planejador: 0 chamadas de qualquer tipo.
+
+**Contrato das saídas de detecção** (positivo, negativo e erro, no nível da tool e em cada
+observação): `ok`, `found`, `vlm_confirmed`, `perception_mode` (modo **configurado**) e
+`backend` (o que **executou**: `yolo` | `yolo+vlm` | `vlm` | `null` se nada rodou). Em erro,
+`found=false`, `vlm_confirmed=false` e `error`. Candidato híbrido sem confirmação:
+`backend="yolo"`, `found=true`, `vlm_confirmed=false`, `candidato_sem_confirmacao=true`. A
+memória do agente cita a origem real (`YOLO`, `YOLO+VLM`, `VLM`).
+
+Implementação: `V2RosTools._perceive_person` / `execute` (`ros_tools.py`),
+`tool_defs.tool_schemas(perception_mode)`; testes em `tests/test_perception_mode.py`.
+Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
 
 ## Baseline `varredura_fixa` (issue #3)
 

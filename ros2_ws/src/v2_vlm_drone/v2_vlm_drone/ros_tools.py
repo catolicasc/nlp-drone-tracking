@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover
 from .evidence import save_search_evidence
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
+from .tool_defs import VISUAL_VLM_TOOLS
 from .vlm_client import VlmClient
 from .yolo_detector import YoloPersonDetector
 
@@ -50,6 +51,7 @@ def clamp(value: float, lo: float, hi: float) -> float:
 # Limiar de confianca do YOLO fixado pelo protocolo c01 (conf >= 0,5); default da tool e
 # registrado em `started`/`manifest.config.yolo_conf` e conferido pelo scorer.
 YOLO_CONF_C01 = 0.5
+DETECTION_TOOLS = ("detect_person_in_frame", "scan_for_people", "search_for_target")
 
 
 class V2RosTools:
@@ -136,7 +138,10 @@ class V2RosTools:
         if Clock is not None:
             node.create_subscription(Clock, "/clock", self._on_clock, 10)
 
-        self._handlers: dict[str, Callable[[dict[str, Any]], str]] = {
+        self._handlers = self._build_handlers()
+
+    def _build_handlers(self) -> dict[str, Callable[[dict[str, Any]], str]]:
+        return {
             "get_drone_status": lambda _: self.get_drone_status(),
             "inspect_camera": self.inspect_camera,
             "detect_person_in_frame": self.detect_person_in_frame,
@@ -207,12 +212,24 @@ class V2RosTools:
         handler = self._handlers.get(name)
         if handler is None:
             return json.dumps({"ok": False, "error": f"tool desconhecida: {name}"}, ensure_ascii=False)
+        if self._perception_mode == "yolo_only" and name in VISUAL_VLM_TOOLS:
+            # isolamento do YOLO (c01): nenhuma tool pode levar a imagem a um VLM neste modo
+            result = json.dumps(
+                {"ok": False, "blocked": True, "perception_mode": self._perception_mode,
+                 "error": f"{name} indisponivel em perception_mode=yolo_only (percepcao visual so por YOLO)"},
+                ensure_ascii=False,
+            )
+            self._memory.add_action(f"{name}({args}) -> BLOQUEADA em yolo_only")
+            return result
         try:
             result = handler(args)
             self._memory.add_action(f"{name}({args}) -> {result[:220]}")
             return result
         except Exception as exc:  # noqa: BLE001
-            result = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+            erro: dict[str, Any] = {"ok": False, "error": str(exc)}
+            if name in DETECTION_TOOLS:  # excecao tambem segue o contrato estavel das tools de deteccao
+                erro = self._contrato(**erro)
+            result = json.dumps(erro, ensure_ascii=False)
             self._memory.add_action(f"{name} FAILED: {exc}")
             return result
 
@@ -482,17 +499,16 @@ class V2RosTools:
         frame = self._capture_frame()
         image = frame["image"]
         self._analyzed_image = image  # a evidencia salva e a MESMA imagem que foi analisada
-        out: dict[str, Any] = {
-            "ok": True, "found": False, "backend": mode, "vlm_confirmed": False,
-            "frame_t_wall": frame["t_wall"], "frame_t_sim": frame["t_sim"],
-            "image_age_s": frame["image_age_s"],
+        out = self._contrato(
+            frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=frame["image_age_s"],
             **self._pose_metadata(frame["pose"]),
-        }
+        )
 
         if mode == "vlm_only":
+            out["backend"] = "vlm"
             vlm = self._vlm_person_confirmation(target_description, image)
             if not vlm.get("ok"):
-                return {**vlm, "backend": mode}
+                return self._contrato(ok=False, error=vlm.get("error", "falha do VLM"), backend="vlm", vlm=vlm)
             confirmado = vlm.get("found") is True
             out.update(
                 vlm=vlm,
@@ -503,9 +519,10 @@ class V2RosTools:
             )
             return out
 
+        out["backend"] = "yolo"
         yolo = self._run_yolo_detection(image)
         if not yolo.get("ok"):
-            return {**yolo, "backend": mode}
+            return self._contrato(ok=False, error=yolo.get("error", "falha do YOLO"), backend="yolo")
         out["yolo"] = yolo
         out["yolo_conf_limiar"] = self._yolo_conf
         if not yolo.get("found"):
@@ -513,11 +530,11 @@ class V2RosTools:
 
         use_vlm = mode == "hybrid" and (self._yolo_confirm_vlm if confirm_vlm is None else bool(confirm_vlm))
         if use_vlm:
+            out["backend"] = "yolo+vlm"
             vlm = self._vlm_person_confirmation(target_description, image)
             confirmado = bool(vlm.get("ok") and vlm.get("found") is True)
             out.update(
                 vlm=vlm,
-                backend="hybrid",
                 found=confirmado,
                 vlm_confirmed=confirmado,
                 confidence=vlm.get("confidence", "unknown"),
@@ -527,12 +544,26 @@ class V2RosTools:
 
         best = yolo.get("best") or {}
         out.update(
-            backend="yolo_only" if mode == "yolo_only" else "hybrid_sem_confirmacao",
             found=True,
+            # hybrid sem confirmacao (confirm_vlm=false): candidato YOLO, nao confirmacao do backend do c01
+            candidato_sem_confirmacao=(mode == "hybrid"),
             confidence="high" if float(best.get("confidence", 0)) >= 0.7 else "medium",
             description=f"YOLO detectou {yolo.get('count', 0)} pessoa(s)",
         )
         return out
+
+    # Contrato estavel dos resultados de deteccao (issue #34, C12): positivo, negativo e erro trazem
+    # sempre ok, found, vlm_confirmed, perception_mode (CONFIGURADO) e backend (EXECUTADO:
+    # `yolo` | `yolo+vlm` | `vlm` | None se nada rodou).
+    def _contrato(self, **campos: Any) -> dict[str, Any]:
+        base = {"ok": True, "found": False, "vlm_confirmed": False,
+                "perception_mode": self._perception_mode, "backend": None}
+        base.update(campos)
+        return base
+
+    @staticmethod
+    def _origem(backend: str | None) -> str:
+        return {"yolo": "YOLO", "yolo+vlm": "YOLO+VLM", "vlm": "VLM"}.get(backend or "", "percepcao")
 
     def _maybe_save_evidence(self, metadata: dict[str, Any], *, label: str) -> dict[str, str] | None:
         image = getattr(self, "_analyzed_image", None) or self._last_image
@@ -541,6 +572,8 @@ class V2RosTools:
         return save_search_evidence(image, metadata, base_dir=self._evidence_dir, label=label)
 
     def _inspect_image(self, question: str, image: Image | None = None) -> dict[str, Any]:
+        if self._perception_mode == "yolo_only":  # defesa em profundidade, alem do dispatcher
+            return {"ok": False, "error": "backend visual VLM desativado em perception_mode=yolo_only"}
         image = image if image is not None else self._last_image
         if image is None:
             return {"ok": False, "error": "sem imagem em /drone/camera/image_raw"}
@@ -590,7 +623,7 @@ class V2RosTools:
             if evidence:
                 payload["evidence"] = evidence
             self._memory.add_finding(
-                f"Pessoa detectada (YOLO): {payload.get('description', '')[:200]}"
+                f"Pessoa detectada ({self._origem(payload.get('backend'))}): {payload.get('description', '')[:200]}"
             )
         return json.dumps(payload, ensure_ascii=False)
 
@@ -642,11 +675,11 @@ class V2RosTools:
     def scan_for_people(self, args: dict[str, Any]) -> str:
         if not (self._have_state and self._state.armed and self._state.mode == "OFFBOARD"):
             return json.dumps(
-                {
-                    "ok": False,
-                    "error": "scan_for_people exige drone armado em OFFBOARD; use takeoff antes.",
-                    "diagnostics": self._diagnostics(),
-                },
+                self._contrato(
+                    ok=False,
+                    error="scan_for_people exige drone armado em OFFBOARD; use takeoff antes.",
+                    diagnostics=self._diagnostics(),
+                ),
                 ensure_ascii=False,
             )
 
@@ -667,7 +700,7 @@ class V2RosTools:
 
             perceived = self._perceive_person(self._memory.target_description or "", confirm_vlm=confirm_vlm)
             if not perceived.get("ok"):
-                observations.append({"step": idx + 1, "ok": False, "error": perceived.get("error")})
+                observations.append({"step": idx + 1, **perceived})  # mesmo formato do positivo/negativo
                 continue
 
             observation: dict[str, Any] = {
@@ -685,18 +718,21 @@ class V2RosTools:
                 if evidence:
                     observation["evidence"] = evidence
                 self._memory.add_finding(
-                    f"Pessoa encontrada no passo {idx + 1}, yaw={observation['yaw_deg']} deg: "
-                    f"{observation.get('description', '')}"
+                    f"Pessoa encontrada ({self._origem(observation.get('backend'))}) no passo {idx + 1}, "
+                    f"yaw={observation['yaw_deg']} deg: {observation.get('description', '')}"
                 )
                 if stop_on_found:
                     break
 
         found_items = [item for item in observations if item.get("found")]
+        ref = found_items[0] if found_items else (observations[-1] if observations else {})
         return json.dumps(
             {
-                "ok": True,
-                "found": bool(found_items),
-                "backend": self._perception_mode,
+                **self._contrato(
+                    found=bool(found_items),
+                    vlm_confirmed=bool(found_items and found_items[0].get("vlm_confirmed") is True),
+                    backend=ref.get("backend"),
+                ),
                 "first_match": found_items[0] if found_items else None,
                 "observations": observations,
                 "steps_completed": len(observations),
@@ -741,24 +777,24 @@ class V2RosTools:
         """
         if not (self._have_state and self._state.armed and self._state.mode == "OFFBOARD"):
             return json.dumps(
-                {
-                    "ok": False,
-                    "error": "search_for_target exige drone armado em OFFBOARD; use takeoff antes.",
-                    "diagnostics": self._diagnostics(),
-                },
+                self._contrato(
+                    ok=False,
+                    error="search_for_target exige drone armado em OFFBOARD; use takeoff antes.",
+                    diagnostics=self._diagnostics(),
+                ),
                 ensure_ascii=False,
             )
 
         description = str(args.get("target_description", "")).strip()
         if not description:
             return json.dumps(
-                {
-                    "ok": False,
-                    "error": (
+                self._contrato(
+                    ok=False,
+                    error=(
                         "target_description é obrigatório: informe as características do alvo "
                         "extraídas da tarefa (ex.: 'mulher, cabelo loiro, camisa azul')."
                     ),
-                },
+                ),
                 ensure_ascii=False,
             )
 
@@ -782,8 +818,7 @@ class V2RosTools:
                 self._memory.add_finding(f"Busca interrompida por segurança: {reason}")
                 return json.dumps(
                     {
-                        "ok": True,
-                        "found": False,
+                        **self._contrato(backend=(observations[-1].get("backend") if observations else None)),
                         "target": description,
                         "abort_reason": reason,
                         "steps_completed": len(observations),
@@ -804,7 +839,7 @@ class V2RosTools:
 
             perceived = self._perceive_person(description, confirm_vlm=confirm_vlm)
             if not perceived.get("ok"):
-                observations.append({"step": idx + 1, "ok": False, "error": perceived.get("error")})
+                observations.append({"step": idx + 1, **perceived})
                 continue
             if (perceived.get("yolo") or {}).get("found") or (self._perception_mode == "vlm_only" and perceived.get("vlm")):
                 candidates_checked += 1
@@ -826,13 +861,16 @@ class V2RosTools:
                     observation["evidence"] = evidence
                 self._memory.confirm_target()
                 self._memory.add_finding(
-                    f"ALVO CONFIRMADO no passo {idx + 1} (yaw={observation['yaw_deg']}°): "
-                    f"{observation.get('description', '')}"
+                    f"ALVO CONFIRMADO ({self._origem(observation.get('backend'))}) no passo {idx + 1} "
+                    f"(yaw={observation['yaw_deg']}°): {observation.get('description', '')}"
                 )
                 return json.dumps(
                     {
-                        "ok": True,
-                        "found": True,
+                        **self._contrato(
+                            found=True,
+                            vlm_confirmed=observation.get("vlm_confirmed") is True,
+                            backend=observation.get("backend"),
+                        ),
                         "target": description,
                         "step": idx + 1,
                         "confidence": observation.get("confidence", "unknown"),
@@ -851,8 +889,7 @@ class V2RosTools:
         # Varreduras esgotadas sem confirmação.
         return json.dumps(
             {
-                "ok": True,
-                "found": False,
+                **self._contrato(backend=(observations[-1].get("backend") if observations else None)),
                 "target": description,
                 "abort_reason": f"varredura completa ({sweeps} volta(s), {max_steps} passos) sem confirmação do alvo",
                 "steps_completed": len(observations),

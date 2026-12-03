@@ -306,6 +306,7 @@ def build_manifest(
     max_steps = int(started.get("max_steps") or next((e.get("max_steps") for e in eventos if e.get("event") == "vlm_step"), 0) or 0)
     perception_mode = str(started.get("perception_mode", config.get("perception_mode", "")) or "")
 
+    st = stats or {}
     contagem: dict[str, int] = {}
     for e in eventos:
         if e.get("event") == "tool_result":
@@ -370,6 +371,14 @@ def build_manifest(
         elif conf_efetiva < yolo_conf_min:
             motivos_invalida.append(f"yolo_conf: limiar efetivo {conf_efetiva:g} < {yolo_conf_min:g} do protocolo")
 
+    # Isolamento das condicoes (C6): em yolo_only/baseline nenhuma chamada de VISAO pode ter ido ao VLM;
+    # o planejador textual do agente continua existindo e e contado a parte (`chamadas_planejamento`).
+    visao = st.get("vlm_calls_vision") if stats else None
+    if perception_mode == "yolo_only" and isinstance(visao, int) and visao > 0:
+        motivos_invalida.append(f"isolamento: yolo_only com {visao} chamada(s) VLM de visao")
+    if started.get("baseline") and stats and int(st.get("vlm_calls", 0) or 0) > 0:
+        motivos_invalida.append("isolamento: baseline sem VLM com chamadas ao VLM")
+
     sucesso_agente = bool(finished.get("success", False))
     dentro_orcamento = t_missao is not None and t_missao <= orcamento_s
     # criterio do protocolo c01: confirmacao ELEGIVEL a <= fp_raio_m de pessoa estatica real E
@@ -399,7 +408,6 @@ def build_manifest(
 
     primeira = confirmacoes[0] if confirmacoes else None
     primeira_tp = next((c for c in confirmacoes if c.get("classe") == "verdadeira"), None)
-    st = stats or {}
     erros_vlm = st.get("vlm_errors") if isinstance(st.get("vlm_errors"), dict) else {}
 
     manifest: dict[str, Any] = {

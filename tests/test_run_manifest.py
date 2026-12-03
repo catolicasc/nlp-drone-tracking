@@ -46,7 +46,8 @@ def obs(step: int, found: bool, x: float, y: float, *, t: float = 47.9, backend:
 
 
 def eventos_sucesso(perception_mode: str = "hybrid", **start) -> list[dict]:
-    return [
+    visao = 0 if perception_mode == "yolo_only" else 1  # yolo_only: so planejamento textual
+    ev = [
         {"event": "started", "task": "take off, search for people", "max_steps": 25, "model": "Inkling-2-Mini",
          "limits": {"min_alt_m": 0.5, "max_alt_m": 10.0, "max_radius_m": 15.0},
          "perception_mode": perception_mode, "yolo_conf": 0.5, "_t": T0, **start},
@@ -59,11 +60,12 @@ def eventos_sucesso(perception_mode: str = "hybrid", **start) -> list[dict]:
         }),
         {"event": "vlm_step", "step": 3, "max_steps": 25, "_t": T0 + 50},
         _tool(52, "complete_task", {"ok": True, "success": True, "summary": "pessoa encontrada", "terminal_tool": "complete_task"}),
-        {"event": "mission_stats", "vlm_calls": 4, "vlm_latencies_ms": [800, 790, 1210, 600], "vlm_calls_planning": 3,
-         "vlm_calls_vision": 1, "vlm_latencies_planning_ms": [800, 790, 1210], "vlm_latencies_vision_ms": [600],
-         "vlm_errors": {}, "setpoints_clamped": 1, "_t": T0 + 52.5},
+        {"event": "mission_stats", "vlm_calls": 3 + visao, "vlm_latencies_ms": [800, 790, 1210, 600][: 3 + visao],
+         "vlm_calls_planning": 3, "vlm_calls_vision": visao, "vlm_latencies_planning_ms": [800, 790, 1210],
+         "vlm_latencies_vision_ms": [600][:visao], "vlm_errors": {}, "setpoints_clamped": 1, "_t": T0 + 52.5},
         {"event": "finished", "success": True, "summary": "pessoa encontrada", "terminal_tool": "complete_task", "_t": T0 + 53},
     ]
+    return ev
 
 
 GT = {"seed": 7, "victims": [{"x": 5.0, "y": 4.0, "z": 0.3}, {"x": 40.0, "y": -30.0, "z": 1.0}], "people_static": [],
@@ -338,3 +340,25 @@ def test_cenario_com_pedestres_confirmacao_longe_das_estaticas_e_nao_verificavel
     assert perto["deteccao"]["verdadeiras"] == 1 and perto["resultado"]["sucesso"] is True
     # cenario A (sem pedestres): a mesma confirmacao longe E falso positivo
     assert _build(_com_deteccao([obs(1, True, 30.0, 30.0)]))["deteccao"]["falsos_positivos"] == 1
+
+
+def test_isolamento_yolo_only_e_baseline_invalida_run_com_chamada_de_visao():
+    """C6: em yolo_only so o planejador textual pode usar o VLM; chamada de VISAO invalida a run."""
+    ev = _com_deteccao([obs(1, True, 4.0, 3.0, backend="yolo", vlm_confirmed=False, conf_yolo=0.8)], "yolo_only")
+    limpo = _build(ev)
+    assert limpo["valida"] is True and limpo["resultado"]["sucesso"] is True
+    ev_vis = list(ev)
+    ev_vis[-2] = {**ev[-2], "vlm_calls_vision": 2, "vlm_calls_planning": 3}
+    sujo = _build(ev_vis)
+    assert sujo["valida"] is False and "isolamento: yolo_only com 2 chamada(s) VLM de visao" in sujo["motivo_invalida"]
+    assert sujo["resultado"]["sucesso"] is False
+    # zero chamadas de visao + planejamento > 0 e o esperado de yolo_only
+    ev_ok = list(ev)
+    ev_ok[-2] = {**ev[-2], "vlm_calls": 3, "vlm_calls_vision": 0, "vlm_calls_planning": 3}
+    assert _build(ev_ok)["valida"] is True
+    # baseline: nenhuma chamada ao VLM, de nenhum tipo
+    base = _com_deteccao([obs(1, True, 4.0, 3.0, backend="yolo", vlm_confirmed=False, conf_yolo=0.8)], "yolo_only", baseline="varredura_fixa")
+    base[-2] = {**base[-2], "vlm_calls": 0, "vlm_calls_planning": 0, "vlm_calls_vision": 0, "vlm_latencies_ms": []}
+    assert _build(base)["valida"] is True
+    base[-2] = {**base[-2], "vlm_calls": 1, "vlm_calls_planning": 1}
+    assert "baseline sem VLM" in _build(base)["motivo_invalida"]

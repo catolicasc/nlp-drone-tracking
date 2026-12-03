@@ -14,7 +14,7 @@ from std_msgs.msg import String
 
 from .memory import V2Memory
 from .ros_tools import V2RosTools
-from .tool_defs import SYSTEM_PROMPT, json_tool_protocol_prompt, tool_schemas
+from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
 from .vlm_client import VlmClient, VlmClientError
 
 
@@ -137,7 +137,7 @@ class V2VlmAgentNode(Node):
         )
 
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt(self._tools.perception_mode)},
             {
                 "role": "user",
                 "content": (
@@ -241,7 +241,7 @@ class V2VlmAgentNode(Node):
     def _chat_for_next_tool(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         if self._native_tools_supported:
             try:
-                return self._vlm.chat(messages, tools=tool_schemas())
+                return self._vlm.chat(messages, tools=tool_schemas(self._tools.perception_mode))
             except VlmClientError as exc:
                 if not self._tools_not_supported(exc):
                     raise
@@ -253,7 +253,7 @@ class V2VlmAgentNode(Node):
                         "reason": "modelo local não suporta OpenAI tools nativas",
                     }
                 )
-        json_messages = messages + [{"role": "system", "content": json_tool_protocol_prompt()}]
+        json_messages = messages + [{"role": "system", "content": json_tool_protocol_prompt(self._tools.perception_mode)}]
         return self._vlm.chat(json_messages)
 
     @staticmethod
