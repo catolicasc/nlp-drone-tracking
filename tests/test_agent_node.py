@@ -77,6 +77,10 @@ class ToolsFalsas:
     perception_mode, yolo_conf, yolo_confirm_vlm, setpoints_clamped = "yolo_only", 0.5, False, 0
     image_max_age_s = 3.0
 
+    @staticmethod
+    def amostragem_associacao():
+        return {"pose_dt_max_s": 0.1, "camera_info_dt_max_s": 0.5}
+
     def __init__(self, estoura_no_passo=None):
         self.estoura_no_passo, self.passo, self._done, self._result = estoura_no_passo, 0, False, None
         self.estourou = False  # prazo estourado "por fora" (relogio simulado avancou durante o backoff)
@@ -477,6 +481,7 @@ def test_started_registra_a_amostragem_efetiva_e_o_manifest_a_leva_com_a_camera_
             "yolo_model", "yolo_conf", "vlm_model", "vlm_pool"} <= set(am)
     assert (am["settle_sec_padrao"], am["step_deg_padrao"], am["search_timeout_sec"], am["max_steps"]) == (1.0, 45.0, 180.0, 25)
     assert am["image_max_age_s"] == 3.0 and am["yolo_conf"] == 0.5
+    assert (am["pose_dt_max_s"], am["camera_info_dt_max_s"]) == (0.1, 0.5)      # #102: tolerancias de associacao do quadro
     # #92: a regra de postura/IoU da confirmacao por instancia fica registrada na run
     assert (am["razao_deitada_min"], am["razao_em_pe_max"], am["iou_instancia_min"]) == (1.2, 0.8, 0.5)
     ev = [{**e, "_t": 1_000_000.0 + i} for i, e in enumerate(node.eventos)]

@@ -80,6 +80,15 @@ CRITERIO_CLASSE_INSTANCIA = "instancia"
 CRITERIO_CLASSE_PROJECAO = "projecao"                    # sem `instancias`: pe da caixa projetado no terreno, <= 3 m de vitima (#96)
 CRITERIO_CLASSE_DISTANCIA = "distancia_pose"             # LEGADO: o builder nao o emite mais; o validador ainda o aceita
 
+# `deteccao.confirmacoes[].motivo_projecao` quando a associacao do quadro (#102) impede a projecao: a classe e
+# `nao_verificavel`, nunca `verdadeira`. Os demais motivos (contexto, raio sem intersecao...) seguem texto livre.
+MOTIVO_PROJECAO_POSE_NAO_ASSOCIADA = "pose_nao_associada"          # pose de outra base temporal, ausente ou com atraso > tolerancia
+MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL = "calibracao_indisponivel"  # CameraInfo de outro frame_id/base ou com atraso > tolerancia
+MOTIVOS_PROJECAO_ASSOCIACAO = frozenset({MOTIVO_PROJECAO_POSE_NAO_ASSOCIADA, MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL})
+# `associacao_quadro` do resultado de percepcao (e campos achatados em `deteccao.confirmacoes[]`): como pose e
+# CameraInfo foram casados com o quadro
+ASSOCIACAO_QUADRO_CAMPO = "associacao_quadro"
+
 # Campos de /v2/status que identificam o protocolo (nomes de evento/tool/missao e vocabularios fechados): seus
 # VALORES nunca passam pelo redator de segredos (#77); uma chave configurada igual a `finished` nao pode reescrever
 # `event`. Texto livre (error, summary, motivo...) e o conteudo de `tool_result.result` continuam redigidos.

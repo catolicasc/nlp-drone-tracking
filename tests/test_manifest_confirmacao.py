@@ -24,9 +24,18 @@ def conf_dict(found=True, posture="lying", box=CAIXA, origem="yolo", abstain=Fal
             "motivo": motivo, **extra}
 
 
-def obs_c02(step=3, *, x=4.0, y=3.0, confirmacao=None, instancias=None, backend="yolo+vlm", **kw) -> dict:
+def assoc_quadro(pose="origem", camera_info="origem", base="simulacao", pose_dt=0.02, ci_dt=0.0) -> dict:
+    """`associacao_quadro` do resultado de percepcao (#102): por padrao pose e CameraInfo associadas ao quadro."""
+    def bloco(valor, dt):
+        return {"associacao": valor, "base": base, "dt_s": dt if valor == "origem" else None, "tol_s": 0.1,
+                "motivo": "" if valor == "origem" else f"{valor}: nao associada"}
+    return {"pose": bloco(pose, pose_dt), "camera_info": bloco(camera_info, ci_dt)}
+
+
+def obs_c02(step=3, *, x=4.0, y=3.0, confirmacao=None, instancias=None, backend="yolo+vlm", associacao=None, **kw) -> dict:
     o = obs(step, True, x, y, backend=backend, **kw)
     o["confirmacao"] = confirmacao if confirmacao is not None else conf_dict(box_conf=0.8)
+    o["associacao_quadro"] = associacao if associacao is not None else assoc_quadro()
     if instancias is not None:
         o["instancias"] = instancias
     return o

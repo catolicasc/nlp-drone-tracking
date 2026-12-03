@@ -37,18 +37,24 @@ from .confirmacao_instancia import (
 )
 from .evidence import intrinsecos_de_camera_info, save_search_evidence
 from .frame_pose import (
+    ASSOCIACAO_INDISPONIVEL,
     ASSOCIACAO_ORIGEM,
     ASSOCIACAO_RECEPCAO,
     BASE_DESCONHECIDA,
     BASE_SIM,
+    CAMERA_INFO_DT_MAX_S_PADRAO,
+    POSE_DT_MAX_S_PADRAO,
+    AssociacaoQuadro,
     FrameRegistro,
     PoseBuffer,
+    associar_camera_info_ao_quadro,
+    associar_pose_ao_quadro,
     base_do_carimbo,
 )
 from .image_utils import png_data_url_com_caixas, png_data_url_from_image
 from .memory import V2Memory
 from .relogio_missao import RelogioMissao
-from .status_events import INSTANCIAS_CAMPO, INSTANCIAS_CHAVE_NS_CAMPO, json_sem_campos_so_gravador
+from .status_events import ASSOCIACAO_QUADRO_CAMPO, INSTANCIAS_CAMPO, INSTANCIAS_CHAVE_NS_CAMPO, json_sem_campos_so_gravador
 from .tool_defs import (
     ABORT_CAMPO_ACEITO_SERVICO,
     ABORT_CAMPO_LAND_ACEITO,
@@ -136,7 +142,11 @@ class V2RosTools:
     _have_pose = False
     # historico de poses medidas por instante de recepcao: a pose de um frame e a mais proxima NAO posterior a ele (C5)
     _pose_hist: PoseBuffer | None = None
-    _frame_pose_max_age_s: float = 1.0
+    _frame_pose_max_age_s: float = 1.0        # so a pose casada pela RECEPCAO (informativa, nao geometrica)
+    # tolerancia (s) de atraso quadro x pose / quadro x CameraInfo na MESMA base temporal (#102)
+    _pose_dt_max_s: float = POSE_DT_MAX_S_PADRAO
+    _camera_info_dt_max_s: float = CAMERA_INFO_DT_MAX_S_PADRAO
+    _analyzed_camera_info: dict[str, Any] | None = None   # intrinsecos do quadro ANALISADO (so se associados a ele)
     mission_id: str | None = None             # id da missao em curso (o agente/baseline o define; vai na evidencia, #92)
     # GT por quadro (#93): lista de `instancias` por carimbo do image_raw (ns), so os ultimos `_INSTANCIAS_MAX_QUADROS`;
     # None = o topico /drone/camera/instances nunca chegou (c01 ou Isaac sem o anotador)
@@ -167,6 +177,8 @@ class V2RosTools:
         state_max_age_s: float = 5.0,
         pose_max_age_s: float = 2.0,
         image_max_age_s: float = 3.0,
+        pose_dt_max_s: float = POSE_DT_MAX_S_PADRAO,
+        camera_info_dt_max_s: float = CAMERA_INFO_DT_MAX_S_PADRAO,
     ) -> None:
         self._node = node
         self._perception_mode = self.normalize_perception_mode(perception_mode)
@@ -182,6 +194,8 @@ class V2RosTools:
         self._state_max_age_s = float(state_max_age_s)
         self._pose_max_age_s = float(pose_max_age_s)
         self._image_max_age_s = float(image_max_age_s)
+        self._pose_dt_max_s = float(pose_dt_max_s)
+        self._camera_info_dt_max_s = float(camera_info_dt_max_s)
 
         self._state = State()
         self._have_state = False
@@ -426,7 +440,7 @@ class V2RosTools:
         self._frame_reg = FrameRegistro(
             image=msg, t_mono=t_mono, t_wall=time.time(),
             t_sim=float(self._sim_now) if self._sim_clock_live() else None,
-            t_origem=origem, base_origem=base_do_carimbo(origem),
+            t_origem=origem, base_origem=base_do_carimbo(origem), frame_id=str(msg.header.frame_id),
         )
 
     def _on_battery(self, msg: BatteryState) -> None:
@@ -601,36 +615,48 @@ class V2RosTools:
 
     def _pose_do_frame(self, t_frame: float | None, origem: tuple[float | None, str] | None = None
                        ) -> tuple[dict[str, Any] | None, str]:
-        """Pose MEDIDA associada ao FRAME: a mais proxima NAO POSTERIOR ao instante em que a imagem foi recebida
-        (nunca uma pose recebida depois dela). Sem historico ou sem instante da imagem, cai na mais recente.
-        Retorna (pose, motivo_sem_pose). Sem carimbo do frame ou sem historico NAO ha fallback para a pose mais
-        recente (seria a de outro instante): `pose_medida=false` com o motivo (#55 C5)."""
-        if not t_frame:
-            return None, "frame sem carimbo de recepcao"
-        if self._pose_hist is None or not len(self._pose_hist):
-            return None, "sem historico de pose"
+        """Pose MEDIDA associada ao FRAME (pose, motivo_sem_pose); detalhes em `_pose_e_associacao`."""
+        pose, motivo, _ = self._pose_e_associacao(t_frame, origem)
+        return pose, motivo
+
+    def _pose_e_associacao(self, t_frame: float | None, origem: tuple[float | None, str] | None = None
+                           ) -> tuple[dict[str, Any] | None, str, AssociacaoQuadro]:
+        """(pose, motivo_sem_pose, associacao). Com carimbos de origem na MESMA base (e atraso <= tolerancia) a pose e a
+        do instante do quadro (`associacao=origem`, `associar_pose_ao_quadro`): so ela e geometrica (6-DoF, projecao).
+        Sem base comum (imagem em tempo simulado, MAVROS em parede) a pose cai na MAIS PROXIMA NAO POSTERIOR a recepcao
+        da imagem: serve de medida informativa (`associacao=recepcao`), mas a `associacao` devolvida e `indisponivel`
+        e nada geometrico a usa (#102). Mesma base com atraso > tolerancia = sem pose (nunca cai na recepcao). Sem
+        carimbo do frame ou sem historico NAO ha fallback para a pose mais recente (#55 C5)."""
         t_origem, base = origem if origem is not None else (None, BASE_DESCONHECIDA)
-        por_origem = t_origem is not None and base != BASE_DESCONHECIDA and self._pose_hist.ha_base(base)
-        if por_origem:   # carimbos de origem na MESMA base: associa por eles, nunca pela ordem de recepcao (#96)
-            amostra, motivo = self._pose_hist.no_frame_origem(t_origem, base, self._frame_pose_max_age_s)
-        else:            # sem base comum (ex.: imagem em tempo simulado, MAVROS em parede): recepcao, declarada
+        tol = self._pose_dt_max_s
+        if not t_frame:
+            return None, "frame sem carimbo de recepcao", AssociacaoQuadro(
+                ASSOCIACAO_INDISPONIVEL, base, None, tol, "frame sem carimbo de recepcao")
+        if self._pose_hist is None or not len(self._pose_hist):
+            return None, "sem historico de pose", AssociacaoQuadro(
+                ASSOCIACAO_INDISPONIVEL, base, None, tol, "sem historico de pose")
+        amostra, assoc = associar_pose_ao_quadro(self._pose_hist, t_origem, base, tol)
+        if amostra is None and base != BASE_DESCONHECIDA and self._pose_hist.ha_base(base):
+            return None, assoc.motivo, assoc   # mesma base e sem pose confiavel: nunca cai na ordem de recepcao (#96)
+        por_origem = amostra is not None
+        if not por_origem:   # sem base comum: recepcao, declarada, so informativa
             amostra, motivo = self._pose_hist.no_frame(t_frame, self._frame_pose_max_age_s)
-        if amostra is None:
-            return None, motivo
-        if not all(math.isfinite(v) for v in (amostra.x, amostra.y, amostra.z)):
-            return None, "pose nao finita"
-        atraso = (t_origem - amostra.t_origem) if por_origem else (t_frame - amostra.t)   # type: ignore[operator]
+            if amostra is None:
+                return None, motivo, assoc
+        if not all(math.isfinite(v) for v in (amostra.x, amostra.y, amostra.z)):    # type: ignore[union-attr]
+            return None, "pose nao finita", AssociacaoQuadro(ASSOCIACAO_INDISPONIVEL, base, None, tol, "pose nao finita")
+        atraso = (t_origem - amostra.t_origem) if por_origem else (t_frame - amostra.t)   # type: ignore[operator,union-attr]
         pose = {
-            "x": amostra.x, "y": amostra.y, "z": amostra.z,
-            "yaw_deg": round(math.degrees(amostra.yaw), 1),
+            "x": amostra.x, "y": amostra.y, "z": amostra.z,                     # type: ignore[union-attr]
+            "yaw_deg": round(math.degrees(amostra.yaw), 1),                      # type: ignore[union-attr]
             "idade_s": round(max(atraso, 0.0), 3),   # atraso da pose em relacao ao frame (na base usada)
             "associacao": ASSOCIACAO_ORIGEM if por_origem else ASSOCIACAO_RECEPCAO,
-            "t_origem_s": amostra.t_origem, "base_origem": amostra.base_origem,
+            "t_origem_s": amostra.t_origem, "base_origem": amostra.base_origem,  # type: ignore[union-attr]
             "t_recepcao_mono_s": amostra.t,          # latencia: recepcao da pose x recepcao da imagem
         }
-        if amostra.quat is not None:
+        if amostra.quat is not None:                 # type: ignore[union-attr]
             pose["quat_xyzw"] = list(amostra.quat)  # orientacao 6-DoF (ENU) do mesmo instante, para a evidencia (#92)
-        return pose, ""
+        return pose, "", assoc
 
     def _pose_metadata(self, pose: dict[str, Any] | None, motivo: str = "") -> dict[str, Any]:
         """`pose` so quando medida; sem pose `pose=None` e `pose_medida=False` (setpoint != posicao)."""
@@ -650,8 +676,11 @@ class V2RosTools:
         if reg is None:
             return {"image": None, "pose": None, "pose_motivo": "sem frame recebido", "t_wall": None,
                     "t_sim": None, "t_sim_fonte": "recepcao", "t_origem": None, "base_origem": BASE_DESCONHECIDA,
-                    "image_age_s": None}
-        pose, pose_motivo = self._pose_do_frame(reg.t_mono, (reg.t_origem, reg.base_origem))
+                    "image_age_s": None, "associacao_quadro": None, "camera_info": None}
+        pose, pose_motivo, assoc_pose = self._pose_e_associacao(reg.t_mono, (reg.t_origem, reg.base_origem))
+        camera_info = self._camera_info
+        assoc_ci = associar_camera_info_ao_quadro(
+            camera_info, reg.frame_id, reg.t_origem, reg.base_origem, self._camera_info_dt_max_s)
         # `frame_t_sim`: o carimbo de ORIGEM do frame quando ele esta em tempo simulado; senao o /clock da recepcao
         # (declarado em `t_sim_fonte`), nunca o ultimo /clock de quando a tool consulta
         sim_origem = reg.t_origem if reg.base_origem == BASE_SIM else None
@@ -664,6 +693,9 @@ class V2RosTools:
             "t_sim_fonte": "origem" if sim_origem is not None else "recepcao",
             "t_origem": reg.t_origem, "base_origem": reg.base_origem,
             "image_age_s": time.monotonic() - reg.t_mono,  # bruto: o arredondamento e so da saida (#61)
+            # como pose e CameraInfo foram casados com ESTE quadro (#102); a projecao exige as duas `origem`
+            "associacao_quadro": {"pose": assoc_pose.to_dict(), "camera_info": assoc_ci.to_dict()},
+            "camera_info": camera_info if assoc_ci.associada else None,
         }
 
     def _run_yolo_detection(self, image: Image | None = None) -> dict[str, Any]:
@@ -739,6 +771,11 @@ class V2RosTools:
     def yolo_confirm_vlm(self) -> bool:
         return self._yolo_confirm_vlm
 
+    def amostragem_associacao(self) -> dict[str, float]:
+        """Tolerancias (s) de associacao quadro x pose e quadro x CameraInfo, para `started.amostragem` (#102): o agente e o
+        baseline registram as MESMAS chaves, no manifest (`config.amostragem`)."""
+        return {"pose_dt_max_s": self._pose_dt_max_s, "camera_info_dt_max_s": self._camera_info_dt_max_s}
+
     @property
     def image_max_age_s(self) -> float:
         """Idade maxima do frame aceito pelas tools de percepcao (registrada em `started.amostragem`, #89)."""
@@ -777,10 +814,12 @@ class V2RosTools:
                 error=f"imagem desatualizada ({idade:.1f}s > {self._image_max_age_s:.1f}s) em /drone/camera/image_raw",
             )
         self._analyzed_image = image  # a evidencia salva e a MESMA imagem que foi analisada
+        self._analyzed_camera_info = frame.get("camera_info")   # e a CameraInfo associada a ELA, nao a ultima (#102)
         out = self._contrato(
             frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=round(idade, 2),
             frame_t_sim_fonte=frame["t_sim_fonte"], frame_t_origem_s=frame["t_origem"],
             frame_base_origem=frame["base_origem"],
+            **{ASSOCIACAO_QUADRO_CAMPO: frame.get("associacao_quadro")},
             **self._instancias_do_frame(image),
             **self._pose_metadata(frame["pose"], frame.get("pose_motivo", "")),
         )
@@ -894,7 +933,7 @@ class V2RosTools:
             return None
         return save_search_evidence(
             image, metadata, base_dir=self._evidence_dir, label=label,
-            mission_id=self.mission_id, intrinsecos=self._camera_info,
+            mission_id=self.mission_id, intrinsecos=self._analyzed_camera_info or self._camera_info,
         )
 
     def _inspect_image(self, question: str, image: Image | None = None) -> dict[str, Any]:

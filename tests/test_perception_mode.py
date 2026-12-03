@@ -1273,12 +1273,12 @@ def test_frame_t_sim_e_o_carimbo_de_origem_quando_em_tempo_simulado_e_nao_o_ulti
     t._frame_reg = FrameRegistro(image=_imagem_960(), t_mono=_t.monotonic(), t_wall=_t.time(), t_sim=50.0,
                                  t_origem=42.0, base_origem="simulacao")
     t._pose_hist = PoseBuffer()
-    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 7.0, 0.0, 3.0, 0.0, t_origem=41.5)    # origem anterior ao frame
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 7.0, 0.0, 3.0, 0.0, t_origem=41.95)   # origem anterior ao frame
     t._pose_hist.add(t._frame_reg.t_mono - 0.2, 99.0, 0.0, 3.0, 0.0, t_origem=55.0)   # recebida ANTES, origem POSTERIOR
     r = t._perceive_person("x")
     assert r["frame_t_sim"] == 42.0 and r["frame_t_sim_fonte"] == "origem" and r["frame_t_origem_s"] == 42.0
-    assert r["pose"]["x"] == 7.0 and r["pose"]["associacao"] == "origem" and r["pose"]["t_origem_s"] == 41.5
-    assert r["pose"]["idade_s"] == pytest.approx(0.5) and r["pose"]["t_recepcao_mono_s"] is not None
+    assert r["pose"]["x"] == 7.0 and r["pose"]["associacao"] == "origem" and r["pose"]["t_origem_s"] == 41.95
+    assert r["pose"]["idade_s"] == pytest.approx(0.05) and r["pose"]["t_recepcao_mono_s"] is not None
 
 
 def test_sem_base_comum_a_pose_cai_na_recepcao_e_o_clock_de_recepcao_fica_declarado():

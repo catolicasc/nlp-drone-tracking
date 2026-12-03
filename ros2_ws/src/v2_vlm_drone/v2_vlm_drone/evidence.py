@@ -16,7 +16,9 @@ from typing import Any
 
 from sensor_msgs.msg import CameraInfo, Image
 
+from .frame_pose import ASSOCIACAO_ORIGEM
 from .image_utils import png_bytes_from_image
+from .status_events import ASSOCIACAO_QUADRO_CAMPO
 
 POSE_6DOF_CONVENCAO = "ENU local (MAVROS /local_position/pose); quat_xyzw = base_link FLU -> mundo"
 
@@ -79,20 +81,37 @@ def pose_6dof_do_frame(pose: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _motivo_sem_associacao(metadata: dict[str, Any], fonte: str) -> str:
+    """"" se `associacao_quadro.<fonte>` (`pose` | `camera_info`, #102) diz `origem`; senao o motivo. Metadados sem o bloco
+    (resultado anterior a #102) nao provam associacao ao quadro: contam como nao associados."""
+    bloco = metadata.get(ASSOCIACAO_QUADRO_CAMPO)
+    info = bloco.get(fonte) if isinstance(bloco, dict) else None
+    if not isinstance(info, dict):
+        return f"sem associacao da {fonte} ao quadro (resultado sem `{ASSOCIACAO_QUADRO_CAMPO}`)"
+    if info.get("associacao") == ASSOCIACAO_ORIGEM:
+        return ""
+    return str(info.get("motivo") or f"{fonte} nao associada ao quadro")
+
+
 def montar_metadados_evidencia(
     metadata: dict[str, Any], *, mission_id: str | None, intrinsecos: dict[str, Any] | None,
     image_wh: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """`metadata` da tool + `mission_id`, `pose_6dof` e `intrinsecos` (cada um `None` com `*_motivo` quando faltar).
-    Os intrinsecos so entram se casam com a IMAGEM congelada (`image_wh`, #96): dimensoes iguais, focais > 0."""
+    So entram se ASSOCIADOS ao quadro (`associacao_quadro`, #102): a pose na mesma base temporal e dentro da tolerancia,
+    a CameraInfo com o mesmo `frame_id` e carimbo proximo; os intrinsecos tambem casam com a IMAGEM congelada
+    (`image_wh`, #96): dimensoes iguais, focais > 0."""
     out = dict(metadata)
     out["mission_id"] = mission_id
-    pose6 = pose_6dof_do_frame(metadata.get("pose"))
+    motivo_pose = _motivo_sem_associacao(metadata, "pose")
+    pose6 = None if motivo_pose else pose_6dof_do_frame(metadata.get("pose"))
     out["pose_6dof"] = pose6
     if pose6 is None:
-        out["pose_6dof_motivo"] = str(metadata.get("pose_motivo") or "pose do frame sem quaternion")
+        sem_pose = not isinstance(metadata.get("pose"), dict)    # sem pose medida, o motivo da captura vence o da associacao
+        out["pose_6dof_motivo"] = str((metadata.get("pose_motivo") if sem_pose else None) or motivo_pose
+                                      or metadata.get("pose_motivo") or "pose do frame sem quaternion")
     largura, altura = image_wh if image_wh is not None else (None, None)
-    motivo = motivo_intrinsecos_invalidos(intrinsecos, largura, altura)
+    motivo = _motivo_sem_associacao(metadata, "camera_info") or motivo_intrinsecos_invalidos(intrinsecos, largura, altura)
     out["intrinsecos"] = intrinsecos if not motivo else None
     if motivo:
         out["intrinsecos_motivo"] = motivo

@@ -42,7 +42,9 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .confirmacao_instancia import caixa_px_valida, confirmacao_conta
+from .frame_pose import ASSOCIACAO_ORIGEM
 from .ground_truth import caminho_heightmap
+from .status_events import MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL, MOTIVO_PROJECAO_POSE_NAO_ASSOCIADA
 
 # Vocabulario da classificacao por alvo (a ordem de `CLASSES` e a das colunas dos CSV).
 VERDADEIRA_PROJETADA = "verdadeira_projetada"
@@ -217,6 +219,18 @@ def contexto_do_repositorio(project_root: Path, terrain: str | None, *, sim_yaml
     if sim_yaml_sha256_da_run and hashlib.sha256(bruto).hexdigest() != sim_yaml_sha256_da_run:
         return ContextoProjecao(terreno=(terrain or ""), motivo="sim.yaml atual difere do da run (camera de aquisicao desconhecida)")
     return contexto_de_projecao(cfg, raiz, terrain)
+
+
+def motivo_sem_associacao(associacao_pose: Any, associacao_camera_info: Any) -> str:
+    """"" se pose E CameraInfo estao associadas ao quadro (`origem`: mesma base temporal e atraso dentro da tolerancia,
+    `frame_pose.associar_*`); senao o motivo do vocabulario (`status_events.MOTIVO_PROJECAO_*`). A projecao exige o instante
+    do quadro: sem associacao confiavel a confirmacao e `nao_verificavel`, nunca `verdadeira` (#102). Valor ausente
+    (resultado anterior a #102) conta como nao associado; a pose e conferida antes da calibracao."""
+    if associacao_pose != ASSOCIACAO_ORIGEM:
+        return MOTIVO_PROJECAO_POSE_NAO_ASSOCIADA
+    if associacao_camera_info != ASSOCIACAO_ORIGEM:
+        return MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL
+    return ""
 
 
 def projetar_pe(ctx: ContextoProjecao | None, pose: Any, bbox_xyxy: Sequence[float]) -> tuple[Vec3 | None, str]:
