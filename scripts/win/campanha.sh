@@ -11,6 +11,8 @@
 # (bloco por seed, protocolo c01 §4), cada uma com o recorder certo; espera o drone
 # desarmar entre missoes; derruba tudo no fim da seed. --retomar pula (seed, condicao)
 # que ja tem run VALIDA em runs/<campanha>/. Log: runs/<campanha>/campanha.log.
+# Licao do lote de fumaca (seed 1): o recorder precisa estar 'pronto' + ~8 s de descoberta DDS
+# antes do baseline publicar `started`, senao o evento vira orfao e nao ha run.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -76,7 +78,7 @@ esperar_desarme() {
 rodar_condicao() {  # $1 = seed, $2 = condicao  -> imprime a linha 'run fechado' do recorder
   local seed="$1" cond="$2" modo
   case "$cond" in hibrido) modo=hybrid ;; yolo_only) modo=yolo_only ;; vlm_only) modo=vlm_only ;; varredura_fixa) modo=yolo_only ;; *) log "condicao desconhecida: $cond"; return 1 ;; esac
-  $WSL "cd $WSL_ROOT; pkill -f 'v2_run_recorde[r]'; pkill -f 'v2_vlm_agen[t]'; sleep 2; nohup setsid ./scripts/v2_recorder.sh $CAMPANHA $seed $cond > /tmp/campanha_rec.log 2>&1 < /dev/null & disown; sleep 5" >/dev/null 2>&1
+  $WSL "cd $WSL_ROOT; pkill -f 'v2_run_recorde[r]'; pkill -f 'v2_vlm_agen[t]'; sleep 2; nohup setsid ./scripts/v2_recorder.sh $CAMPANHA $seed $cond > /tmp/campanha_rec.log 2>&1 < /dev/null & disown; for i in \$(seq 1 30); do grep -q 'Gravador pronto' /tmp/campanha_rec.log 2>/dev/null && break; sleep 2; done; sleep 8" >/dev/null 2>&1
   if [ "$cond" = "varredura_fixa" ]; then
     $WSL "cd $WSL_ROOT && timeout $TIMEOUT_MISSAO ./scripts/v2_baseline.sh --task \"$TASK\" > /tmp/campanha_baseline.log 2>&1; sleep 8" >/dev/null 2>&1
   else
