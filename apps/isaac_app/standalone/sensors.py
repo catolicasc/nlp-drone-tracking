@@ -284,35 +284,31 @@ def _print_world_translation(prim_path: str, label: str) -> None:
         return
 
 
-def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
-    sensors_cfg = (config or {}).get("sensors", {})
-    cam_cfg = sensors_cfg.get("camera", {})
-    if not cam_cfg.get("enabled", False):
-        return None
-
-    width = int(cam_cfg.get("width", 1280))
-    height = int(cam_cfg.get("height", 720))
-    frequency = int(cam_cfg.get("frequency", 30))
-
-    pos_cfg = cam_cfg.get("position", (0.0, 0.0, 0.0))
-    cam_orientation: tuple[float, float, float, float]
-    orientation_mode = str(cam_cfg.get("orientation_mode", "forward_down")).strip().lower()
-    if orientation_mode == "forward_down":
-        cam_orientation = _quat_xyzw_camera_forward_down(float(cam_cfg.get("pitch_down_deg", 25.0)))
-    elif "orientation_xyzw" in cam_cfg:
+def _camera_orientation(cam_cfg: dict) -> tuple[tuple[float, float, float, float], str]:
+    """(quaternion xyzw, orientation_mode) da camera segundo `sensors.camera`."""
+    mode = str(cam_cfg.get("orientation_mode", "forward_down")).strip().lower()
+    if mode == "forward_down":
+        return _quat_xyzw_camera_forward_down(float(cam_cfg.get("pitch_down_deg", 25.0))), mode
+    if "orientation_xyzw" in cam_cfg:
         ori_cfg = cam_cfg.get("orientation_xyzw", (0.0, 0.0, 0.0, 1.0))
-        cam_orientation = (float(ori_cfg[0]), float(ori_cfg[1]), float(ori_cfg[2]), float(ori_cfg[3]))
-    elif "orientation_rpy_deg" in cam_cfg:
+        return (float(ori_cfg[0]), float(ori_cfg[1]), float(ori_cfg[2]), float(ori_cfg[3])), mode
+    if "orientation_rpy_deg" in cam_cfg:
         rpy = cam_cfg.get("orientation_rpy_deg", (0.0, 0.0, 0.0))
-        cam_orientation = _quat_xyzw_from_rpy_deg(float(rpy[0]), float(rpy[1]), float(rpy[2]))
-    else:
-        cam_orientation = (0.0, 0.0, 0.0, 1.0)
+        return _quat_xyzw_from_rpy_deg(float(rpy[0]), float(rpy[1]), float(rpy[2])), mode
+    return (0.0, 0.0, 0.0, 1.0), mode
 
+
+def _camera_position(cam_cfg: dict) -> tuple[float, float, float]:
+    """Posicao da camera no frame do mount; (0, 0, 0) se a config estiver malformada."""
+    pos_cfg = cam_cfg.get("position", (0.0, 0.0, 0.0))
     try:
-        cam_position = (float(pos_cfg[0]), float(pos_cfg[1]), float(pos_cfg[2]))
-    except Exception:
-        cam_position = (0.0, 0.0, 0.0)
+        return (float(pos_cfg[0]), float(pos_cfg[1]), float(pos_cfg[2]))
+    except Exception:  # noqa: BLE001 - posicao malformada cai no centro do mount
+        return (0.0, 0.0, 0.0)
 
+
+def _resolve_mount_parent(cam_cfg: dict, drone_prim_path: str) -> str:
+    """Prim pai da camera: `mount_prim` configurado se existir; senao auto-descoberta sob o drone."""
     mount_parent = str(drone_prim_path)
     mount_prim = str(cam_cfg.get("mount_prim", "")).strip()
     try:
@@ -340,10 +336,7 @@ def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
                 f"{drone_prim_path}/fmu",
                 f"{drone_prim_path}/base_link_frd",
             ]
-            found = []
-            for p in candidates:
-                if _is_prim_path_valid(p):
-                    found.append(p)
+            found = [p for p in candidates if _is_prim_path_valid(p)]
 
             if found:
                 mount_parent = found[0]
@@ -353,14 +346,14 @@ def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
                     "[setup_sensors] Auto camera mount parent fallback: "
                     f"{mount_parent} (no known moving child prims found under {drone_prim_path})"
                 )
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - auto-descoberta e best-effort; segue com o mount_parent padrao
+        print(f"[setup_sensors] Auto camera mount parent indisponivel ({exc}); usando {mount_parent}")
+    return mount_parent
 
-    camera_prim_path = f"{mount_parent}/camera"
-    print(f"[setup_sensors] Camera prim path: {camera_prim_path}")
 
-    # Isaac Sim 6.0: omni.isaac.sensor.Camera foi removido. Usa isaacsim.sensors.camera
-    # (deprecado mas presente, mesma stack do MonocularCamera do Pegasus) com fallback pxr.
+def _create_isaac_camera(camera_prim_path: str, frequency: int, width: int, height: int):
+    """Camera do Isaac Sim 6.0 (isaacsim.sensors.camera, deprecada mas presente, mesma stack do
+    MonocularCamera do Pegasus); se indisponivel, cria so o prim via pxr. Devolve a Camera ou None."""
     cam = None
     try:
         from isaacsim.sensors.camera.camera import Camera as _IsaacCamera
@@ -376,6 +369,131 @@ def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
     except Exception as e:  # noqa: BLE001
         print(f"[setup_sensors] Camera do isaacsim.sensors.camera indisponível ({e}); criando prim via pxr.")
         _create_camera_prim(camera_prim_path, frequency, width, height)
+    return cam
+
+
+def _publisher_nodes(
+    name: str, topic: str, frame_id: str, namespace: str, *, info: bool = False, image_type: str = "rgb"
+) -> tuple[list, list, list]:
+    """(create_nodes, set_values, connect) de um publicador ROS2 ligado ao RenderProduct.
+
+    `info=True` cria o ROS2CameraInfoHelper; senao o ROS2CameraHelper do tipo `image_type`."""
+    helper = "ROS2CameraInfoHelper" if info else "ROS2CameraHelper"
+    create = [(name, f"isaacsim.ros2.bridge.{helper}")]
+    sets = [(f"{name}.inputs:topicName", topic)]
+    if not info:
+        sets.append((f"{name}.inputs:type", image_type))
+    sets += [
+        (f"{name}.inputs:frameId", frame_id),
+        (f"{name}.inputs:nodeNamespace", namespace),
+        (f"{name}.inputs:resetSimulationTimeOnStop", True),
+    ]
+    connect = [
+        ("RenderProduct.outputs:execOut", f"{name}.inputs:execIn"),
+        ("RenderProduct.outputs:renderProductPath", f"{name}.inputs:renderProductPath"),
+        ("Context.outputs:context", f"{name}.inputs:context"),
+    ]
+    return create, sets, connect
+
+
+def _camera_graph_spec(cam_cfg: dict, camera_prim_path: str, width: int, height: int) -> tuple[list, list, list]:
+    """(create_nodes, set_values, connect) do grafo ROS2 da camera: RGB + camera_info, depth
+    opcional e o espelho no formato RealSense (`publish_realsense_compat`)."""
+    ns = cam_cfg.get("namespace", "drone/camera")
+    frame_id = cam_cfg.get("frame_id", "drone_camera")
+    depth_type = cam_cfg.get("depth_type", "depth")
+    publish_depth = bool(cam_cfg.get("publish_depth", False))
+    rs_ns = cam_cfg.get("realsense_namespace", "camera")
+    rs_color_frame = cam_cfg.get("realsense_color_frame_id", "camera_color_optical_frame")
+    rs_depth_frame = cam_cfg.get("realsense_depth_frame_id", "camera_depth_optical_frame")
+
+    create_nodes = [
+        ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+        ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+        ("RenderProduct", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
+    ]
+    set_values = [
+        ("RenderProduct.inputs:cameraPrim", camera_prim_path),
+        ("RenderProduct.inputs:width", width),
+        ("RenderProduct.inputs:height", height),
+    ]
+    connect = [("OnPlaybackTick.outputs:tick", "RenderProduct.inputs:execIn")]
+
+    # (nome do no, topico, frame_id, namespace, e camera_info?, tipo da imagem)
+    publicadores = [
+        ("CameraInfoPublish", cam_cfg.get("info_topic", "camera_info"), frame_id, ns, True, "rgb"),
+        ("RgbPublish", cam_cfg.get("topic", "image_raw"), frame_id, ns, False, "rgb"),
+    ]
+    if publish_depth:
+        publicadores.append(("DepthPublish", cam_cfg.get("depth_topic", "depth"), frame_id, ns, False, depth_type))
+    if bool(cam_cfg.get("publish_realsense_compat", False)):
+        publicadores += [
+            ("RsColorInfoPublish", cam_cfg.get("realsense_color_info_topic", "color/camera_info"),
+             rs_color_frame, rs_ns, True, "rgb"),
+            ("RsColorPublish", cam_cfg.get("realsense_color_topic", "color/image_raw"),
+             rs_color_frame, rs_ns, False, "rgb"),
+        ]
+        if publish_depth:
+            publicadores += [
+                ("RsDepthInfoPublish", cam_cfg.get("realsense_depth_info_topic", "depth/camera_info"),
+                 rs_depth_frame, rs_ns, True, "rgb"),
+                ("RsDepthPublish", cam_cfg.get("realsense_depth_topic", "depth/image_rect_raw"),
+                 rs_depth_frame, rs_ns, False, depth_type),
+            ]
+    for name, topic, frame, namespace, info, image_type in publicadores:
+        c, s, k = _publisher_nodes(name, topic, frame, namespace, info=info, image_type=image_type)
+        create_nodes += c
+        set_values += s
+        connect += k
+    return create_nodes, set_values, connect
+
+
+def _publish_camera_ros2(cam_cfg: dict, camera_prim_path: str, width: int, height: int) -> None:
+    """Cria o grafo OmniGraph que publica a camera no ROS 2; sem a ponte ROS2, so avisa."""
+    try:
+        import omni.graph.core as og
+
+        from omni.usd import get_stage_next_free_path
+
+        graph_path = get_stage_next_free_path(
+            _get_current_stage(), cam_cfg.get("graph_path", "/Graph/ROS_Camera"), ""
+        )
+        create_nodes, set_values, connect = _camera_graph_spec(cam_cfg, camera_prim_path, width, height)
+        keys = og.Controller.Keys
+        og.Controller.edit(
+            {"graph_path": graph_path, "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: create_nodes,
+                keys.SET_VALUES: set_values,
+                keys.CONNECT: connect,
+            },
+        )
+    except Exception as e:  # noqa: BLE001
+        print(
+            "ROS2 bridge para câmera não está disponível (isaacsim.ros2.bridge). "
+            f"A câmera foi criada no stage, mas não será publicada no ROS2. Erro: {e}"
+        )
+
+
+def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
+    """Monta a camera do drone (prim, intrinsecos, visual) e a publica no ROS 2; devolve a Camera ou None."""
+    sensors_cfg = (config or {}).get("sensors", {})
+    cam_cfg = sensors_cfg.get("camera", {})
+    if not cam_cfg.get("enabled", False):
+        return None
+
+    width = int(cam_cfg.get("width", 1280))
+    height = int(cam_cfg.get("height", 720))
+    frequency = int(cam_cfg.get("frequency", 30))
+
+    cam_orientation, orientation_mode = _camera_orientation(cam_cfg)
+    cam_position = _camera_position(cam_cfg)
+
+    mount_parent = _resolve_mount_parent(cam_cfg, drone_prim_path)
+    camera_prim_path = f"{mount_parent}/camera"
+    print(f"[setup_sensors] Camera prim path: {camera_prim_path}")
+
+    cam = _create_isaac_camera(camera_prim_path, frequency, width, height)
 
     _set_local_xform(camera_prim_path, cam_position, cam_orientation)
     _configure_camera_prim(camera_prim_path, cam_cfg)
@@ -391,156 +509,5 @@ def setup_sensors(config: dict, drone_prim_path: str = "/World/quadrotor"):
             camera_prim_path, cam_cfg, str((config or {}).get("_project_root", "") or os.getcwd())
         )
 
-    try:
-        import omni.graph.core as og
-
-        from omni.usd import get_stage_next_free_path
-
-        graph_path = get_stage_next_free_path(
-            _get_current_stage(), cam_cfg.get("graph_path", "/Graph/ROS_Camera"), ""
-        )
-        node_namespace = cam_cfg.get("namespace", "drone/camera")
-        image_topic = cam_cfg.get("topic", "image_raw")
-        publish_depth = bool(cam_cfg.get("publish_depth", False))
-        depth_topic = cam_cfg.get("depth_topic", "depth")
-        depth_type = cam_cfg.get("depth_type", "depth")
-        info_topic = cam_cfg.get("info_topic", "camera_info")
-        frame_id = cam_cfg.get("frame_id", "drone_camera")
-        publish_realsense_compat = bool(cam_cfg.get("publish_realsense_compat", False))
-        rs_namespace = cam_cfg.get("realsense_namespace", "camera")
-        rs_color_frame_id = cam_cfg.get("realsense_color_frame_id", "camera_color_optical_frame")
-        rs_depth_frame_id = cam_cfg.get("realsense_depth_frame_id", "camera_depth_optical_frame")
-        rs_color_image_topic = cam_cfg.get("realsense_color_topic", "color/image_raw")
-        rs_color_info_topic = cam_cfg.get("realsense_color_info_topic", "color/camera_info")
-        rs_depth_image_topic = cam_cfg.get("realsense_depth_topic", "depth/image_rect_raw")
-        rs_depth_info_topic = cam_cfg.get("realsense_depth_info_topic", "depth/camera_info")
-
-        keys = og.Controller.Keys
-
-        create_nodes = [
-            ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
-            ("Context", "isaacsim.ros2.bridge.ROS2Context"),
-            ("RenderProduct", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
-            ("CameraInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
-            ("RgbPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
-        ]
-        set_values = [
-            ("RenderProduct.inputs:cameraPrim", camera_prim_path),
-            ("RenderProduct.inputs:width", width),
-            ("RenderProduct.inputs:height", height),
-            ("CameraInfoPublish.inputs:topicName", info_topic),
-            ("CameraInfoPublish.inputs:frameId", frame_id),
-            ("CameraInfoPublish.inputs:nodeNamespace", node_namespace),
-            ("CameraInfoPublish.inputs:resetSimulationTimeOnStop", True),
-            ("RgbPublish.inputs:topicName", image_topic),
-            ("RgbPublish.inputs:type", "rgb"),
-            ("RgbPublish.inputs:frameId", frame_id),
-            ("RgbPublish.inputs:nodeNamespace", node_namespace),
-            ("RgbPublish.inputs:resetSimulationTimeOnStop", True),
-        ]
-        connect = [
-            ("OnPlaybackTick.outputs:tick", "RenderProduct.inputs:execIn"),
-            ("RenderProduct.outputs:execOut", "CameraInfoPublish.inputs:execIn"),
-            ("RenderProduct.outputs:renderProductPath", "CameraInfoPublish.inputs:renderProductPath"),
-            ("Context.outputs:context", "CameraInfoPublish.inputs:context"),
-            ("RenderProduct.outputs:execOut", "RgbPublish.inputs:execIn"),
-            ("RenderProduct.outputs:renderProductPath", "RgbPublish.inputs:renderProductPath"),
-            ("Context.outputs:context", "RgbPublish.inputs:context"),
-        ]
-
-        if publish_depth:
-            create_nodes.append(("DepthPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"))
-            set_values.extend(
-                [
-                    ("DepthPublish.inputs:topicName", depth_topic),
-                    ("DepthPublish.inputs:type", depth_type),
-                    ("DepthPublish.inputs:frameId", frame_id),
-                    ("DepthPublish.inputs:nodeNamespace", node_namespace),
-                    ("DepthPublish.inputs:resetSimulationTimeOnStop", True),
-                ]
-            )
-            connect.extend(
-                [
-                    ("RenderProduct.outputs:execOut", "DepthPublish.inputs:execIn"),
-                    ("RenderProduct.outputs:renderProductPath", "DepthPublish.inputs:renderProductPath"),
-                    ("Context.outputs:context", "DepthPublish.inputs:context"),
-                ]
-            )
-
-        if publish_realsense_compat:
-            create_nodes.extend(
-                [
-                    ("RsColorInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
-                    ("RsColorPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
-                ]
-            )
-            set_values.extend(
-                [
-                    ("RsColorInfoPublish.inputs:topicName", rs_color_info_topic),
-                    ("RsColorInfoPublish.inputs:frameId", rs_color_frame_id),
-                    ("RsColorInfoPublish.inputs:nodeNamespace", rs_namespace),
-                    ("RsColorInfoPublish.inputs:resetSimulationTimeOnStop", True),
-                    ("RsColorPublish.inputs:topicName", rs_color_image_topic),
-                    ("RsColorPublish.inputs:type", "rgb"),
-                    ("RsColorPublish.inputs:frameId", rs_color_frame_id),
-                    ("RsColorPublish.inputs:nodeNamespace", rs_namespace),
-                    ("RsColorPublish.inputs:resetSimulationTimeOnStop", True),
-                ]
-            )
-            connect.extend(
-                [
-                    ("RenderProduct.outputs:execOut", "RsColorInfoPublish.inputs:execIn"),
-                    ("RenderProduct.outputs:renderProductPath", "RsColorInfoPublish.inputs:renderProductPath"),
-                    ("Context.outputs:context", "RsColorInfoPublish.inputs:context"),
-                    ("RenderProduct.outputs:execOut", "RsColorPublish.inputs:execIn"),
-                    ("RenderProduct.outputs:renderProductPath", "RsColorPublish.inputs:renderProductPath"),
-                    ("Context.outputs:context", "RsColorPublish.inputs:context"),
-                ]
-            )
-
-            if publish_depth:
-                create_nodes.extend(
-                    [
-                        ("RsDepthInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
-                        ("RsDepthPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
-                    ]
-                )
-                set_values.extend(
-                    [
-                        ("RsDepthInfoPublish.inputs:topicName", rs_depth_info_topic),
-                        ("RsDepthInfoPublish.inputs:frameId", rs_depth_frame_id),
-                        ("RsDepthInfoPublish.inputs:nodeNamespace", rs_namespace),
-                        ("RsDepthInfoPublish.inputs:resetSimulationTimeOnStop", True),
-                        ("RsDepthPublish.inputs:topicName", rs_depth_image_topic),
-                        ("RsDepthPublish.inputs:type", depth_type),
-                        ("RsDepthPublish.inputs:frameId", rs_depth_frame_id),
-                        ("RsDepthPublish.inputs:nodeNamespace", rs_namespace),
-                        ("RsDepthPublish.inputs:resetSimulationTimeOnStop", True),
-                    ]
-                )
-                connect.extend(
-                    [
-                        ("RenderProduct.outputs:execOut", "RsDepthInfoPublish.inputs:execIn"),
-                        ("RenderProduct.outputs:renderProductPath", "RsDepthInfoPublish.inputs:renderProductPath"),
-                        ("Context.outputs:context", "RsDepthInfoPublish.inputs:context"),
-                        ("RenderProduct.outputs:execOut", "RsDepthPublish.inputs:execIn"),
-                        ("RenderProduct.outputs:renderProductPath", "RsDepthPublish.inputs:renderProductPath"),
-                        ("Context.outputs:context", "RsDepthPublish.inputs:context"),
-                    ]
-                )
-
-        og.Controller.edit(
-            {"graph_path": graph_path, "evaluator_name": "execution"},
-            {
-                keys.CREATE_NODES: create_nodes,
-                keys.SET_VALUES: set_values,
-                keys.CONNECT: connect,
-            },
-        )
-    except Exception as e:  # noqa: BLE001
-        print(
-            "ROS2 bridge para câmera não está disponível (isaacsim.ros2.bridge). "
-            f"A câmera foi criada no stage, mas não será publicada no ROS2. Erro: {e}"
-        )
-
+    _publish_camera_ros2(cam_cfg, camera_prim_path, width, height)
     return cam

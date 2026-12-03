@@ -17,12 +17,25 @@
 #   acontece no filho em segundo plano, e na retomada `esperar_boot_isaac` pode ler erro fatal ou prontidao da
 #   tentativa anterior (corrida apontada na rodada 4 do Codex em #41; issue #64). O filho deve abrir o log em
 #   modo append (`>>`), para nao truncar de novo. Devolve 1 se nao conseguir truncar.
+#
+# lancar_em_log <log> <cmd...>
+#   Prepara o log (`preparar_log_isaac`) no pai e lanca <cmd...> em segundo plano com stdout/stderr em APPEND
+#   (`>>`); o PID fica em ISAAC_BOOT_PID para `esperar_boot_isaac`. Devolve 1 se nao conseguir truncar o log.
+#   E o que `subir_isaac` (scripts/win/campanha.sh) usa; testado com comando sintetico em tests/test_isaac_boot.py.
 ISAAC_BOOT_MOTIVO=""
+ISAAC_BOOT_PID=""
 ISAAC_BOOT_MARCADOR_PRONTO='[boot] PRONTO'
 ISAAC_BOOT_MARCADOR_FATAL='[boot] FATAL'
 
 preparar_log_isaac() {
   : > "$1" 2>/dev/null
+}
+
+lancar_em_log() {
+  local log="$1"; shift
+  preparar_log_isaac "$log" || return 1
+  ( exec "$@" >> "$log" 2>&1 ) &
+  ISAAC_BOOT_PID=$!
 }
 
 esperar_boot_isaac() {

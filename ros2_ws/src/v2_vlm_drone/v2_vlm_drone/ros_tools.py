@@ -1007,28 +1007,10 @@ class V2RosTools:
         diante de candidato, pede confirmação ao VLM contra a descrição.
         Sai por: alvo confirmado | timeout | bateria | perda de conexão | desarme.
         """
-        if not (self._have_state and self._state.armed and self._state.mode == "OFFBOARD"):
-            return json.dumps(
-                self._contrato(
-                    ok=False,
-                    error="search_for_target exige drone armado em OFFBOARD; use takeoff antes.",
-                    diagnostics=self._diagnostics(),
-                ),
-                ensure_ascii=False,
-            )
-
+        erro = self._precondicao_busca(args)
+        if erro is not None:
+            return erro
         description = str(args.get("target_description", "")).strip()
-        if not description:
-            return json.dumps(
-                self._contrato(
-                    ok=False,
-                    error=(
-                        "target_description é obrigatório: informe as características do alvo "
-                        "extraídas da tarefa (ex.: 'mulher, cabelo loiro, camisa azul')."
-                    ),
-                ),
-                ensure_ascii=False,
-            )
 
         # Persiste o alvo na memória da missão (vira target_found=false explícito).
         self._memory.set_target(description)
@@ -1084,34 +1066,81 @@ class V2RosTools:
                 )
                 if evidence:
                     observation["evidence"] = evidence
-                self._memory.confirm_target()
-                self._memory.add_finding(
-                    f"ALVO CONFIRMADO ({self._origem(observation.get('backend'))}) no passo {idx + 1} "
-                    f"(yaw={observation['yaw_deg']}°): {observation.get('description', '')}"
-                )
-                return json.dumps(
-                    {
-                        **self._contrato(
-                            found=True,
-                            vlm_confirmed=observation.get("vlm_confirmed") is True,
-                            backend=observation.get("backend"),
-                        ),
-                        "target": description,
-                        "step": idx + 1,
-                        "confidence": observation.get("confidence", "unknown"),
-                        "description": observation.get("description", ""),
-                        "evidence": evidence,
-                        "steps_completed": len(observations),
-                        "candidates_checked": candidates_checked,
-                        "observations": observations,
-                        "hint": "Alvo confirmado: agora pode chamar land().",
-                    },
-                    ensure_ascii=False,
-                )
+                return self._alvo_confirmado(description, observation, idx, evidence, observations, candidates_checked)
             # candidato YOLO rejeitado pelo VLM: target_found continua false,
             # o loop prossegue para a próxima direção.
 
         # Varreduras esgotadas sem confirmação.
+        return self._varredura_esgotada(description, sweeps, max_steps, observations, candidates_checked)
+
+    def _precondicao_busca(self, args: dict[str, Any]) -> str | None:
+        """JSON de erro se a busca nao pode comecar (drone fora de OFFBOARD armado ou sem descricao); senao None."""
+        if not (self._have_state and self._state.armed and self._state.mode == "OFFBOARD"):
+            return json.dumps(
+                self._contrato(
+                    ok=False,
+                    error="search_for_target exige drone armado em OFFBOARD; use takeoff antes.",
+                    diagnostics=self._diagnostics(),
+                ),
+                ensure_ascii=False,
+            )
+        if not str(args.get("target_description", "")).strip():
+            return json.dumps(
+                self._contrato(
+                    ok=False,
+                    error=(
+                        "target_description é obrigatório: informe as características do alvo "
+                        "extraídas da tarefa (ex.: 'mulher, cabelo loiro, camisa azul')."
+                    ),
+                ),
+                ensure_ascii=False,
+            )
+        return None
+
+    def _alvo_confirmado(
+        self,
+        description: str,
+        observation: dict[str, Any],
+        idx: int,
+        evidence: Any,
+        observations: list[dict[str, Any]],
+        candidates_checked: int,
+    ) -> str:
+        """Registra o alvo confirmado na memoria da missao e monta a resposta de sucesso da busca."""
+        self._memory.confirm_target()
+        self._memory.add_finding(
+            f"ALVO CONFIRMADO ({self._origem(observation.get('backend'))}) no passo {idx + 1} "
+            f"(yaw={observation['yaw_deg']}°): {observation.get('description', '')}"
+        )
+        return json.dumps(
+            {
+                **self._contrato(
+                    found=True,
+                    vlm_confirmed=observation.get("vlm_confirmed") is True,
+                    backend=observation.get("backend"),
+                ),
+                "target": description,
+                "step": idx + 1,
+                "confidence": observation.get("confidence", "unknown"),
+                "description": observation.get("description", ""),
+                "evidence": evidence,
+                "steps_completed": len(observations),
+                "candidates_checked": candidates_checked,
+                "observations": observations,
+                "hint": "Alvo confirmado: agora pode chamar land().",
+            },
+            ensure_ascii=False,
+        )
+
+    def _varredura_esgotada(
+        self,
+        description: str,
+        sweeps: int,
+        max_steps: int,
+        observations: list[dict[str, Any]],
+        candidates_checked: int,
+    ) -> str:
+        """Resposta da busca que completou todas as varreduras sem confirmar o alvo."""
         return json.dumps(
             {
                 **self._contrato(backend=(observations[-1].get("backend") if observations else None)),

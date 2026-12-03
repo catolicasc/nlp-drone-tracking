@@ -32,12 +32,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_LOG = logging.getLogger(__name__)
 
 SCHEMA_GT = 2
 SEED_PADRAO_VITIMAS = 7  # o RNG de vitimas usa `victims.seed` com este default (main.py)
@@ -408,8 +411,8 @@ def escrever_atomico(path: Path, payload: dict[str, Any]) -> Path:
         if tmp.exists():
             try:
                 tmp.unlink()
-            except OSError:
-                pass
+            except OSError as exc:  # limpeza best-effort do temporario; o GT ja foi (ou nao) gravado
+                _LOG.debug("nao removi o temporario %s: %s", tmp, exc)
     return path
 
 

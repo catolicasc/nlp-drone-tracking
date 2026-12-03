@@ -103,7 +103,8 @@ def _baseline(tools, tmp_path=None, **kw):
 
     a = argparse.Namespace(task="t", alturas=[3.0], yaw_step=90.0, settle=0.0, hold_altura=0.0, hover_apos_decolar=0.0,
                            min_alt=0.5, max_alt=10.0, max_radius=15.0, timeout=None, wait_ready=0.0, stop_on_found=True,
-                           deadline_s=600.0, wall_cap_s=3600.0, max_falhas_percepcao=3)
+                           deadline_s=600.0, wall_cap_s=3600.0, max_falhas_percepcao=3,
+                           espera_assinante_s=mod.ESPERA_ASSINANTE_S_PADRAO)
     for k, v in kw.items():
         setattr(a, k, v)
     node = mod.BaselineVarredura.__new__(mod.BaselineVarredura)
