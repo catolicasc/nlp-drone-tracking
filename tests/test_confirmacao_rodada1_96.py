@@ -288,11 +288,11 @@ def test_pose_casada_pelo_carimbo_de_origem_e_nao_pela_ordem_de_recepcao():
     b = fp.PoseBuffer()
     b.add(10.0, 1.0, 0.0, 3.0, 0.0, t_origem=40.0)
     b.add(11.0, 2.0, 0.0, 3.0, 0.0, t_origem=55.0)          # RECEBIDA antes da imagem, mas de origem POSTERIOR ao frame
-    amostra, motivo = b.no_frame_origem(42.0, fp.BASE_SIM, 5.0)
+    amostra, motivo = b.no_frame_origem(42_000_000_000, fp.BASE_SIM, 5_000_000_000)
     assert amostra.x == 1.0 and motivo == ""                 # a de origem 40, nunca a de 55
-    amostra, motivo = b.no_frame_origem(30.0, fp.BASE_SIM, 5.0)
+    amostra, motivo = b.no_frame_origem(30_000_000_000, fp.BASE_SIM, 5_000_000_000)
     assert amostra is None and "anterior ao frame" in motivo
-    amostra, motivo = b.no_frame_origem(47.0, fp.BASE_SIM, 10.0)
+    amostra, motivo = b.no_frame_origem(47_000_000_000, fp.BASE_SIM, 10_000_000_000)
     assert amostra.x == 1.0                                  # a de 55 e posterior ao frame mesmo a 47 s
 
 
@@ -300,10 +300,10 @@ def test_pose_de_origem_velha_demais_ou_de_outra_base_nao_associa():
     b = fp.PoseBuffer()
     b.add(10.0, 1.0, 0.0, 3.0, 0.0, t_origem=1.7e9)          # MAVROS em tempo de parede
     assert not b.ha_base(fp.BASE_SIM) and b.ha_base(fp.BASE_PAREDE)
-    amostra, motivo = b.no_frame_origem(42.0, fp.BASE_SIM, 1.0)
+    amostra, motivo = b.no_frame_origem(42_000_000_000, fp.BASE_SIM, 1_000_000_000)
     assert amostra is None and "base" in motivo
     b.add(11.0, 2.0, 0.0, 3.0, 0.0, t_origem=40.0)
-    amostra, motivo = b.no_frame_origem(42.0, fp.BASE_SIM, 1.0)
+    amostra, motivo = b.no_frame_origem(42_000_000_000, fp.BASE_SIM, 1_000_000_000)
     assert amostra is None and "2.00s" in motivo
 
 

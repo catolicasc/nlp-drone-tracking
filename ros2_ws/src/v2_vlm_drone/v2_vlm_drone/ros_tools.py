@@ -42,13 +42,14 @@ from .frame_pose import (
     BASE_DESCONHECIDA,
     BASE_SIM,
     CAMERA_INFO_DT_MAX_S_PADRAO,
+    NS_POR_S,
     POSE_DT_MAX_S_PADRAO,
     AssociacaoQuadro,
     FrameRegistro,
     PoseBuffer,
     associar_camera_info_ao_quadro,
     associar_pose_ao_quadro,
-    base_do_carimbo,
+    base_do_carimbo_ns,
 )
 from .image_utils import png_data_url_com_caixas, png_data_url_from_image
 from .memory import V2Memory
@@ -91,10 +92,11 @@ def yaw_from_quaternion(q: Quaternion) -> float:
     return math.atan2(siny_cosp, cosy_cosp)
 
 
-def _carimbo_s(stamp: Any) -> float | None:
-    """`header.stamp` (builtin_interfaces/Time) em segundos; zerado (nao preenchido) = None."""
+def _carimbo_ns(stamp: Any) -> int | None:
+    """`header.stamp` (builtin_interfaces/Time) em ns INTEIROS (`cena_dinamica.chave_quadro`); zerado (nao preenchido) =
+    None. Nunca em segundos float: a associacao quadro x pose x CameraInfo compara ns (#109, achado 8)."""
     sec, nano = int(getattr(stamp, "sec", 0) or 0), int(getattr(stamp, "nanosec", 0) or 0)
-    return sec + nano * 1e-9 if (sec or nano) else None
+    return cena_dinamica.chave_quadro(sec, nano) if (sec or nano) else None
 
 
 def clamp(value: float, lo: float, hi: float) -> float:
@@ -373,7 +375,7 @@ class V2RosTools:
         if self._pose_hist is not None:
             q = msg.pose.orientation
             self._pose_hist.add(self._pose_recv_wall, msg.pose.position.x, msg.pose.position.y, msg.pose.position.z, yaw,
-                                (q.x, q.y, q.z, q.w), t_origem=_carimbo_s(msg.header.stamp))
+                                (q.x, q.y, q.z, q.w), t_origem_ns=_carimbo_ns(msg.header.stamp))
         self._memory.set_home(
             x=float(msg.pose.position.x),
             y=float(msg.pose.position.y),
@@ -408,11 +410,11 @@ class V2RosTools:
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()
         # UM registro imutavel com imagem e carimbos de recepcao; a percepcao le a referencia uma vez (#55 C5)
-        origem = _carimbo_s(msg.header.stamp)
+        origem_ns = _carimbo_ns(msg.header.stamp)
         self._frame_reg = FrameRegistro(
             image=msg, t_mono=t_mono, t_wall=time.time(),
             t_sim=float(self._sim_now) if self._sim_clock_live() else None,
-            t_origem=origem, base_origem=base_do_carimbo(origem), frame_id=str(msg.header.frame_id),
+            t_origem_ns=origem_ns, base_origem=base_do_carimbo_ns(origem_ns), frame_id=str(msg.header.frame_id),
         )
 
     def _on_battery(self, msg: BatteryState) -> None:
@@ -585,21 +587,22 @@ class V2RosTools:
             "idade_s": round(max(time.monotonic() - self._pose_recv_wall, 0.0), 2) if self._pose_recv_wall else None,
         }
 
-    def _pose_do_frame(self, t_frame: float | None, origem: tuple[float | None, str] | None = None
+    def _pose_do_frame(self, t_frame: float | None, origem: tuple[int | None, str] | None = None
                        ) -> tuple[dict[str, Any] | None, str]:
         """Pose MEDIDA associada ao FRAME (pose, motivo_sem_pose); detalhes em `_pose_e_associacao`."""
         pose, motivo, _ = self._pose_e_associacao(t_frame, origem)
         return pose, motivo
 
-    def _pose_e_associacao(self, t_frame: float | None, origem: tuple[float | None, str] | None = None
+    def _pose_e_associacao(self, t_frame: float | None, origem: tuple[int | None, str] | None = None
                            ) -> tuple[dict[str, Any] | None, str, AssociacaoQuadro]:
         """(pose, motivo_sem_pose, associacao). Com carimbos de origem na MESMA base (e atraso <= tolerancia) a pose e a
         do instante do quadro (`associacao=origem`, `associar_pose_ao_quadro`): so ela e geometrica (6-DoF, projecao).
         Sem base comum (imagem em tempo simulado, MAVROS em parede) a pose cai na MAIS PROXIMA NAO POSTERIOR a recepcao
         da imagem: serve de medida informativa (`associacao=recepcao`), mas a `associacao` devolvida e `indisponivel`
         e nada geometrico a usa (#102). Mesma base com atraso > tolerancia = sem pose (nunca cai na recepcao). Sem
-        carimbo do frame ou sem historico NAO ha fallback para a pose mais recente (#55 C5)."""
-        t_origem, base = origem if origem is not None else (None, BASE_DESCONHECIDA)
+        carimbo do frame ou sem historico NAO ha fallback para a pose mais recente (#55 C5). `origem` = (carimbo de
+        origem do quadro em ns INTEIROS, base temporal): a comparacao com a pose e em ns (#109)."""
+        t_origem_ns, base = origem if origem is not None else (None, BASE_DESCONHECIDA)
         tol = self._pose_dt_max_s
         if not t_frame:
             return None, "frame sem carimbo de recepcao", AssociacaoQuadro(
@@ -607,7 +610,7 @@ class V2RosTools:
         if self._pose_hist is None or not len(self._pose_hist):
             return None, "sem historico de pose", AssociacaoQuadro(
                 ASSOCIACAO_INDISPONIVEL, base, None, tol, "sem historico de pose")
-        amostra, assoc = associar_pose_ao_quadro(self._pose_hist, t_origem, base, tol)
+        amostra, assoc = associar_pose_ao_quadro(self._pose_hist, t_origem_ns, base, tol)
         if amostra is None and base != BASE_DESCONHECIDA and self._pose_hist.ha_base(base):
             return None, assoc.motivo, assoc   # mesma base e sem pose confiavel: nunca cai na ordem de recepcao (#96)
         por_origem = amostra is not None
@@ -617,7 +620,7 @@ class V2RosTools:
                 return None, motivo, assoc
         if not all(math.isfinite(v) for v in (amostra.x, amostra.y, amostra.z)):    # type: ignore[union-attr]
             return None, "pose nao finita", AssociacaoQuadro(ASSOCIACAO_INDISPONIVEL, base, None, tol, "pose nao finita")
-        atraso = (t_origem - amostra.t_origem) if por_origem else (t_frame - amostra.t)   # type: ignore[operator,union-attr]
+        atraso = ((t_origem_ns - amostra.t_origem_ns) / NS_POR_S) if por_origem else (t_frame - amostra.t)   # type: ignore[operator,union-attr]
         pose = {
             "x": amostra.x, "y": amostra.y, "z": amostra.z,                     # type: ignore[union-attr]
             "yaw_deg": round(math.degrees(amostra.yaw), 1),                      # type: ignore[union-attr]
@@ -649,10 +652,11 @@ class V2RosTools:
             return {"image": None, "pose": None, "pose_motivo": "sem frame recebido", "t_wall": None,
                     "t_sim": None, "t_sim_fonte": "recepcao", "t_origem": None, "base_origem": BASE_DESCONHECIDA,
                     "image_age_s": None, "associacao_quadro": None, "camera_info": None}
-        pose, pose_motivo, assoc_pose = self._pose_e_associacao(reg.t_mono, (reg.t_origem, reg.base_origem))
+        pose, pose_motivo, assoc_pose = self._pose_e_associacao(reg.t_mono, (reg.t_origem_ns, reg.base_origem))
         camera_info = self._camera_info
         assoc_ci = associar_camera_info_ao_quadro(
-            camera_info, reg.frame_id, reg.t_origem, reg.base_origem, self._camera_info_dt_max_s)
+            camera_info, reg.frame_id, reg.t_origem_ns, reg.base_origem, self._camera_info_dt_max_s,
+            self._frame_wh(reg.image))
         # `frame_t_sim`: o carimbo de ORIGEM do frame quando ele esta em tempo simulado; senao o /clock da recepcao
         # (declarado em `t_sim_fonte`), nunca o ultimo /clock de quando a tool consulta
         sim_origem = reg.t_origem if reg.base_origem == BASE_SIM else None

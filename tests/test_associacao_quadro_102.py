@@ -17,6 +17,12 @@ from v2_vlm_drone import projecao_alvo as pa
 from v2_vlm_drone import status_events as se
 
 CAIXA = [300.0, 300.0, 420.0, 340.0]
+WH = (960, 540)                                   # dimensoes da imagem do quadro nos testes da calibracao
+
+
+def _ns(t_s):
+    """Carimbo em segundos -> ns inteiro (a associacao compara ns; #109)."""
+    return fp.ns_de_segundos(t_s)
 
 
 # ============================================================ nucleo puro: pose x quadro
@@ -29,49 +35,49 @@ def _hist(*amostras):
 
 
 def test_pose_na_mesma_base_com_dt_pequeno_associa():
-    amostra, a = fp.associar_pose_ao_quadro(_hist((41.0, 1.0), (41.97, 2.0)), 42.0, fp.BASE_SIM, 0.1)
+    amostra, a = fp.associar_pose_ao_quadro(_hist((41.0, 1.0), (41.97, 2.0)), _ns(42.0), fp.BASE_SIM, 0.1)
     assert amostra.x == 2.0 and a.associacao == fp.ASSOCIACAO_ORIGEM and a.associada
     assert a.base == fp.BASE_SIM and a.dt_s == pytest.approx(0.03) and a.tol_s == 0.1 and a.motivo == ""
 
 
 def test_pose_de_parede_x_imagem_simulada_nao_associa_mesmo_recebida_um_centesimo_antes():
     """Sondagem (a): imagem de carimbo 42 s (simulacao), pose em 1700000000,05 s (parede)."""
-    amostra, a = fp.associar_pose_ao_quadro(_hist((1700000000.05, 3.0)), 42.0, fp.BASE_SIM, 0.1)
+    amostra, a = fp.associar_pose_ao_quadro(_hist((1700000000.05, 3.0)), _ns(42.0), fp.BASE_SIM, 0.1)
     assert amostra is None and a.associacao == fp.ASSOCIACAO_INDISPONIVEL and not a.associada
     assert "base temporal distinta" in a.motivo and fp.BASE_SIM in a.motivo and fp.BASE_PAREDE in a.motivo and a.dt_s is None
     # e o inverso: imagem em parede, poses em simulacao
-    amostra, a = fp.associar_pose_ao_quadro(_hist((41.9, 3.0)), 1700000000.0, fp.BASE_PAREDE, 0.1)
+    amostra, a = fp.associar_pose_ao_quadro(_hist((41.9, 3.0)), _ns(1700000000.0), fp.BASE_PAREDE, 0.1)
     assert amostra is None and "base temporal distinta" in a.motivo
 
 
 def test_pose_de_parede_x_imagem_de_parede_associa():
-    amostra, a = fp.associar_pose_ao_quadro(_hist((1700000000.00, 1.0), (1700000000.04, 2.0)), 1700000000.05, fp.BASE_PAREDE, 0.1)
+    amostra, a = fp.associar_pose_ao_quadro(_hist((1700000000.00, 1.0), (1700000000.04, 2.0)), _ns(1700000000.05), fp.BASE_PAREDE, 0.1)
     assert amostra.x == 2.0 and a.associada and a.base == fp.BASE_PAREDE
 
 
 def test_pose_com_atraso_acima_da_tolerancia_nao_associa_e_a_posterior_nunca_serve():
-    amostra, a = fp.associar_pose_ao_quadro(_hist((41.5, 1.0)), 42.0, fp.BASE_SIM, 0.1)
+    amostra, a = fp.associar_pose_ao_quadro(_hist((41.5, 1.0)), _ns(42.0), fp.BASE_SIM, 0.1)
     assert amostra is None and not a.associada and "0.50s" in a.motivo and "0.1s" in a.motivo
-    amostra, a = fp.associar_pose_ao_quadro(_hist((42.01, 1.0)), 42.0, fp.BASE_SIM, 0.1)     # 10 ms DEPOIS do quadro
+    amostra, a = fp.associar_pose_ao_quadro(_hist((42.01, 1.0)), _ns(42.0), fp.BASE_SIM, 0.1)     # 10 ms DEPOIS do quadro
     assert amostra is None and "anterior ao frame" in a.motivo
-    amostra, a = fp.associar_pose_ao_quadro(_hist((41.5, 1.0)), 42.0, fp.BASE_SIM, 1.0)      # a mesma amostra, tolerancia maior
+    amostra, a = fp.associar_pose_ao_quadro(_hist((41.5, 1.0)), _ns(42.0), fp.BASE_SIM, 1.0)      # a mesma amostra, tolerancia maior
     assert amostra is not None and a.dt_s == pytest.approx(0.5)
 
 
 def test_quadro_sem_carimbo_de_origem_nao_associa():
     for t, base in ((None, fp.BASE_SIM), (42.0, fp.BASE_DESCONHECIDA), (None, fp.BASE_DESCONHECIDA)):
-        amostra, a = fp.associar_pose_ao_quadro(_hist((41.99, 1.0)), t, base, 0.1)
+        amostra, a = fp.associar_pose_ao_quadro(_hist((41.99, 1.0)), _ns(t), base, 0.1)
         assert amostra is None and not a.associada and "sem carimbo de origem" in a.motivo
-    amostra, a = fp.associar_pose_ao_quadro(fp.PoseBuffer(), 42.0, fp.BASE_SIM, 0.1)         # sem nenhuma pose
+    amostra, a = fp.associar_pose_ao_quadro(fp.PoseBuffer(), _ns(42.0), fp.BASE_SIM, 0.1)         # sem nenhuma pose
     assert amostra is None and "sem pose com carimbo de origem" in a.motivo
 
 
 @pytest.mark.parametrize("tol", [-0.1, float("nan"), float("inf")])
 def test_tolerancia_invalida_falha_explicita(tol):
     with pytest.raises(ValueError, match="tolerancia"):
-        fp.associar_pose_ao_quadro(_hist((41.99, 1.0)), 42.0, fp.BASE_SIM, tol)
+        fp.associar_pose_ao_quadro(_hist((41.99, 1.0)), _ns(42.0), fp.BASE_SIM, tol)
     with pytest.raises(ValueError, match="tolerancia"):
-        fp.associar_camera_info_ao_quadro({"frame_id": "c", "t_origem_s": 42.0}, "c", 42.0, fp.BASE_SIM, tol)
+        fp.associar_camera_info_ao_quadro({"frame_id": "c", "t_origem_s": 42.0}, "c", _ns(42.0), fp.BASE_SIM, tol, WH)
 
 
 # ============================================================ nucleo puro: CameraInfo x quadro
@@ -81,16 +87,16 @@ def _intr(frame_id="drone_camera", t=42.0):
 
 
 def test_camera_info_do_mesmo_frame_id_com_dt_pequeno_e_aceita():
-    a = fp.associar_camera_info_ao_quadro(_intr(t=42.03), "drone_camera", 42.0, fp.BASE_SIM, 0.5)
+    a = fp.associar_camera_info_ao_quadro(_intr(t=42.03), "drone_camera", _ns(42.0), fp.BASE_SIM, 0.5, WH)
     assert a.associada and a.dt_s == pytest.approx(0.03) and a.base == fp.BASE_SIM and a.motivo == ""
 
 
 def test_camera_info_de_outra_camera_com_carimbo_55_nao_serve_a_imagem_42():
     """Sondagem (b): CameraInfo de `outra_camera` (carimbo 55) para imagem de `drone_camera` (carimbo 42)."""
-    a = fp.associar_camera_info_ao_quadro(_intr("outra_camera", 55.0), "drone_camera", 42.0, fp.BASE_SIM, 0.5)
+    a = fp.associar_camera_info_ao_quadro(_intr("outra_camera", 55.0), "drone_camera", _ns(42.0), fp.BASE_SIM, 0.5, WH)
     assert not a.associada and a.associacao == fp.ASSOCIACAO_INDISPONIVEL and "frame_id" in a.motivo
     # mesmo frame_id, mas a 13 s: outra epoca
-    a = fp.associar_camera_info_ao_quadro(_intr("drone_camera", 55.0), "drone_camera", 42.0, fp.BASE_SIM, 0.5)
+    a = fp.associar_camera_info_ao_quadro(_intr("drone_camera", 55.0), "drone_camera", _ns(42.0), fp.BASE_SIM, 0.5, WH)
     assert not a.associada and a.dt_s == pytest.approx(13.0) and "13.00s" in a.motivo
 
 
@@ -103,7 +109,7 @@ def test_camera_info_de_outra_camera_com_carimbo_55_nao_serve_a_imagem_42():
     (_intr(), "drone_camera", None, fp.BASE_DESCONHECIDA, "quadro sem carimbo"),
 ])
 def test_camera_info_nao_associa(intr, frame_id, t, base, trecho):
-    a = fp.associar_camera_info_ao_quadro(intr, frame_id, t, base, 0.5)
+    a = fp.associar_camera_info_ao_quadro(intr, frame_id, _ns(t), base, 0.5, WH)
     assert not a.associada and trecho in a.motivo
 
 

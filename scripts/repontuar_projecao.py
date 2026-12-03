@@ -40,6 +40,15 @@ conferida contra o manifest (tool, backend, confianca, lista de evidencias) e co
 `pareamento_nao_verificavel`; o caminho e restrito a --evidencias; o mesmo arquivo usado por duas confirmacoes =
 `colisao_evidencia` nas duas.
 
+Associacao da POSE ao quadro (#109, achado 11 da rodada 2 da #93): a evidencia da c02 traz `associacao_quadro` (o mesmo
+bloco que o `build_manifest` usa). Com o bloco, a pose so reponta se `associacao_quadro.pose.associacao == origem`
+(carimbos na mesma base temporal e atraso dentro da tolerancia); pose de parede x imagem em sim (so "recepcao") =
+`sem_projecao` com `motivo_sem_projecao=pose_nao_associada` (o `nao_verificavel` do manifest oficial) e o motivo em
+`associacao_motivo`. Evidencia SEM o bloco (c01, anterior a #102) mantem o comportamento antigo (pose por recepcao,
+sem como provar a associacao), declarado na coluna `associacao` = `legado`; com o bloco a coluna e `origem` ou
+`indisponivel`. A calibracao aqui e a do `sim.yaml` conferida contra o boot do Isaac (`calibracao_divergente`), nao a
+CameraInfo da evidencia; por isso so a associacao da pose entra.
+
 Camera e terreno APLICADOS (#86 item 7): por run, o modelo de camera deste script (todos os campos do pinhole) e o
 terreno/heightmap sao conferidos contra a `Config carregada:` do boot do Isaac da seed da run
 (`runs/<campanha>/logs/isaac_seed<seed>.log`, `--logs`): camera diferente, `world.terrain` diferente ou `cena_hash`
@@ -73,6 +82,7 @@ from typing import Any, Mapping, Sequence
 _RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 
+from v2_vlm_drone import frame_pose as fp  # noqa: E402
 from v2_vlm_drone import ground_truth as gtm  # noqa: E402
 from v2_vlm_drone import pareamento_evidencias as pe  # noqa: E402
 from v2_vlm_drone import projecao_alvo as pa  # noqa: E402
@@ -86,6 +96,8 @@ MOTIVO_NAO_VERIFICAVEL = pe.MOTIVO_NAO_VERIFICAVEL
 TOL_FRAME_SIM_S = pe.TOL_FRAME_SIM_S
 caminho_evidencia = pe.caminho_evidencia
 MOTIVO_POSE_NAO_MEDIDA = "pose_nao_medida"
+ASSOCIACAO_LEGADO = "legado"                    # evidencia sem `associacao_quadro` (c01): associacao nao comprovavel
+ASSOCIACOES_REPONTUACAO = (ASSOCIACAO_LEGADO, fp.ASSOCIACAO_ORIGEM, fp.ASSOCIACAO_INDISPONIVEL)
 MOTIVO_SEM_INTERSECCAO = "raio_sem_interseccao"
 MOTIVO_COLISAO = "colisao_evidencia"
 MOTIVO_CENA = "cena_divergente"
@@ -95,7 +107,7 @@ ARQ_LOG_ISAAC = "isaac_seed{seed}.log"          # runs/<campanha>/logs/: um boot
 CONDICAO_TODAS = "todas"
 
 COLUNAS = ["campanha", "run", "seed", "condicao", "idx_confirmacao", "backend", "classe_original", "dist_drone_m",
-           "evidencia", "pareamento", "n_caixas", "caixas_multiplas", "alvo", "conf_caixa", "x1", "y1", "x2", "y2",
+           "evidencia", "pareamento", "associacao", "associacao_motivo", "n_caixas", "caixas_multiplas", "alvo", "conf_caixa", "x1", "y1", "x2", "y2",
            "pe_truncado", "bordas_caixa", "altura_est_m", "menciona_deitada", "n_pessoas_descritas",
            "drone_x", "drone_y", "drone_z", "drone_yaw_deg", "x_proj", "y_proj", "z_proj", "dist_camera_m",
            "desloc_pe_040_m", "classe_projetada", "ambiguo", "motivo_associacao", "motivo_sem_projecao",
@@ -227,6 +239,20 @@ def _projetar_caixa_da_linha(linha: dict[str, Any], caixa: Mapping[str, Any], po
     return cl.classe
 
 
+def associacao_da_pose(ev: Mapping[str, Any]) -> tuple[str, str]:
+    """(`associacao`, motivo) da pose da evidencia ao quadro: `legado` (sem `associacao_quadro`; o comportamento de antes,
+    pose por recepcao), `origem` ou `indisponivel` (bloco presente e a pose nao foi associada pela origem; bloco
+    malformado conta como indisponivel, nunca como associada). Mesma leitura do `build_manifest` (#109)."""
+    if "associacao_quadro" not in ev:
+        return ASSOCIACAO_LEGADO, ""
+    bloco = ev.get("associacao_quadro")
+    info = bloco.get("pose") if isinstance(bloco, dict) else None
+    if isinstance(info, dict) and info.get("associacao") == fp.ASSOCIACAO_ORIGEM:
+        return fp.ASSOCIACAO_ORIGEM, ""
+    motivo = info.get("motivo") if isinstance(info, dict) else None
+    return fp.ASSOCIACAO_INDISPONIVEL, str(motivo or "pose nao associada ao quadro (associacao_quadro.pose)")
+
+
 def projetar_confirmacao(base: dict[str, Any], ev: Mapping[str, Any] | None, ctx: ContextoRun) -> dict[str, Any]:
     """Linha completa (COLUNAS) de UMA confirmacao; `ev` None = evidencia ausente."""
     linha = {k: "" for k in COLUNAS} | base | ctx.proveniencia | {"raio_alvo_m": ctx.raio_alvo_m}
@@ -247,6 +273,10 @@ def projetar_confirmacao(base: dict[str, Any], ev: Mapping[str, Any] | None, ctx
     bordas = pa.bordas_tocadas(ctx.cam, bbox)
     linha |= {"conf_caixa": caixa.get("confidence"), "x1": bbox[0], "y1": bbox[1], "x2": bbox[2], "y2": bbox[3],
               "pe_truncado": "inferior" in bordas, "bordas_caixa": "+".join(bordas)}
+    associacao, motivo_assoc = associacao_da_pose(ev)
+    linha |= {"associacao": associacao, "associacao_motivo": motivo_assoc}
+    if associacao == fp.ASSOCIACAO_INDISPONIVEL:       # o manifest oficial diz `nao_verificavel`: nao reponta
+        return _sem_projecao(linha, pa.motivo_sem_associacao(associacao, fp.ASSOCIACAO_ORIGEM), ambiguo)
     pose = ev.get("pose") or {}
     if not ev.get("pose_medida") or any(not isinstance(pose.get(k), (int, float)) for k in ("x", "y", "z", "yaw_deg")):
         return _sem_projecao(linha, MOTIVO_POSE_NAO_MEDIDA, ambiguo)
