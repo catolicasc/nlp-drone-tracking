@@ -1,6 +1,19 @@
 <!-- campanha c01_percepcao_hibrida; criado 2026-12-03; imutavel apos aprovacao -->
 # Protocolo — campanha c01 "percepção híbrida vs. alternativas"
 
+**Status: RASCUNHO, AGUARDANDO APROVAÇÃO DO PESQUISADOR (issue #11).**
+Copiado do modelo `.zcode/skills/experimentos/references/protocolo-c01.md` em
+2026-12-03. Depois de aprovado, este arquivo é imutável; mudança = nova campanha.
+
+## 0. Decisões pendentes (preencher antes de aprovar)
+| Item | Proposta | Decisão |
+| --- | --- | --- |
+| Modelo VLM fixo | `thinkingmachines/Inkling-2-Mini` via vLLM local (`scripts/v2_start_vlm.sh`); quantização/dtype registrados no 1º run | ☐ aprovado ☐ outro: ____ |
+| Referência de nuvem | nenhuma (custo e reprodutibilidade); opcional `gpt-4o-mini` só na c00 piloto | ☐ |
+| N de seeds | 10 (1–10) → 80 execuções | ☐ |
+| Critério de sucesso | confirmação a ≤ 15 m de pessoa real (ground truth) **e** `complete_task` no orçamento (implementado em `run_manifest.py`) | ☐ |
+| Cenário B | `cenario_deslizamento` com 10 pedestres animados + 5 vítimas — depende de #1 (decolagem) | ☐ |
+
 Modelo preenchido para a campanha canônica do mestrado. Copie para
 `npl-drone-tracking/runs/c01_percepcao_hibrida/protocolo.md`
 (`python3 .zcode/skills/experimentos/scripts/nova_campanha.py c01_percepcao_hibrida`)
@@ -25,7 +38,7 @@ latência/passo(vlm_only). **H2** FP(híbrido) < FP(yolo_only).
 | `hibrido` | comportamento atual (YOLO + confirmação VLM) | `perception_mode:=hybrid` |
 | `varredura_fixa` | script determinístico: decola, grade de yaw (8 × 45°) em 3 alturas, YOLO; sem VLM | `scripts/v2_baseline.sh` |
 
-Fixos: modelo VLM (`LVLM_MODEL` do `.env`, registrar nome e quantização),
+Fixos: modelo VLM = `thinkingmachines/Inkling-2-Mini` (proposta; quantização no manifest),
 YOLO `yolov8n.pt` conf ≥ 0,5, limites de voo (0,5–10 m, raio 15 m),
 `max_steps 25`, câmera 960×540 a 15 Hz, instrução:
 `"take off, search for people in the area and notify me when you find one"`.
