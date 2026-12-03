@@ -53,6 +53,10 @@ class FakeTools:
     yolo_conf = 0.5
     setpoints_clamped = 0
 
+    @staticmethod
+    def amostragem_associacao():
+        return {"pose_dt_max_s": 0.1, "camera_info_dt_max_s": 0.5}
+
     def __init__(self, voo=None, respostas=None):
         self.voo = list(voo or [])
         self.respostas = respostas or {}

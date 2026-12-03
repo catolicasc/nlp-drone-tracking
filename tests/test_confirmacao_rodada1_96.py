@@ -11,6 +11,7 @@ import pytest
 from v2_vlm_drone import anotacao_caixas as ac
 from v2_vlm_drone import confirmacao_instancia as ci
 from v2_vlm_drone import evidence as ev
+from test_manifest_confirmacao import assoc_quadro
 from v2_vlm_drone import frame_pose as fp
 from v2_vlm_drone.tool_defs import (
     BOX_ORIGEM_VLM, BOX_ORIGEM_YOLO, MOTIVO_BOX_ID_INVALIDO, MOTIVO_CAIXA_INVALIDA, MOTIVO_RESPOSTA_INVALIDA,
@@ -320,7 +321,7 @@ def test_intrinsecos_so_servem_se_casam_com_a_imagem_do_frame():
 
 def test_evidencia_descarta_intrinsecos_de_outro_tamanho_e_diz_o_motivo():
     intr = {"fonte": "camera_info", "frame_id": "cam", "width": 960, "height": 540, "fx": 824.0, "fy": 824.0, "cx": 480.0, "cy": 270.0}
-    meta = {"pose": {"x": 0.0, "y": 0.0, "z": 3.0, "quat_xyzw": [0.0, 0.0, 0.0, 1.0]}}
+    meta = {"pose": {"x": 0.0, "y": 0.0, "z": 3.0, "quat_xyzw": [0.0, 0.0, 0.0, 1.0]}, "associacao_quadro": assoc_quadro()}
     ok = ev.montar_metadados_evidencia(meta, mission_id="m", intrinsecos=intr, image_wh=(960, 540))
     assert ok["intrinsecos"] == intr and "intrinsecos_motivo" not in ok
     ruim = ev.montar_metadados_evidencia(meta, mission_id="m", intrinsecos=intr, image_wh=(4, 2))

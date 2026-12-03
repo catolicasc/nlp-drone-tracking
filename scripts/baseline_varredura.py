@@ -185,7 +185,7 @@ class BaselineVarredura(Node):
             "mission_deadline_s": a.deadline_s,
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
             # a MESMA regra de postura por caixa do agente (`confirmacao_instancia.por_yolo`, via detect_person_in_frame)
-            "amostragem": regra_confirmacao(),
+            "amostragem": {**regra_confirmacao(), **self._tools.amostragem_associacao()},
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
             **({"sem_assinante_status": True} if self._sem_assinante else {}),
         })

@@ -20,8 +20,9 @@ from typing import Any, NamedTuple
 
 from .confirmacao_instancia import caixa_px_valida, confirmacao_conta, instancia_da_caixa
 from .ground_truth import PREFIXO_PROBLEMA_SPAWN, pessoas_alvo, problema_de_spawn
-from .projecao_alvo import RAIO_ALVO_PADRAO_M, ContextoProjecao, projetar_pe
+from .projecao_alvo import RAIO_ALVO_PADRAO_M, ContextoProjecao, motivo_sem_associacao, projetar_pe
 from .status_events import (
+    ASSOCIACAO_QUADRO_CAMPO,
     CLASSE_INSTANCIA_EMPATE,
     CLASSE_INSTANCIA_GT_INVALIDO,
     CLASSE_INSTANCIA_SEM_CAIXA,
@@ -257,6 +258,23 @@ def _numero_ou_none(v: Any) -> float | None:
     return float(v) if ok else None
 
 
+# `deteccao.confirmacoes[]`: como pose e CameraInfo foram casadas com o quadro (#102; espelhado no agregador)
+CAMPOS_ASSOCIACAO = ("associacao", "calibracao", "base_origem", "pose_dt_s", "camera_info_dt_s", "motivo_associacao")
+
+
+def _campos_associacao(bloco: Any) -> dict[str, Any]:
+    """Campos achatados de `associacao_quadro` do resultado de percepcao (#102) para `deteccao.confirmacoes[]`:
+    `associacao` e `pose_dt_s` (pose x quadro), `calibracao` e `camera_info_dt_s` (CameraInfo x quadro), `base_origem`
+    (base temporal do quadro) e `motivo_associacao` (so quando alguma falhou). Bloco ausente (resultado anterior a
+    #102) = tudo `None`: sem associacao comprovada."""
+    bloco = bloco if isinstance(bloco, dict) else {}
+    pose, ci = (bloco.get(k) if isinstance(bloco.get(k), dict) else {} for k in ("pose", "camera_info"))
+    motivos = [str(f"{nome}: {x['motivo']}") for nome, x in (("pose", pose), ("camera_info", ci)) if x.get("motivo")]
+    return dict(zip(CAMPOS_ASSOCIACAO, (
+        pose.get("associacao"), ci.get("associacao"), pose.get("base") or ci.get("base"),
+        _numero_ou_none(pose.get("dt_s")), _numero_ou_none(ci.get("dt_s")), "; ".join(motivos) if bloco else None)))
+
+
 def extrair_confirmacoes(
     eventos: list[dict[str, Any]],
     t0: float,
@@ -317,6 +335,7 @@ def extrair_confirmacoes(
                 "conf_yolo": _confianca_yolo(item),
                 CONFIRMACAO_CAMPO: item.get(CONFIRMACAO_CAMPO) if isinstance(item.get(CONFIRMACAO_CAMPO), dict) else None,
                 INSTANCIAS_CAMPO: item.get(INSTANCIAS_CAMPO),   # GT por frame (#93); None = ausente
+                **_campos_associacao(item.get(ASSOCIACAO_QUADRO_CAMPO)),
                 "backend": item.get("backend"),
                 "vlm_confirmed": item.get("vlm_confirmed"),
                 "evidencia": evid.get("meta_path") if isinstance(evid, dict) else None,
@@ -640,11 +659,16 @@ def _classe_por_projecao(c: dict[str, Any], caixa: tuple[float, float, float, fl
                          pessoas: list[tuple[float, float, float]], projecao: ContextoProjecao | None) -> str:
     """Pe da caixa projetado no terreno x vitimas do GT: <= `RAIO_ALVO_PADRAO_M` = verdadeira, mais longe =
     falso_positivo, sem projecao confiavel (ou sem vitimas no GT) = nao_verificavel. Anota `dist_proj_m` (None se
-    nao verificavel) e `motivo_projecao`."""
+    nao verificavel) e `motivo_projecao`. Pose ou CameraInfo nao associadas ao quadro (mesma base temporal, atraso
+    dentro da tolerancia; #102) = nao_verificavel com `pose_nao_associada` / `calibracao_indisponivel`, antes de projetar."""
+    c["dist_proj_m"] = None
+    motivo = motivo_sem_associacao(c.get("associacao"), c.get("calibracao"))
+    if motivo:      # pose/CameraInfo nao sao do instante do quadro (#102): sem projecao, nunca verdadeira
+        c["motivo_projecao"] = motivo
+        return "nao_verificavel"
     ponto, motivo = projetar_pe(projecao, c.get("pose"), caixa)
     if ponto is not None and not pessoas:
         ponto, motivo = None, "ground truth sem vitimas para comparar com a projecao"
-    c["dist_proj_m"] = None
     if ponto is None:
         c["motivo_projecao"] = motivo
         return "nao_verificavel"
@@ -857,6 +881,8 @@ def _confirmacao_do_manifest(c: dict[str, Any]) -> dict[str, Any]:
             out.update({"instancia_prim": c["instancia_prim"], "iou_instancia": c["iou_instancia"]})
         if "dist_proj_m" in c:      # criterio `projecao`: distancia do pe projetado a vitima (null = nao verificavel)
             out.update({"dist_proj_m": c["dist_proj_m"], "motivo_projecao": c.get("motivo_projecao", "")})
+        if c.get("associacao") is not None or c.get("calibracao") is not None:   # associacao do quadro (#102): so se a tool a trouxe
+            out.update({k: c.get(k) for k in CAMPOS_ASSOCIACAO})
     return out
 
 

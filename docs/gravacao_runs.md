@@ -180,7 +180,7 @@ três formas: evento `vlm_failover` em `/v2/status` (`chave_trocada` / `backend_
   `modelos_usados`, `trocas_chave`, `trocas_backend`, `chaves_usadas` (índices),
   `erros_por_chave` (`"primary:0": {"http_429": 2}`), `eventos_pool`; e `config.vlm_pool`
   (nome, `api_base`, modelo e nº de chaves de cada backend, vindo de `started`).
-- **Amostragem efetiva (#89, aditivo).** `manifest.config.amostragem` registra, por missão, o que fixa a densidade de observação: `camera_hz` e `render_hz` (do `sim.yaml`, lidos pelo recorder), e do agente (`started.amostragem`) `settle_sec_padrao` e `step_deg_padrao` (padrões do `scan_for_people`/`search_for_target`, constantes em `tool_defs.py`), `search_timeout_sec`, `max_steps`, `image_max_age_s`, `setpoint_rate_hz`, `yolo_model`, `yolo_conf`, `vlm_model` e `vlm_pool`. Ausente em manifest anterior à #89 (aceito); a reconstrução preserva; o agregador valida tipos. O `settle`/passo de yaw realmente usado em cada chamada está nos argumentos da tool em `status.log`.
+- **Amostragem efetiva (#89, aditivo).** `manifest.config.amostragem` registra, por missão, o que fixa a densidade de observação: `camera_hz` e `render_hz` (do `sim.yaml`, lidos pelo recorder), e do agente (`started.amostragem`) `settle_sec_padrao` e `step_deg_padrao` (padrões do `scan_for_people`/`search_for_target`, constantes em `tool_defs.py`), `search_timeout_sec`, `max_steps`, `image_max_age_s`, `setpoint_rate_hz`, `yolo_model`, `yolo_conf`, `vlm_model` e `vlm_pool`, e (#102) as tolerâncias de associação do quadro `pose_dt_max_s` e `camera_info_dt_max_s` (parâmetros do nó do agente; padrões 0,1 s e 0,5 s em `frame_pose.py`). Ausente em manifest anterior à #89 (aceito); a reconstrução preserva; o agregador valida tipos. O `settle`/passo de yaw realmente usado em cada chamada está nos argumentos da tool em `status.log`.
 - A run **não** é invalidada: a análise deve **excluir ou separar** as runs com
   `vlm.backend_trocado=true` (trocar de chave dentro do mesmo modelo não é troca de backend).
 - A telemetria por tentativa (`vlm_attempts`) leva `kind`, `outcome`, `ms`, `backend`, `key`
@@ -615,9 +615,21 @@ origem e `t_recepcao_wall_s` preservados). O quaternion da pose precisa ter norm
 é desconhecido); `frame_t_sim` = o carimbo de **origem** quando a base é `simulacao` (`frame_t_sim_fonte=origem`), senão o
 `/clock` da **recepção** do quadro (`frame_t_sim_fonte=recepcao`), nunca o último `/clock` da consulta. A **pose** do quadro é
 a de maior carimbo de origem `≤` o do quadro **na mesma base** (`pose.associacao=origem`, `idade_s` na base de origem); sem base
-comum (o MAVROS roda com `use_sim_time:=false`, carimbo de parede; a imagem do Isaac, tempo simulado) cai na ordem de
-recepção (`associacao=recepcao`, a mais próxima não posterior à recepção da imagem), e `pose_6dof` guarda
-`associacao`, `t_origem_s`, `base_origem` e `t_recepcao_mono_s` para medir latência. Sem pose confiável: `pose=null` + motivo. A re-projeção atual (`projecao_alvo`) ainda assume drone nivelado (só yaw); usar o
+comum (o MAVROS roda com `use_sim_time:=false`, carimbo de parede; a imagem do Isaac, tempo simulado) a pose cai na ordem de
+recepção (`pose.associacao=recepcao`, a mais próxima não posterior à recepção da imagem): é só medida informativa (a distância do
+drone), **nunca** `pose_6dof` nem base de projeção. `pose_6dof` guarda `associacao`, `t_origem_s`, `base_origem` e
+`t_recepcao_mono_s` para medir latência. Sem pose confiável: `pose=null` + motivo.
+
+**Associação do quadro (#102).** A projeção do pé da caixa exige pose e calibração do **instante do quadro**. O resultado de
+percepção traz `associacao_quadro = {pose, camera_info}`, cada um `{associacao, base, dt_s, tol_s, motivo}` com `associacao` ∈
+{`origem`, `indisponivel`}: a pose só é `origem` se o carimbo de origem estiver na **mesma base temporal** do quadro
+(`simulacao`↔`simulacao`, `parede`↔`parede`) e anterior a ele em `dt_s ≤ pose_dt_max_s` (padrão 0,1 s); o `CameraInfo` só se o
+`frame_id` for **igual** ao da imagem e o carimbo estiver na mesma base com `|dt_s| ≤ camera_info_dt_max_s` (padrão 0,5 s). Base
+distinta (ex.: pose de parede, imagem simulada), carimbo ausente ou atraso maior = `indisponivel` com o `motivo`: `pose_6dof` e
+`intrinsecos` ficam `null` na evidência (com `*_motivo`) e a confirmação por projeção é `nao_verificavel` com
+`motivo_projecao=pose_nao_associada` (pose, conferida primeiro) ou `calibracao_indisponivel`, nunca `verdadeira`. O manifest
+grava por confirmação `associacao`, `calibracao`, `base_origem`, `pose_dt_s`, `camera_info_dt_s` e `motivo_associacao`, e as
+tolerâncias em `config.amostragem`; o IoU com o GT do próprio quadro não depende disso. A re-projeção atual (`projecao_alvo`) ainda assume drone nivelado (só yaw); usar o
 quaternion completo é trabalho futuro.
 
 **GT por frame (contrato; quem grava é a issue #93).** O resultado da tool de percepção (cada observação positiva, ou o
@@ -644,8 +656,9 @@ Classificação:
 - **sem `instancias`** (`classe_instancia = sem_gt_por_frame`, `criterio_classe = projecao`): **a posição do drone nunca
   pontua** uma confirmação estruturada (o raio de 15 m só vale para manifest **sem** `confirmacao`, a c01). O pé da caixa
   (centro-inferior) é projetado no heightmap (`projecao_alvo.projetar_pe`, drone nivelado, só yaw) e a distância horizontal à
-  vítima mais próxima decide: `≤ 3 m` → `verdadeira`, `> 3 m` → `falso_positivo`; sem projeção confiável (contexto
-  indisponível, pose não medida, raio sem interseção) → `nao_verificavel` com `motivo_projecao`. Grava `dist_proj_m` (`null` se
+  vítima mais próxima decide: `≤ 3 m` → `verdadeira`, `> 3 m` → `falso_positivo`; sem projeção confiável (pose ou
+  calibração não associadas ao quadro, `pose_nao_associada`/`calibracao_indisponivel`, #102; contexto indisponível, pose não
+  medida, raio sem interseção) → `nao_verificavel` com `motivo_projecao`. Grava `dist_proj_m` (`null` se
   não verificável). Caixa ausente/invertida/de área zero → `sem_ground_truth` (`classe_instancia=sem_caixa`). `sucesso`, o
   TTD verdadeiro (`t_primeira_verdadeira_s`) e `resultado.criterio` derivam da mesma classificação; o texto do critério cita só
   a regra aplicada (`instancia_iou>=0.5` e/ou `projecao_pe_caixa<=3m_de_vitima`).

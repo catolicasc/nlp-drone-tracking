@@ -14,6 +14,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from .confirmacao_instancia import regra_confirmacao
+from .frame_pose import CAMERA_INFO_DT_MAX_S_PADRAO, POSE_DT_MAX_S_PADRAO
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import SCAN_STEP_DEG_PADRAO, SETTLE_SEC_PADRAO, json_tool_protocol_prompt, system_prompt, tool_schemas
@@ -47,6 +48,11 @@ class V2VlmAgentNode(Node):
         self.declare_parameter("mission_wall_cap_s", 3600.0)
         # Modo de percepcao das tools (protocolo c01): hybrid | yolo_only | vlm_only.
         self.declare_parameter("perception_mode", os.environ.get("PERCEPTION_MODE", "hybrid"))
+        # Tolerancias (s) de associacao do quadro: pose e CameraInfo so valem para a re-projecao se forem da MESMA base
+        # temporal da imagem com atraso <= estas (#102; padroes e justificativa em `frame_pose.py`). Registradas em
+        # `started.amostragem`.
+        self.declare_parameter("pose_dt_max_s", POSE_DT_MAX_S_PADRAO)
+        self.declare_parameter("camera_info_dt_max_s", CAMERA_INFO_DT_MAX_S_PADRAO)
 
         try:
             self._vlm = VlmClient.from_env()
@@ -74,6 +80,8 @@ class V2VlmAgentNode(Node):
             search_timeout_sec=self.get_parameter("search_timeout_sec").value,
             min_battery_pct=self.get_parameter("min_battery_pct").value,
             perception_mode=str(self.get_parameter("perception_mode").value),
+            pose_dt_max_s=float(self.get_parameter("pose_dt_max_s").value),
+            camera_info_dt_max_s=float(self.get_parameter("camera_info_dt_max_s").value),
         )
 
         self._lock = threading.Lock()
@@ -160,6 +168,7 @@ class V2VlmAgentNode(Node):
             "vlm_model": self._vlm.model,
             "vlm_pool": self._vlm.describe(),
             **regra_confirmacao(),  # regra de postura/IoU da confirmacao por instancia (#92)
+            **self._tools.amostragem_associacao(),  # tolerancias de associacao quadro x pose/CameraInfo (#102)
         }
 
     def _run_task(self, task: str) -> None:

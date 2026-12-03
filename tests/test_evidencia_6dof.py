@@ -20,6 +20,7 @@ from v2_vlm_drone import evidence  # noqa: E402
 from v2_vlm_drone.frame_pose import PoseBuffer  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.ros_tools import V2RosTools  # noqa: E402
+from test_manifest_confirmacao import assoc_quadro  # noqa: E402
 
 
 def _imagem() -> Image:
@@ -94,7 +95,7 @@ def test_evidencia_grava_mission_id_carimbos_pose6dof_e_intrinsecos(tmp_path):
     meta = {
         "event": "target_found", "frame_t_wall": 1700000000.5, "frame_t_sim": 42.25,
         "pose": {"x": 1.0, "y": 2.0, "z": 3.0, "yaw_deg": 28.6, "idade_s": 0.004, "quat_xyzw": list(q)},
-        "pose_medida": True,
+        "pose_medida": True, "associacao_quadro": assoc_quadro(),
     }
     paths = t._maybe_save_evidence(meta, label="target_step_001")
     dados = json.loads(open(paths["meta_path"], encoding="utf-8").read())
