@@ -26,3 +26,8 @@ def test_vocabulario_de_erro_tipo_e_fechado_e_vem_do_modulo_de_eventos():
 def test_desfechos_do_cliente_sao_constantes_do_vocabulario_de_attempts():
     assert vlm_client.DESFECHOS_INFRA_FIXOS == (vlm_client.DESFECHO_TIMEOUT, vlm_client.DESFECHO_URL_ERROR)
     assert (vlm_client.DESFECHO_TIMEOUT, vlm_client.DESFECHO_URL_ERROR) == ("timeout", "url_error")  # gravado em vlm_attempts[].outcome
+
+
+def test_campos_de_identificacao_cobrem_os_identificadores_do_protocolo():
+    assert {"event", "tool", "mission_id", "step"} <= se.CAMPOS_IDENTIFICACAO
+    assert "error" not in se.CAMPOS_IDENTIFICACAO and "result" not in se.CAMPOS_IDENTIFICACAO  # texto livre segue redigido

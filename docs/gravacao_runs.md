@@ -339,12 +339,16 @@ sucesso=false`, contando como fracasso da condição (viés contra `vlm_only`/`h
   `prazo_restante` é o menor entre o orçamento (base do relógio da missão) e o teto de parede.
   Ao exceder: evento `timeout_tempo` com `motivo` e `base` (`simulacao`/`parede`), `mission_stats` (desfechos
   VLM preservados) e `finished.timeout="tempo"`; nenhuma tool roda depois do prazo.
-- **Sem corpo bruto nem chave em `/v2/status`**: resposta HTTP 200 malformada (JSON sem `choices`, corpo não-JSON)
-  gera diagnóstico só com tamanho/nomes de campo. A redação (`VlmClient.redigir`) troca as chaves configuradas
-  (igualdade, contida em um token ou **prefixo** de ≥ 6 caracteres de uma chave) e, por `redigir_segredos`, qualquer
-  token com aparência de chave (`sk-…`, `AIza…`, `Bearer …`, sequências longas); vale também para os nomes de campo
-  do JSON malformado. É aplicada em **um ponto de saída**, `_publish_status` do agente (tópico e log), no erro de
-  tool de `ros_tools.execute` (que volta ao VLM como `tool_result`) e no aviso do aborto.
+- **Sem corpo bruto nem chave em `/v2/status`**: erro HTTP e resposta 200 malformada publicam só código HTTP, tipo de
+  falha, tamanho e, no máximo, nomes de campo do conjunto fixo `choices`/`error`/`message`/`code`/`status`
+  (`vlm_client.CAMPOS_DIAGNOSTICO`); nunca trecho do corpo nem nome de campo arbitrário do provedor. A redação
+  (`VlmClient.redigir`) troca **toda** chave configurada, de qualquer comprimento (igualdade ou contida em token maior;
+  chave com < 8 caracteres só gera aviso no boot, pois pode alterar palavras comuns dos textos), o **prefixo** de ≥ 4
+  caracteres de uma chave e, por `redigir_segredos`, qualquer token com aparência de chave (`sk-…`, `AIza…`,
+  `Bearer …`, sequências longas). É aplicada em **um ponto de saída**, `_publish_status` do agente (tópico e log), só
+  nos **valores** string: `status_events.CAMPOS_IDENTIFICACAO` (`event`, `tool`, `mission_id`, `step`...) nunca passa
+  pelo redator, e `tool_result.result` (JSON serializado pela tool) é lido como estrutura, redigido nos valores e
+  serializado de novo (não-JSON é redigido como texto). Também no erro de tool de `ros_tools.execute` e no aviso do aborto.
 - **Infra antes do modo JSON**: o texto `does not support tools` só aciona a troca de protocolo em
   `VlmRequisicaoError` 4xx; `VlmEncerraMissao` (base de `VlmIndisponivelError` e `PrazoMissaoExcedido`) sobe antes disso, e `ros_tools.execute`
   também a propaga em vez de devolver `{"ok": false}`.
