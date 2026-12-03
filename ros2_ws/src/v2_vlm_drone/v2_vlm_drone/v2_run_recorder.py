@@ -149,11 +149,21 @@ class RunRecorder(Node):
                 vistos.append(c)
         return vistos
 
+    def _caminho_sessao(self) -> Path:
+        """`sessao_atual.json` ao lado dos snapshots: do `ground_truth` explicito, senao do diretorio configurado."""
+        if self._gt_explicito:
+            return Path(self._gt_explicito).parent / gt_mod.SESSAO_ARQUIVO
+        return gt_mod.caminho_sessao(
+            os.environ.get("V2_GROUND_TRUTH_DIR"), self._sim_cfg.get("ground_truth_dir"), self._root
+        )
+
     def _carregar_ground_truth(self) -> tuple[dict[str, Any] | None, Path | None, str]:
         terrain = self._sim_cfg.get("terrain")
         if terrain is None:  # PyYAML ausente/sim.yaml ilegivel: nao da para conferir o cenario
             return None, None, f"terreno nao verificavel ({self._sim_cfg.get('aviso', 'sim.yaml ilegivel')})"
-        return gt_mod.carregar(self._candidatos_ground_truth(), seed=self._seed, terrain=terrain)
+        return gt_mod.carregar(
+            self._candidatos_ground_truth(), seed=self._seed, terrain=terrain, sessao_path=self._caminho_sessao()
+        )
 
     # ------------------------------------------------------------ callbacks
     def _on_clock(self, msg: Any) -> None:

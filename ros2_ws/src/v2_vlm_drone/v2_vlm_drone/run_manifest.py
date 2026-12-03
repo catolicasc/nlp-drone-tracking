@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .ground_truth import pessoas_alvo, problema_de_spawn
+
 SCHEMA = 1
 TOOLS_DETECCAO = ("search_for_target", "scan_for_people", "detect_person_in_frame")
 # Protocolo c01: YOLO conf >= 0,5 e orcamento de 600 s de simulacao.
@@ -96,17 +98,10 @@ def distancia_trajetoria(pose_rows: list[dict[str, float]]) -> float:
 
 
 def pessoas_do_ground_truth(gt: dict[str, Any] | None) -> list[tuple[float, float, float]]:
-    """Posicoes (x, y, z) de vitimas e pessoas ESTATICAS do ground truth (pedestres IRA nao tem posicao)."""
-    if not gt:
-        return []
-    out: list[tuple[float, float, float]] = []
-    for chave in ("victims", "people_static"):
-        for p in gt.get(chave) or []:
-            try:
-                out.append((float(p["x"]), float(p["y"]), float(p.get("z", 0.0))))
-            except (KeyError, TypeError, ValueError):
-                continue
-    return out
+    """Posicoes (x, y, z) que PONTUAM (issue #47, achado 3): no cenario B (terreno configurado) so as
+    vitimas; no A (plano) vitimas + pessoas estaticas. Pedestres IRA e substitutos do fallback nao
+    entram (nao tem posicao confiavel / nao sao o alvo)."""
+    return pessoas_alvo(gt)
 
 
 def _pose_xy(pose: Any) -> tuple[float, float] | None:
@@ -390,8 +385,12 @@ def build_manifest(
         motivos_invalida.append(f"ground_truth: {gt_problema}")
     elif ground_truth is None:
         motivos_invalida.append("ground_truth: ausente")
-    elif not pessoas:
-        motivos_invalida.append("ground_truth: sem pessoas estaticas (vitimas/people_static vazios)")
+    else:
+        problema_spawn = problema_de_spawn(ground_truth)  # defesa em profundidade (leitor ja recusa)
+        if problema_spawn:
+            motivos_invalida.append(f"ground_truth: {problema_spawn}")
+        elif not pessoas:
+            motivos_invalida.append("ground_truth: sem pessoas pontuaveis (vitimas; no cenario plano tambem people_static)")
     motivos_invalida.extend(validar_sequencia(eventos))
     if finished.get("infra"):
         motivos_invalida.append(f"infra: {finished['infra']}")

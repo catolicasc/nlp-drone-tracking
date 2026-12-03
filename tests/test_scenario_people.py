@@ -89,6 +89,10 @@ def test_sample_zone_points_zona_invalida_ou_pequena():
 
 
 # ----------------------------------------------------------------- pedestres
+POLICIA = "omniverse://srv/Library/Medical/Isaac/People/Characters/male_adult_police_04/male_adult_police_04.usd"
+MEDICA = "https://cdn/Assets/Isaac/People/Characters/F_Medical_01/F_Medical_01.usd"
+RIG = "https://cdn/Assets/Isaac/People/Characters/Biped_Setup/Biped_Setup.usd"
+
 PEOPLE_CFG = {
     "count": 4, "seed": 7, "min_distance_m": 2.0, "animated": True, "z": 0.0,
     "spawn_zones": [{"name": "clareira", "x": [-12, 3], "y": [-12, 12]},
@@ -102,14 +106,16 @@ def test_plan_pedestrians_cobre_todos_com_seed_e_exclusao_padrao():
     assert [s.indice for s in plan.spawns] == [1, 2, 3, 4]
     assert {s.zone for s in plan.spawns} == {"clareira", "estrada"}
     assert all(0.0 <= s.yaw_deg < 360.0 for s in plan.spawns)
-    assert "Medical" in plan.asset_exclude and "Business" in plan.asset_exclude
+    assert "F_Medical_01/F_Medical_01.usd" in plan.asset_exclude and "F_Business_02/F_Business_02.usd" in plan.asset_exclude
+    assert "Medical" not in plan.asset_exclude and "Biped_Setup.usd" in plan.asset_exclude   # nome exato, nao substring
     assert sp.plan_pedestrians(PEOPLE_CFG, None) == plan                # deterministico
 
 
 def test_plan_pedestrians_sem_zonas_nao_quebra_e_exclusao_configuravel():
-    cfg = {**PEOPLE_CFG, "spawn_zones": [], "asset_exclude": ["foo"]}
+    cfg = {**PEOPLE_CFG, "spawn_zones": [], "asset_exclude": ["foo/foo.usd"]}
     plan = sp.plan_pedestrians(cfg, None)
-    assert plan.spawns == [] and not plan.complete and plan.asset_exclude == ("foo",)
+    assert plan.spawns == [] and not plan.complete and plan.asset_exclude == ("foo/foo.usd",)
+    assert plan.ira_exclude == ("/foo/foo.usd",)
 
 
 def test_apply_pedestrian_plan_preenche_template_do_ira():
@@ -184,7 +190,8 @@ def test_enrich_ground_truth_adiciona_metadados_e_mantem_compatibilidade_com_o_l
     assert v0["asset"] == "F_Medical_01.usd" and v0["pose"] == "deitada" and v0["x"] == round(vs[0].x, 3)
     assert len(payload["pedestrians_spawn"]) == 4 and payload["pedestrians_spawn"][0]["classe"] == "pedestre"
     assert payload["pedestrians_spawn"][0]["zone"] in {"clareira", "estrada"}
-    assert gt.validar(payload, seed=7, terrain="cenario_deslizamento") == ""      # leitor aceita
+    sessao = {"session_id": "s1", "completo": True}
+    assert gt.validar(payload, seed=7, terrain="cenario_deslizamento", sessao=sessao) == ""      # leitor aceita
     assert len(rm.pessoas_do_ground_truth(payload)) == 3                           # so vitimas sao alvo
 
 
@@ -200,3 +207,64 @@ def test_enrich_ground_truth_recusa_payload_desalinhado():
     payload["victims"][1]["prim"] = "/World/Victims/victim_9"
     with pytest.raises(ValueError):
         sp.enrich_ground_truth(payload, vs, [])
+
+
+# ------------------------------------------------------ #47 achado 4: exclusao por nome exato
+def test_exclusao_exata_nao_pega_diretorio_pai_chamado_medical():
+    """O substring 'Medical' excluia ate os assets de policia sob um diretorio pai Medical/."""
+    plan = sp.plan_pedestrians(PEOPLE_CFG, None)
+    assert sp.ira_excludes(POLICIA, ["Medical", "medical"]) is True            # comportamento antigo (o defeito)
+    assert sp.ira_excludes(POLICIA, plan.ira_exclude) is False                 # agora: policia continua sorteavel
+    assert sp.ira_excludes(MEDICA, plan.ira_exclude) is True                   # reservado as vitimas
+    assert sp.ira_excludes(RIG, plan.ira_exclude) is True                      # rig de demonstracao pelo nome do arquivo
+    assert sp.ira_excludes(MEDICA.replace("F_Medical_01.usd", "XF_Medical_01.usd"), plan.ira_exclude) is False
+
+
+def test_exclusao_padrao_acompanha_os_assets_das_vitimas_configuradas():
+    cfg = {**PEOPLE_CFG, **VICTIMS_CFG}
+    plan = sp.plan_pedestrians(cfg, None)
+    for a in VICTIMS_CFG["victims"]["assets"]:
+        assert a.removeprefix("People/Characters/") in plan.asset_exclude
+
+
+@pytest.mark.parametrize("entrada", ["Medical", "medical", "*.usd", "../x/y.usd", "a/b/c.usd", "F_Medical_01", "", "dir/"])
+def test_exclusao_rejeita_substring_e_formas_nao_exatas(entrada):
+    with pytest.raises(ValueError, match="nome exato"):
+        sp.plan_pedestrians({**PEOPLE_CFG, "asset_exclude": [entrada]}, None)
+
+
+def test_exclusao_aceita_prefixo_people_characters_e_normaliza():
+    plan = sp.plan_pedestrians({**PEOPLE_CFG, "asset_exclude": ["People/Characters/Foo/foo.usd", "Foo/foo.usd"]}, None)
+    assert plan.asset_exclude == ("Foo/foo.usd",)
+
+
+# ------------------------------------------- #47 achado 4: contagem efetiva dos pedestres IRA
+def test_censo_conta_por_identidade_so_instancias_com_rig():
+    compostos = {sp.pedestrian_prim_path(i) for i in (0, 1, 3)}                # pedestrians_2 sem rig valido
+    censo = sp.census_pedestrians(4, lambda p: p in compostos)
+    assert (censo.pedidos, censo.efetivos) == (4, 3) and censo.incompleto
+    assert censo.faltantes == [3] and censo.caminhos[1] == "/World/Characters/pedestrians/pedestrians_0"
+    assert sp.census_pedestrians(4, lambda p: True).incompleto is False
+    zero = sp.census_pedestrians(10, lambda p: False)                          # grupo sem asset: setup "termina bem"
+    assert zero.efetivos == 0 and zero.faltantes == list(range(1, 11))
+
+
+def test_gt_registra_pedidos_e_efetivos_de_pedestres_e_marca_incompleto():
+    gt, rm = _gt_module()
+    cfg = {**PEOPLE_CFG, **VICTIMS_CFG}
+    vs = sp.plan_victims(cfg, None)
+    payload = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None,
+                                session_id="s", vitimas=[v.position for v in vs], pessoas_estaticas=[],
+                                vitimas_pedidas=3, ira_carregado=True, pedestres_pedidos=10, pedestres_efetivos=7,
+                                completo=True)
+    assert payload["people_animated_count"] == 7                               # nunca o pedido
+    assert payload["spawn"]["pedestres_pedidos"] == 10 and payload["spawn"]["pedestres_efetivos"] == 7
+    assert payload["spawn"]["incompleto"] is True and any("7 compostos de 10" in d for d in payload["spawn"]["diagnostico"])
+    motivo = gt.validar(payload, seed=7, terrain="cenario_deslizamento", sessao={"session_id": "s", "completo": True})
+    assert "spawn incompleto" in motivo and "7 compostos de 10" in motivo
+    # zero pedestres reais: nao pode declarar a populacao inteira (people.count)
+    zero = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None,
+                             session_id="s", vitimas=[v.position for v in vs], pessoas_estaticas=[],
+                             vitimas_pedidas=3, ira_carregado=True, pedestres_pedidos=10, pedestres_efetivos=0,
+                             completo=True)
+    assert zero["people_animated_count"] == 0 and zero["spawn"]["incompleto"] is True

@@ -10,7 +10,7 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 | --- | --- | --- |
 | `v2_run_recorder` | `ros2_ws/src/v2_vlm_drone/v2_vlm_drone/v2_run_recorder.py` | Nó observador: assina `/v2/status`, `/mavros/local_position/pose`, `/drone/range_down` e `/clock` (se houver). Abre o run no evento `started`, fecha em `finished`/`error`. |
 | `run_manifest.py` | mesmo pacote | Lógica pura (sem ROS) que monta o `manifest.json`; testada em `tests/test_run_manifest.py`. |
-| ground truth | `apps/isaac_app/standalone/main.py` + `v2_vlm_drone/ground_truth.py` → `runs/ground_truth/ground_truth_<cenario>_<seed>.json` | Posições dos prims **efetivamente criados** (`/World/Victims/*`, `/World/People/*`), com `session_id`, `terrain`, `seed` efetiva e `spawn` (pedidas × criadas). Pessoas animadas (IRA) só entram como contagem (ver "Escopo de pontuação"). |
+| ground truth | `apps/isaac_app/standalone/main.py` + `v2_vlm_drone/ground_truth.py` → `runs/ground_truth/ground_truth_<cenario>_<seed>.json` + `sessao_atual.json` | Posições dos prims **efetivamente criados** (`/World/Victims/*`, `/World/People/*`), com `session_id`, `terrain`, `seed` efetiva e `spawn` (pedidas × criadas). Pessoas animadas (IRA) só entram como contagem de personagens **compostos** (ver "Ground truth: proveniência"). |
 | `run_recorder_core.py` | mesmo pacote | Ciclo de vida de um run sem ROS (abrir/fechar/invalidar); o nó `v2_run_recorder` é só a casca ROS. |
 | instrumentação do agente | `vlm_client.py` (chamadas/latências), `ros_tools.py` (`setpoints_clamped`), `v2_vlm_agent_node.py` (`started` com limites/modelo; `mission_stats` antes de `finished`) | Telemetria que o manifest consome. |
 | `scripts/v2_recorder.sh` | — | Launcher: `./scripts/v2_recorder.sh <campanha> <seed> <condicao>`. |
@@ -32,17 +32,46 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 - **Seed efetiva**: com vítimas configuradas vale `people.victims.seed` (default **7**,
   o mesmo do RNG); senão `people.seed`. Sem nenhuma, o arquivo é `..._semseed.json` e o
   recorder o recusa (defina a seed no `sim.yaml`).
-- **Sessão**: o app grava um marcador `completo=false` no *início* do boot e o snapshot
-  final (`completo=true`, `session_id`) no fim, com escrita atômica (tmp + rename). Um
-  snapshot de boot anterior com a mesma configuração é sobrescrito antes do spawn; um
-  boot que quebra no meio fica `completo=false`. Spawn com menos pessoas que o pedido
-  grava `spawn.incompleto=true` e `spawn.diagnostico`.
+- **Sessão corrente** (issue #47): no **primeiro instante do processo** do Isaac (antes do
+  `SimulationApp`, do bootstrap do IRA e do `_setup_world`) o app publica
+  `sessao_atual.json` (`{session_id, completo=false, pid, iniciado_em_epoch}`) no mesmo
+  diretório dos snapshots; só depois que o snapshot final do GT foi gravado ele vira
+  `completo=true`. O app grava também um marcador `completo=false` do próprio GT no início
+  do `_setup_people` e o snapshot final (`completo=true`, `session_id`) no fim, com escrita
+  atômica (tmp + rename). Falha ao publicar a sessão remove o marcador anterior (o GT do
+  boot passado deixa de valer) e imprime `[ground_truth] ERRO`. Spawn com menos pessoas que
+  o pedido grava `spawn.incompleto=true` e `spawn.diagnostico`.
+- **Contagem efetiva dos pedestres IRA** (#47): o `setup_simulation` do IRA termina sem
+  erro mesmo com menos personagens que o pedido (grupo sem asset, rig inválido). Depois do
+  setup o app conta, por identidade (`/World/Characters/pedestrians/pedestrians_<i>`), as
+  instâncias com `UsdSkel.Root` e grava `spawn.pedestres_pedidos`, `spawn.pedestres_efetivos`
+  e `people_animated_count` = **efetivos** (nunca o pedido); efetivos < pedidos →
+  `spawn.incompleto=true`. Zero personagens compostos = IRA falhou (cai no fallback
+  degradado abaixo).
+- **Fallback estático degradado** (#47): com `people.animated=true` e o IRA indisponível/falho,
+  o app spawna pessoas estáticas **substitutas** e grava `spawn.degradado=true` +
+  `spawn.degradado_motivo`; os substitutos levam `classe: pedestre_substituto` (as demais
+  pessoas estáticas `pessoa_estatica`, as vítimas `vitima`). No cenário B (terreno
+  configurado) o GT degradado é **recusado** (run inválida); os substitutos nunca são alvo.
+- **Alvos que pontuam** (`ground_truth.pessoas_alvo`): cenário B (`world.terrain` configurado)
+  = **só `victims`** (decisão do protocolo; pedestres/estáticas extras nunca pontuam); cenário
+  A (plano) = `victims` + `people_static`.
+- **Exclusão de assets dos pedestres** (#47): `people.asset_exclude` é por **nome exato**
+  (`<pasta>/<arquivo>.usd` relativo a `Isaac/People/Characters/`, ex.:
+  `F_Medical_01/F_Medical_01.usd`; para os rigs de demonstração, só o arquivo). O app converte
+  cada nome em agulha `/<pasta>/<arquivo>.usd` para o setting do IRA (que testa `agulha in url`);
+  substring solta (`Medical`) é **erro de configuração**. Sem a chave, vale os assets de
+  `people.victims.assets` + os rigs `biped_demo_meters.usd`/`Biped_Setup.usd`.
 - **Diretório** (igual nos dois processos): env `V2_GROUND_TRUTH_DIR` >
   `world.ground_truth_dir` (relativo à raiz do projeto) > `runs/ground_truth`. Use
   caminhos que o Windows (Isaac) e o WSL (recorder) enxerguem como o mesmo arquivo; ou
   passe `-p ground_truth:=<arquivo>` ao recorder.
-- O recorder **relê e valida o arquivo em cada `started`** (seed, terreno, `completo`,
-  spawn). Falha de qualquer um → `valida=false`, `motivo_invalida="ground_truth: ..."`,
+- O recorder **relê e valida o arquivo em cada `started`**: `sessao_atual.json` presente e
+  `completo=true`; GT **da sessão ativa** (`session_id` igual; o snapshot do boot anterior ou a
+  cópia da campanha de outro boot nunca vale, em nenhum candidato); seed, terreno, `completo`,
+  spawn (incompleto/degradado em B). O `sessao_atual.json` é lido ao lado do snapshot
+  (`-p ground_truth:=<arquivo>` → pasta do arquivo; senão o diretório resolvido abaixo).
+  Falha de qualquer um → `valida=false`, `motivo_invalida="ground_truth: ..."`,
   `sucesso=false` (falha de infraestrutura: excluída da c01, nunca pontuada pelo
   autorrelato). O snapshot usado é copiado para `ground_truth.json` no run e a
   proveniência vai em `config.ground_truth` (`session_id`, `seed`, `terrain`, `arquivo`).
@@ -132,7 +161,8 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   `finished.infra` (perda de infraestrutura com motivo explícito: MAVROS/estado/pose
   desatualizados, saída de OFFBOARD, movimentação ou pouso recusados, imagem velha);
   sequência de eventos incompleta ou misturada (ver acima);
-  ground truth ausente/de outra seed-terreno-sessão/incompleto (#32); `/clock` visto mas
+  ground truth ausente/de outra seed-terreno-sessão (inclusive de outro boot do Isaac)/incompleto
+  /degradado em B (#32, #47); `/clock` visto mas
   regressivo, congelado ou sem avanço (duração/TTD/orçamento indeterminados na base
   simulada); `yolo_conf` efetivo < `yolo_conf_min` (0,5 do protocolo) ou não registrado
   em `started` (use `-p yolo_conf_min:=0.0` no recorder só em pilotos); recorder encerrado
@@ -231,8 +261,9 @@ Run com `relogio=parede` é válida (o fallback é legítimo), mas **não compar
 - O recorder encerrado (Ctrl-C) com run aberto grava manifest parcial com
   `valida=false` (no diretório do próprio run).
 - Pedestres animados (IRA) não têm posição no ground truth: no cenário B as confirmações
-  longe das vítimas estáticas ficam `nao_verificavel` (regra provisória, issue #36); a
-  alternativa completa é o app publicar as poses dos agentes IRA a 2 Hz.
+  longe das vítimas estáticas ficam `nao_verificavel` (regra provisória, issue #36) quando há
+  pedestres **compostos** (`people_animated_count` > 0); a alternativa completa é a
+  classificação geométrica do alvo (#46) ou o app publicar as poses dos agentes IRA a 2 Hz.
 
 ## Modo de percepção (`perception_mode`, issues #2 e #34)
 

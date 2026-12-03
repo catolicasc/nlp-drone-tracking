@@ -53,6 +53,28 @@ if str(_V2_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_V2_PKG_DIR))
 from v2_vlm_drone import ground_truth as _gt  # noqa: E402
 
+# Sessao corrente do ground truth (issue #47, achado 1 do Codex na #41): o identificador e publicado em
+# `sessao_atual.json` (completo=false) AQUI, no primeiro instante do processo, ANTES do bootstrap do IRA
+# e do `_setup_world`. O recorder so aceita GT completo DESSA sessao; marcador pendente ou falha de
+# escrita = GT indisponivel (run invalida). `completo=true` so depois do snapshot final do GT.
+_GT_SESSION = _gt.nova_sessao()
+_GT_SESSION_T0 = time.time()
+
+
+def _publicar_sessao(completo: bool) -> bool:
+    world = (_bootstrap_config.get("world", {}) or {})
+    path = _gt.caminho_sessao(os.environ.get("V2_GROUND_TRUTH_DIR"), world.get("ground_truth_dir"), _bootstrap_root)
+    ok, aviso = _gt.publicar_sessao_ou_invalidar(path, _GT_SESSION, completo=completo, iniciado_em=_GT_SESSION_T0)
+    if ok:
+        print(f"[ground_truth] sessao {_GT_SESSION[:8]} publicada ({'completa' if completo else 'em andamento'}) -> {path}",
+              flush=True)
+    else:
+        print(f"[ground_truth] ERRO: {aviso}; as runs desta sessao ficarao invalidas.", flush=True)
+    return ok
+
+
+_publicar_sessao(False)
+
 # Só é True se o setup do IRA de fato concluiu (ver _setup_ira_people); o
 # _setup_people usa isso para decidir entre pessoas IRA e spawn estático.
 _IRA_PEOPLE_LOADED = False
@@ -141,6 +163,8 @@ def _terrain_heightmap(config: dict) -> dict | None:
 
 # Plano dos pedestres IRA (preenchido em _setup_ira_people; vai para o ground truth e o diag).
 _IRA_PLAN: sp.PedestrianPlan | None = None
+# Pedestres IRA PEDIDOS x COMPOSTOS no stage depois do setup (issue #47, achado 4).
+_IRA_CENSUS: sp.PedestrianCensus | None = None
 
 
 def _add_default_ground_plane(size: float = 250.0) -> None:
@@ -350,7 +374,7 @@ class OracleVisionApp:
         self._static_people_positions: list[tuple[float, float, float]] = []
         self._victims_requested = 0
         self._static_people_requested = 0
-        self._gt_session = _gt.nova_sessao()
+        self._gt_session = _GT_SESSION
         people_seed = (self.config.get("people", {}) or {}).get("seed")
         if people_seed is not None:
             random.seed(int(people_seed))  # pessoas estaticas reproduziveis por seed
@@ -362,7 +386,9 @@ class OracleVisionApp:
             self._setup_people_impl()
             ok = True
         finally:
-            self._write_ground_truth(completo=ok)
+            gravado = self._write_ground_truth(completo=ok)
+            if ok and gravado:  # so agora a sessao fica `completo`: o recorder passa a aceitar este boot
+                _publicar_sessao(True)
 
     def _setup_people_impl(self) -> None:
         self._setup_victims()
@@ -433,7 +459,7 @@ class OracleVisionApp:
         zs = ", ".join(f"{v.zone}({v.x:.0f},{v.y:.0f},{v.z:.1f}) {v.asset_name.removesuffix('.usd')}" for v in victims)
         print(f"[victims] {n}/{len(victims)} vítimas estáticas ({victims[0].pose}): {zs}")
 
-    def _write_ground_truth(self, completo: bool = True) -> None:
+    def _write_ground_truth(self, completo: bool = True) -> bool:
         """runs/ground_truth/ground_truth_<cenario>_<seed>.json: posicoes reais das pessoas.
 
         Lido pelo v2_run_recorder (criterio c01: confirmacao a <= 15 m de uma pessoa real).
@@ -442,7 +468,7 @@ class OracleVisionApp:
         (issue #32). O scenario_people acrescenta, por vitima, classe/asset/pose/yaw/zona e os
         pontos de spawn dos pedestres IRA (`pedestrians_spawn`; eles andam, ver #36).
         Falha de escrita NAO e silenciosa para a campanha: o arquivo ausente/incompleto faz o
-        recorder marcar a run como invalida.
+        recorder marcar a run como invalida. Retorna True se o arquivo foi gravado.
         """
         people_cfg = self.config.get("people", {}) or {}
         world_cfg = self.config.get("world", {}) or {}
@@ -462,6 +488,8 @@ class OracleVisionApp:
                 vitimas_pedidas=self._victims_requested,
                 pessoas_pedidas=self._static_people_requested,
                 ira_carregado=bool(_IRA_PEOPLE_LOADED),
+                pedestres_pedidos=_IRA_CENSUS.pedidos if _IRA_CENSUS else None,
+                pedestres_efetivos=_IRA_CENSUS.efetivos if _IRA_CENSUS else None,
                 completo=completo,
             )
             sp.enrich_ground_truth(payload, self._victims, _IRA_PLAN.spawns if _IRA_PLAN else [])
@@ -476,9 +504,11 @@ class OracleVisionApp:
             for linha in payload["spawn"]["diagnostico"]:
                 if completo or "boot em andamento" not in linha:
                     print(f"[ground_truth] AVISO: {linha}")
+            return True
         except Exception as exc:  # noqa: BLE001 - nao derruba o simulador, mas a campanha NAO pode ignorar
             print(f"[ground_truth] ERRO: falha ao gravar o ground truth ({exc!r}); "
                   "as runs desta sessao ficarao invalidas (ground truth ausente).")
+            return False
 
     def _spawn_random_people(
         self,
@@ -920,13 +950,16 @@ def _setup_ira_people(config: dict, project_root) -> bool:
             print("[ira] AVISO: zonas pequenas demais para todas as pessoas; as restantes nascem em ponto aleatorio da NavMesh")
     else:
         print("[ira] AVISO: people.spawn_zones ausente; o IRA sorteia na NavMesh (risco: todos na origem)")
-    # Assets reservados as vitimas (roupa branca/terno) saem do sorteio dos
-    # pedestres; o loader le a chave /ext/... (e o toml publica /exts/...).
+    # Assets reservados as vitimas (roupa branca/terno) saem do sorteio dos pedestres, por NOME EXATO
+    # (`/<pasta>/<arquivo>.usd`; o IRA testa `agulha in url`); o loader le a chave /ext/... (o toml
+    # publica /exts/...). Substring solta ("Medical") excluiria qualquer URL que a contenha (#47).
     for key in ("/exts/isaacsim.replicator.agent/character_asset_exclude",
                 "/ext/isaacsim.replicator.agent/character_asset_exclude"):
-        settings.set(key, list(plan.asset_exclude))
-    print(f"[ira] assets excluidos dos pedestres: {', '.join(plan.asset_exclude)}")
-    group = next(iter(data["isaacsim.replicator.agent"]["character"]["groups"].values()))
+        settings.set(key, list(plan.ira_exclude))
+    print(f"[ira] assets excluidos dos pedestres (nome exato): {', '.join(plan.asset_exclude)}")
+    groups = data["isaacsim.replicator.agent"]["character"]["groups"]
+    group_name = next(iter(groups))
+    group = groups[group_name]
 
     IRA.set_config(RootConfig.model_validate(data))
     if IRA.get_config_file() is None:
@@ -948,8 +981,25 @@ def _setup_ira_people(config: dict, project_root) -> bool:
         print(f"[ira] setup_simulation falhou: {task.exception()!r}; uso pessoas estáticas")
         return False
 
-    print(f"[ira] {group['num']} pessoas animadas (wander) carregadas")
-    global _IRA_PEOPLE_LOADED
+    # O setup do IRA termina sem excecao mesmo com menos personagens que o pedido (grupo sem asset
+    # sobrando, rig invalido: character_loader.py pula e segue). Conta por identidade `<grupo>_<i>` com
+    # UsdSkel.Root sob o prim; o GT grava pedidos x efetivos e marca `spawn.incompleto`.
+    from pxr import UsdSkel
+
+    stage = _get_stage()
+
+    def _tem_personagem(caminho: str) -> bool:
+        prim = stage.GetPrimAtPath(caminho)
+        return bool(prim) and prim.IsValid() and any(p.IsA(UsdSkel.Root) for p in Usd.PrimRange(prim))
+
+    global _IRA_CENSUS, _IRA_PEOPLE_LOADED
+    _IRA_CENSUS = sp.census_pedestrians(int(group["num"]), _tem_personagem, group=group_name)
+    print(f"[ira] {_IRA_CENSUS.efetivos}/{_IRA_CENSUS.pedidos} pedestres animados (wander) compostos no stage")
+    if _IRA_CENSUS.incompleto:
+        print(f"[ira] AVISO: faltam os pedestres {_IRA_CENSUS.faltantes} (spawn incompleto no ground truth)")
+    if _IRA_CENSUS.efetivos == 0:
+        print("[ira] nenhum pedestre composto; uso pessoas estaticas (spawn degradado)")
+        return False
     _IRA_PEOPLE_LOADED = True
     return True
 

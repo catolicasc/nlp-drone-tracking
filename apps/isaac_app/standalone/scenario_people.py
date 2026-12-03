@@ -13,7 +13,8 @@ Conceitos (issues #39/#40 do repo pai):
   NavMesh) com z do heightmap; sem posicoes explicitas o IRA 1.7.10 poe todos
   na origem quando a consulta aleatoria a NavMesh falha. Uniformes (policia,
   obras): ``people.asset_exclude`` tira do sorteio do IRA os assets reservados
-  as vitimas.
+  as vitimas, por NOME EXATO (``<pasta>/<arquivo>.usd`` relativo a
+  ``Isaac/People/Characters/``), nunca por substring da URL (issue #47).
 * **Vitimas**: personagens estaticos, deitados (rotacao 90 graus em X), em
   ``people.victims.zones`` (encosta, leque de lama, estrada...), com assets
   distintos (roupa branca/terno) em rodizio. Nao se mexem: sao o alvo.
@@ -29,22 +30,73 @@ import random
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 GROUND_TRUTH_SCHEMA = 2
 
-# Substrings (case-sensitive, casadas na URL do asset) que o IRA NAO sorteia
-# para pedestres. Cobre F_/M_Medical_01, original_*_medical_01, F_Business_02
-# e os rigs de demonstracao que o proprio IRA ja exclui por padrao.
-DEFAULT_PEDESTRIAN_ASSET_EXCLUDE: tuple[str, ...] = (
-    "Medical", "medical", "Business", "business", "biped_demo_meters.usd", "Biped_Setup.usd",
-)
+CHARACTERS_PREFIX = "People/Characters/"
 
 DEFAULT_VICTIM_ASSETS: tuple[str, ...] = (
     "People/Characters/F_Medical_01/F_Medical_01.usd",
     "People/Characters/M_Medical_01/M_Medical_01.usd",
     "People/Characters/F_Business_02/F_Business_02.usd",
 )
+
+# Rigs de demonstracao que o proprio IRA ja exclui por padrao (extension.toml): so o nome do arquivo.
+DEMO_RIG_ASSETS: tuple[str, ...] = ("biped_demo_meters.usd", "Biped_Setup.usd")
+
+_USD_EXT = (".usd", ".usda", ".usdc")
+
+
+def normalize_asset_name(entry: Any) -> str:
+    """Nome exato de um asset de personagem: ``<pasta>/<arquivo>.usd`` (ou so ``<arquivo>.usd``) relativo
+    a ``Isaac/People/Characters/``. Aceita o prefixo ``People/Characters/``. Substring solta
+    (``Medical``) e erro de configuracao: ela excluiria qualquer URL que a contenha."""
+    e = str(entry).strip().replace("\\", "/")
+    if e.startswith("Isaac/"):
+        e = e[len("Isaac/"):]
+    if e.startswith(CHARACTERS_PREFIX):
+        e = e[len(CHARACTERS_PREFIX):]
+    partes = e.split("/")
+    if (not e or any(p in ("", ".", "..") for p in partes) or len(partes) > 2 or not e.lower().endswith(_USD_EXT)
+            or any(c in e for c in "*?[]")):
+        raise ValueError(
+            f"people.asset_exclude: {entry!r} nao e o nome exato de um asset (use '<pasta>/<arquivo>.usd' "
+            f"relativo a Isaac/People/Characters/, ex.: F_Medical_01/F_Medical_01.usd)"
+        )
+    return e
+
+
+def victim_assets(people_cfg: dict) -> list[str]:
+    """Assets (relativos a Isaac/) das vitimas: `victims.assets` > `victims.asset_rel_path` > padrao."""
+    vic = people_cfg.get("victims") or {}
+    assets = [str(a) for a in (vic.get("assets") or [])]
+    if not assets:
+        single = vic.get("asset_rel_path")
+        assets = [str(single)] if single else list(DEFAULT_VICTIM_ASSETS)
+    return assets
+
+
+def default_asset_exclude(people_cfg: dict | None = None) -> tuple[str, ...]:
+    """Padrao: os assets reservados as vitimas configuradas (ou os padrao) + os rigs de demonstracao."""
+    return tuple(dict.fromkeys([*(normalize_asset_name(a) for a in victim_assets(people_cfg or {})),
+                                *DEMO_RIG_ASSETS]))
+
+
+def ira_exclude_needles(names: Sequence[str]) -> list[str]:
+    """Agulhas para `/ext/isaacsim.replicator.agent/character_asset_exclude`: o IRA testa `agulha in url`.
+    O '/' inicial ancora o nome no limite de um componente do caminho (``/Medical_01.usd`` nao casa com
+    ``F_Medical_01.usd``; ``Medical`` solto casaria com qualquer diretorio ou arquivo)."""
+    return ["/" + normalize_asset_name(n) for n in names]
+
+
+def ira_excludes(url: str, needles: Sequence[str]) -> bool:
+    """Reproduz o filtro do IRA 1.7.10 (`character_loader.py`: `any(e in url for e in exclude_list)`)."""
+    return any(n in url for n in needles)
+
+
+# Mantido por compatibilidade: padrao sem configuracao de vitimas.
+DEFAULT_PEDESTRIAN_ASSET_EXCLUDE: tuple[str, ...] = default_asset_exclude({})
 
 
 # ------------------------------------------------------------------ heightmap
@@ -162,8 +214,9 @@ class PedestrianPlan:
     count: int
     seed: int | None
     spawns: list[PedestrianSpawn] = field(default_factory=list)
-    asset_exclude: tuple[str, ...] = DEFAULT_PEDESTRIAN_ASSET_EXCLUDE
+    asset_exclude: tuple[str, ...] = DEFAULT_PEDESTRIAN_ASSET_EXCLUDE   # nomes exatos (pasta/arquivo.usd)
     zones_used: int = 0
+    ira_exclude: tuple[str, ...] = ()   # agulhas `in url` para o setting do IRA (ira_exclude_needles)
 
     @property
     def complete(self) -> bool:
@@ -176,8 +229,10 @@ def plan_pedestrians(people_cfg: dict, hm: dict | None) -> PedestrianPlan:
     seed = people_cfg.get("seed")
     seed = int(seed) if seed is not None else None
     excl = people_cfg.get("asset_exclude")
-    exclude = tuple(str(e) for e in excl) if excl is not None else DEFAULT_PEDESTRIAN_ASSET_EXCLUDE
+    exclude = (tuple(dict.fromkeys(normalize_asset_name(e) for e in excl)) if excl is not None
+               else default_asset_exclude(people_cfg))
     plan = PedestrianPlan(count=count, seed=seed, asset_exclude=exclude)
+    plan.ira_exclude = tuple(ira_exclude_needles(exclude))
     zones = _valid_zones(people_cfg.get("spawn_zones"))
     if count <= 0 or not zones:
         return plan
@@ -204,6 +259,49 @@ def apply_pedestrian_plan(ira_cfg: dict, plan: PedestrianPlan, base_stage: str) 
         group["spawn_positions"] = [(s.x, s.y, s.z) for s in plan.spawns]
         group["spawn_orientations"] = [s.yaw_deg for s in plan.spawns]
     return ira_cfg
+
+
+# ------------------------------------------------- pedestres efetivamente compostos
+IRA_CHARACTERS_ROOT = "/World/Characters"
+IRA_GROUP_NAME = "pedestrians"
+
+
+def pedestrian_prim_path(index0: int, group: str = IRA_GROUP_NAME, root: str = IRA_CHARACTERS_ROOT) -> str:
+    """Prim da instancia `index0` (0-based) do IRA 1.7.10: `<root>/<grupo>/<grupo>_<i>`
+    (`CharacterLoader.get_character_instance_prim_path`). O spawn planejado `indice` (1-based) e a
+    instancia `indice - 1`."""
+    return f"{root}/{group}/{group}_{int(index0)}"
+
+
+@dataclass
+class PedestrianCensus:
+    """Pedestres IRA PEDIDOS x COMPOSTOS no stage (o setup do IRA termina "bem" com menos personagens)."""
+    pedidos: int
+    caminhos: dict[int, str] = field(default_factory=dict)   # indice 1-based -> prim com UsdSkel.Root
+
+    @property
+    def efetivos(self) -> int:
+        return len(self.caminhos)
+
+    @property
+    def faltantes(self) -> list[int]:
+        return [i for i in range(1, self.pedidos + 1) if i not in self.caminhos]
+
+    @property
+    def incompleto(self) -> bool:
+        return self.efetivos < self.pedidos
+
+
+def census_pedestrians(pedidos: int, tem_personagem: Callable[[str], bool], *, group: str = IRA_GROUP_NAME,
+                       root: str = IRA_CHARACTERS_ROOT) -> PedestrianCensus:
+    """Conta por IDENTIDADE (`pedestrians_i`) as instancias cujo prim tem um `UsdSkel.Root` (rig valido).
+    `tem_personagem(prim_path)` e a consulta ao stage (main.py); aqui so a regra, testavel sem Isaac."""
+    censo = PedestrianCensus(pedidos=max(int(pedidos), 0))
+    for i0 in range(censo.pedidos):
+        caminho = pedestrian_prim_path(i0, group, root)
+        if tem_personagem(caminho):
+            censo.caminhos[i0 + 1] = caminho
+    return censo
 
 
 # -------------------------------------------------------------------- vitimas
@@ -241,10 +339,7 @@ def plan_victims(people_cfg: dict, hm: dict | None,
     if count <= 0 or not zones:
         return []
     rng = random.Random(int(vic.get("seed", 7)))
-    assets = [str(a) for a in (vic.get("assets") or [])]
-    if not assets:
-        single = vic.get("asset_rel_path")
-        assets = [str(single)] if single else list(DEFAULT_VICTIM_ASSETS)
+    assets = victim_assets(people_cfg)
     pose = str(vic.get("pose", "deitada")).strip().lower()
     if pose not in ("deitada", "em_pe"):
         raise ValueError(f"people.victims.pose invalida: {pose!r} (use deitada | em_pe)")

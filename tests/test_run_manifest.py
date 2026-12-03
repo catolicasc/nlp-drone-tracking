@@ -384,3 +384,35 @@ def test_manifest_marca_backend_trocado_e_nao_vaza_chaves():
     assert limpo["backend_trocado"] is False and limpo["trocas_chave"] == 0
     sem_stats = _build([e for e in eventos_sucesso() if e["event"] != "mission_stats"])["vlm"]
     assert sem_stats["backend_trocado"] is None and sem_stats["trocas_chave"] is None  # ausente != falso
+
+
+# ------------------------------------------------------------------- #47 achado 3: alvos e fallback em B
+def test_b_degradado_com_confirmacao_perto_do_substituto_nao_da_sucesso():
+    """Caso do revisor: GT aceito pelo leitor, confirmacao perto do substituto e longe da vitima = sucesso falso."""
+    gt_b = {"seed": 7, "terrain": "cenario_deslizamento", "victims": [{"x": 40.0, "y": -30.0, "z": 1.0}],
+            "people_static": [{"x": 4.0, "y": 3.0, "z": 0.0, "classe": "pedestre_substituto"}],
+            "people_animated_count": 0,
+            "spawn": {"incompleto": False, "degradado": True, "degradado_motivo": "IRA indisponivel", "diagnostico": []}}
+    m = _build(_com_deteccao([obs(1, True, 4.0, 3.0)]), gt=gt_b)
+    assert m["valida"] is False and "spawn degradado no cenario B" in m["motivo_invalida"]
+    assert m["resultado"]["sucesso"] is False
+
+
+def test_b_so_vitimas_pontuam_mesmo_sem_degradacao():
+    """Pessoa estatica no GT de B (animated=false, p. ex.) nao e alvo: confirmar perto dela nao e TP."""
+    gt_b = {"seed": 7, "terrain": "cenario_deslizamento", "victims": [{"x": 40.0, "y": -30.0, "z": 1.0}],
+            "people_static": [{"x": 4.0, "y": 3.0, "z": 0.0, "classe": "pessoa_estatica"}], "people_animated_count": 0,
+            "spawn": {"incompleto": False, "degradado": False, "diagnostico": []}}
+    m = _build(_com_deteccao([obs(1, True, 4.0, 3.0)]), gt=gt_b)
+    assert m["deteccao"]["verdadeiras"] == 0 and m["deteccao"]["falsos_positivos"] == 1
+    assert m["deteccao"]["pessoas_reais"] == 1 and m["resultado"]["sucesso"] is False
+    # cenario A (sem terreno): as pessoas estaticas SAO os alvos
+    gt_a = {**gt_b, "terrain": ""}
+    a = _build(_com_deteccao([obs(1, True, 4.0, 3.0)]), gt=gt_a)
+    assert a["deteccao"]["verdadeiras"] == 1 and a["deteccao"]["pessoas_reais"] == 2
+
+
+def test_gt_com_spawn_incompleto_invalida_a_run_mesmo_sem_gt_problema():
+    gt_i = {**GT, "spawn": {"incompleto": True, "diagnostico": ["pedestres_ira: 0 compostos de 10 pedidos"]}}
+    m = _build(eventos_sucesso(), gt=gt_i)
+    assert m["valida"] is False and "0 compostos de 10" in m["motivo_invalida"] and m["resultado"]["sucesso"] is False
