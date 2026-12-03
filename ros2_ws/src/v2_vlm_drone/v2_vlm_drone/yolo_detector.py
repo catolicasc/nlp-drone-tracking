@@ -29,15 +29,22 @@ class PersonDetection:
         }
 
 
+class DetectorIndisponivel(RuntimeError):
+    """Falha NA INICIALIZACAO do detector (dependencia ausente, modelo nao carregado): a inferencia nunca comecou."""
+
+
 class YoloPersonDetector:
     def __init__(self, model_name: str = "yolov8n.pt", *, conf: float = 0.35) -> None:
         try:
             from ultralytics import YOLO
         except ImportError as exc:
-            raise RuntimeError(
+            raise DetectorIndisponivel(
                 "ultralytics não instalado. Rode: ./scripts/install_yolo_deps.sh"
             ) from exc
-        self._model = YOLO(model_name)
+        try:
+            self._model = YOLO(model_name)
+        except Exception as exc:  # noqa: BLE001
+            raise DetectorIndisponivel(f"falha ao carregar o modelo YOLO {model_name!r}: {exc}") from exc
         self._conf = float(conf)
         self._model_name = model_name
         # YOLO_DEVICE: "cpu", "0" (GPU 0) etc. Vazio = automático do ultralytics.

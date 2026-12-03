@@ -198,8 +198,14 @@ def extrair_confirmacoes(
             elegivel, motivo = elegibilidade(item, perception_mode, conf_min)
             t_wall = item.get("frame_t_wall")
             t_wall = float(t_wall) if isinstance(t_wall, (int, float)) else float(ev.get("_t", t0))
-            t_sim = item.get("frame_t_sim")
-            t_sim = float(t_sim) if isinstance(t_sim, (int, float)) else ev.get("_ts")
+            # `frame_t_sim` presente (mesmo None) e o carimbo do FRAME: nulo explicito = frame sem /clock
+            # confiavel e NAO herda o tick do evento da tool (pode chegar depois da retomada do relogio).
+            # Campo ausente = registro legado: cai no tempo simulado na recepcao do evento.
+            if "frame_t_sim" in item:
+                t_sim = item["frame_t_sim"]
+                t_sim = float(t_sim) if isinstance(t_sim, (int, float)) and not isinstance(t_sim, bool) else None
+            else:
+                t_sim = ev.get("_ts")
             conf.append({
                 "t_wall": t_wall,
                 "t_sim": t_sim,
@@ -467,6 +473,9 @@ def build_manifest(
         return round(c["t_wall"] - t0_wall, 2)
 
     primeira = confirmacoes[0] if confirmacoes else None
+    ttd_sim_motivo = None
+    if primeira and usa_sim and _t_sim_det(primeira) is None:
+        ttd_sim_motivo = "frame_sem_t_sim" if not isinstance(primeira.get("t_sim"), (int, float)) else "t0_sim_ausente"
     primeira_tp = next((c for c in confirmacoes if c.get("classe") == "verdadeira"), None)
     erros_vlm = st.get("vlm_errors") if isinstance(st.get("vlm_errors"), dict) else {}
 
@@ -509,6 +518,7 @@ def build_manifest(
             "t_primeira_deteccao_s": _t_det(primeira) if primeira else None,
             "t_primeira_verdadeira_s": _t_det(primeira_tp) if primeira_tp else None,
             "t_primeira_deteccao_sim_s": _t_sim_det(primeira) if primeira else None,
+            "t_primeira_deteccao_sim_motivo_nulo": ttd_sim_motivo,
             "t_primeira_deteccao_parede_s": round(primeira["t_wall"] - t0_wall, 2) if primeira else None,
             "t_missao_s": t_missao,
             "t_missao_sim_s": t_missao_sim,

@@ -489,3 +489,35 @@ def test_pausa_e_congelamento_do_clock_no_limite_do_protocolo(campo, valor, vali
     assert m["valida"] is valida
     assert m["config"]["clock"]["problema"] == ("" if valida else ("pausa_no_meio" if campo == "pausa_max_s" else "congelado"))
     assert m["config"]["tempo_base"] == ("simulacao(/clock)" if valida else "indeterminado")
+
+
+# ---------------------------------------------------------------- #56 C5: frame_t_sim nulo explicito nao herda o tick do evento
+def _com_deteccao_ts(o: dict, ts: float) -> list[dict]:
+    ev = _com_deteccao([o])
+    ev[4]["_ts"] = ts  # tempo simulado na recepcao do evento da tool (apos a retomada do /clock)
+    return ev
+
+
+def test_frame_t_sim_nulo_explicito_deixa_ttd_sim_nulo_com_motivo_apos_pausa_curta():
+    """Pausa de 6 s (< 10 s do protocolo): run valida; o frame veio sem carimbo simulado e o evento chegou a 19,8 s."""
+    clock = {**CLOCK_SIM_OK, "pausa_max_s": 6.0}
+    m = _build(_com_deteccao_ts(obs(3, True, 4.0, 3.0, t_sim=None), 19.8), clock=clock, t0_sim=0.0, t1_sim=53.0)
+    r = m["resultado"]
+    assert m["valida"] is True and m["config"]["tempo_base"] == "simulacao(/clock)"
+    assert r["t_primeira_deteccao_sim_s"] is None and r["t_primeira_deteccao_s"] is None
+    assert r["t_primeira_deteccao_sim_motivo_nulo"] == "frame_sem_t_sim"
+    assert r["t_primeira_deteccao_parede_s"] == pytest.approx(47.9)     # o relogio de parede segue medido
+
+
+def test_registro_legado_sem_frame_t_sim_ainda_usa_o_tick_do_evento():
+    o = obs(3, True, 4.0, 3.0)
+    del o["frame_t_sim"]  # campo ausente (registro legado) != nulo explicito
+    m = _build(_com_deteccao_ts(o, 19.8))
+    r = m["resultado"]
+    assert r["t_primeira_deteccao_sim_s"] == pytest.approx(19.8) and r["t_primeira_deteccao_sim_motivo_nulo"] is None
+
+
+def test_frame_t_sim_presente_preserva_o_carimbo_do_frame():
+    m = _build(_com_deteccao_ts(obs(3, True, 4.0, 3.0, t_sim=19.0), 19.8))
+    assert m["resultado"]["t_primeira_deteccao_sim_s"] == pytest.approx(19.0)
+    assert m["resultado"]["t_primeira_deteccao_sim_motivo_nulo"] is None
