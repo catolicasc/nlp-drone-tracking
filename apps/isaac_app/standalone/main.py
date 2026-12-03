@@ -84,6 +84,7 @@ from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics
 
 from config_loader import load_config, resolve_usd_path
 from clock import setup_clock
+from sim_timing import plan_frame_timing, resolve_physics_hz
 from sensors import setup_sensors
 from sensors_obstacle import setup_lidar, setup_range_down
 from spawn import PegasusQuadrotorSpec, PersonSpawnSpec, spawn_pegasus_quadrotor, spawn_people
@@ -593,19 +594,27 @@ class OracleVisionApp:
         self._person_found_listener.start()
 
     def _apply_timesteps(self) -> None:
-        """world.render_hz / render_hz_gui: quanto tempo de simulacao cada frame
-        renderizado avanca (a fisica continua a 250 Hz, em substeps). O loop e
-        simulation_app.update(): com rendering_dt = 1/60 e RTX a ~10 fps o tempo
-        de simulacao anda a 0,17x do real e o PX4 (lockstep) junto; com 1/10 e
-        ~0,9x. Sem a chave, fica o padrao do Isaac (1/60)."""
+        """world.render_hz / render_hz_gui: quanto tempo de simulacao cada quadro
+        renderizado avanca; a fisica roda a world.physics_hz (250 Hz) em varios
+        passos por quadro. O padrao do Isaac avanca so 1/60 s por quadro e o quadro
+        custa ~20 ms (RTX, pedestres, ponte ROS): ~0,3x do tempo real. Avancando ~1/31 s
+        por quadro (8 passos a 250 Hz) a taxa dobra (issue #44; ver sim_timing.py).
+        Sem a chave, fica o padrao do Isaac."""
         world = self.config.get("world", {}) or {}
         key = "render_hz" if _HEADLESS else "render_hz_gui"
-        hz = float(world.get(key, 0) or 0)
-        if hz <= 0:
+        timing = plan_frame_timing(float(world.get(key, 0) or 0), resolve_physics_hz(self.config))
+        if timing is None:
             return
         try:
-            RenderingManager.set_dt(1.0 / hz)
-            print(f"[timesteps] rendering_dt=1/{hz:g} s ({key}); physics_dt mantido pelo Pegasus (250 Hz)")
+            RenderingManager.set_dt(timing.rendering_dt)
+            # set_dt regrava o stage com start=-1/end=0 e a timeline passa a repetir um unico
+            # quadro: tempo parado em 0, sem /clock nem camera (OnPlaybackTick nao dispara).
+            # Restaura um intervalo longo.
+            self.timeline.set_start_time(0.0)
+            self.timeline.set_end_time(86400.0)
+            self.timeline.set_current_time(0.0)
+            print(f"[timesteps] {timing.substeps} passos de fisica a {timing.physics_hz:g} Hz por quadro "
+                  f"-> quadro={1.0 / timing.frame_hz * 1000:.1f} ms de simulacao ({timing.frame_hz:.2f} Hz; {key})")
         except Exception as e:  # noqa: BLE001
             print(f"[timesteps] nao consegui ajustar rendering_dt ({e})")
 
@@ -762,6 +771,9 @@ class OracleVisionApp:
         rate_every = float(os.getenv("RATE_LOG_S", "30") or 0)
         rate_next = rate_every
         rate_sim0 = self.timeline.get_current_time()
+        rate_phys0 = SimulationManager.get_simulation_time()
+        rate_steps0 = SimulationManager.get_num_physics_steps()
+        n_frames = 0
         # PROFILE_S=N: perfila (cProfile) N s do loop a partir de 10 s de PLAY e imprime
         # as 30 funcoes de maior tempo acumulado (diagnostico de taxa sim/parede, issue #1).
         prof_s = float(os.getenv("PROFILE_S", "0") or 0)
@@ -774,6 +786,7 @@ class OracleVisionApp:
                 prof.enable()
                 prof_t0 = time.monotonic()
             simulation_app.update()
+            n_frames += 1
             if prof is not None and time.monotonic() - prof_t0 > prof_s:
                 prof.disable()
                 import io
@@ -786,7 +799,13 @@ class OracleVisionApp:
             if rate_every > 0 and time.monotonic() - t0 > rate_next:
                 wall = time.monotonic() - t0
                 sim_t = self.timeline.get_current_time() - rate_sim0
-                print(f"[rate] sim={sim_t:.1f}s parede={wall:.1f}s razao={sim_t / wall if wall else 0:.2f}x", flush=True)
+                # sim = tempo da timeline; fis = tempo de FISICA (o que o PX4 em lockstep ve); razao_fis e a
+                # taxa sim/parede que vale (issue #44). `quadros` = chamadas de simulation_app.update().
+                phys_t = SimulationManager.get_simulation_time() - rate_phys0
+                steps = SimulationManager.get_num_physics_steps() - rate_steps0
+                print(f"[rate] sim={sim_t:.1f}s parede={wall:.1f}s razao={sim_t / wall if wall else 0:.2f}x"
+                      f" quadros={n_frames} fis={phys_t:.1f}s passos={steps}"
+                      f" razao_fis={phys_t / wall if wall else 0:.2f}x", flush=True)
                 rate_next += rate_every
             if diag_pending and time.monotonic() - t0 > diag_pending[0]:
                 diag_pending.pop(0)
