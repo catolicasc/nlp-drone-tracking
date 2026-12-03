@@ -188,7 +188,7 @@ def test_enrich_ground_truth_adiciona_metadados_e_mantem_compatibilidade_com_o_l
     assert out is payload and payload["seed"] == 7 and payload["seed_origem"] == "victims.seed"
     v0 = payload["victims"][0]
     assert v0["prim"] == "/World/Victims/victim_1" and v0["classe"] == "vitima" and v0["zona"] == "encosta"
-    assert v0["asset"] == "F_Medical_01.usd" and v0["pose"] == "deitada" and v0["x"] == round(vs[0].x, 3)
+    assert v0["asset"] == "F_Medical_01.usd" and v0["pose"] == "deitada" and v0["x"] == round(vs[0].x, 6)
     assert len(payload["pedestrians_spawn"]) == 4 and payload["pedestrians_spawn"][0]["classe"] == "pedestre"
     assert payload["pedestrians_spawn"][0]["zone"] in {"clareira", "estrada"}
     sessao = {"session_id": "s1", "completo": True}
@@ -304,8 +304,8 @@ def test_spawn_parcial_preserva_indices_e_grava_a_posicao_do_mundo_lida_do_stage
     sp.enrich_ground_truth(payload, vs, [])
     prims = [v["prim"] for v in payload["victims"]]
     assert prims == ["/World/Victims/victim_1", "/World/Victims/victim_3", "/World/Victims/victim_4"]   # sem renumerar
-    assert payload["victims"][0]["x"] == round(vs[0].x + 0.5, 3)               # mundo lido, nao o planejado
-    assert payload["victims"][0]["plano"][0] == round(vs[0].x, 3) and payload["victims"][0]["classe"] == "vitima"
+    assert payload["victims"][0]["x"] == round(vs[0].x + 0.5, 6)               # mundo lido, nao o planejado
+    assert payload["victims"][0]["plano"][0] == round(vs[0].x, 6) and payload["victims"][0]["classe"] == "vitima"
     assert payload["victims"][1]["asset"] == vs[2].asset_name                  # metadados casam pelo prim
     assert payload["spawn"]["incompleto"] is True and payload["spawn"]["vitimas_criadas"] == 3
     assert any("victim_2" in d and "falha de composicao" in d for d in payload["spawn"]["diagnostico"])

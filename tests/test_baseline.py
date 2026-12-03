@@ -80,6 +80,9 @@ class FakeTools:
     def start_mission(self, *_a, **_k):
         pass
 
+    def _wait(self, _sec):
+        pass
+
     def mission_elapsed(self):
         return 1.0, "parede"
 
@@ -124,6 +127,7 @@ def _manifest(node, gt=None):
     return rm.build_manifest(
         campanha="c", run="run_001_7", seed=7, condicao="varredura_fixa", eventos=ev, pose_rows=[], range_rows=[],
         ground_truth=gt, config={}, commit_tracking="x", t0_wall=1_000_000.0, t1_wall=1_000_000.0 + len(ev),
+        t0_sim=0.0, t1_sim=float(len(ev)), clock={"mensagens": 50, "regressoes": 0, "congelado_s": 0.0, "pausa_max_s": 0.1},
     )
 
 
@@ -220,3 +224,73 @@ def test_baseline_move_recusado_e_percepcao_indisponivel_abortam_com_motivo_de_i
     node, _ = _baseline(tools, yaw_step=45.0)
     assert node.run() == 2
     assert tools.nomes().count("detect_person_in_frame") == 3 and "percepcao indisponivel" in _final(node)["infra"]
+
+
+# ---------------------------------------------------------------- #50 C13: grade < 360 estritamente apos arredondar
+@pytest.mark.parametrize("passo", [179.9999999, 119.99999999, 89.9999999999, 45.0, 110.0, 7.3, 359.9999999])
+def test_grade_de_yaw_nunca_gera_360_apos_arredondar(passo):
+    yaws = [p.yaw_deg for p in grade_varredura([3], passo, min_alt_m=0.5, max_alt_m=10.0)]
+    assert yaws[0] == 0 and all(0.0 <= y < 360.0 for y in yaws)
+    assert yaws == sorted(set(yaws))                                          # sem duplicata (360 == 0)
+
+
+def test_grade_com_passo_179_9999999_so_tem_0_e_180():
+    """Caso do revisor: o 2o multiplo (359,9999998) arredondava para 360,0, o mesmo ponto do 0."""
+    assert [p.yaw_deg for p in grade_varredura([3], 179.9999999, min_alt_m=0.5, max_alt_m=10.0)] == [0.0, 180.0]
+
+
+@pytest.mark.parametrize("passo", [0.0, -5.0, float("nan"), 0.0001, 361.0])
+def test_grade_rejeita_passo_invalido_ou_degenerado(passo):
+    with pytest.raises(ValueError):
+        grade_varredura([3], passo, min_alt_m=0.5, max_alt_m=10.0)
+
+
+# ---------------------------------------------------------------- #50 C8: guarda apos goto_position e LAND no timeout
+def test_baseline_perda_de_voo_durante_goto_position_aborta_antes_do_set_yaw():
+    """Caso do revisor: o goto_position volta ok, mas o OFFBOARD/estado se perdeu durante o hold; o set_yaw nao pode sair."""
+    perda = (False, "saiu de OFFBOARD (modo=AUTO.LOITER)", "infra")
+    # alturas 3 e 6 com 1 yaw por altura (360): checagens: ponto1 (pre), ponto1 (pos-espera), ponto1 (pos-deteccao),
+    # ponto2 (pre), [NOVA] ponto2 (pos-goto) -> perda
+    tools = FakeTools(voo=[(True, "", "")] * 4 + [perda], respostas={"detect_person_in_frame": {**DET_POS, "found": False}})
+    node, _ = _baseline(tools, alturas=[3.0, 6.0], yaw_step=360.0)
+    assert node.run() == 2
+    nomes = tools.nomes()
+    assert nomes.count("goto_position") == 1 and nomes.count("set_yaw") == 1            # so o set_yaw do ponto 1
+    assert nomes.index("goto_position") > nomes.index("set_yaw") and nomes[-1] == "safe_abort"
+    fim = _final(node)
+    assert fim["infra"].startswith("saiu de OFFBOARD") and _manifest(node)["valida"] is False
+
+
+def test_baseline_set_yaw_recusado_aborta_com_motivo_de_infra():
+    tools = FakeTools(respostas={"set_yaw": {"ok": False, "error": "yaw fora do envelope"}})
+    node, _ = _baseline(tools)
+    assert node.run() == 2 and "detect_person_in_frame" not in tools.nomes()
+    assert _final(node)["infra"].startswith("set_yaw recusado")
+
+
+def test_baseline_land_recusado_no_timeout_invalida_a_run_com_motivo():
+    """Caso do revisor: o LAND forcado do timeout era recusado e ficava so `land_ok=false` numa run valida."""
+    timeout = (False, "timeout_tempo: orcamento de tempo excedido (601s simulacao > 600s)", "tempo")
+    tools = FakeTools(voo=[(True, "", ""), timeout], respostas={"land": {"ok": False, "error": "AUTO.LAND recusado"}})
+    node, _ = _baseline(tools)
+    assert node.run() == 4
+    assert [n for n in tools.nomes() if n in ("land", "safe_abort")] == ["land", "safe_abort"]   # tenta o aborto de seguranca
+    fim = _final(node)
+    assert fim["land_ok"] is False and fim["timeout"] == "tempo" and fim["terminal_tool"] == "safe_abort"
+    assert fim["infra"].startswith("pouso recusado no timeout de tempo") and "AUTO.LAND recusado" in fim["infra"]
+    m = _manifest(node)
+    assert m["valida"] is False and "infra: pouso recusado no timeout" in m["motivo_invalida"]
+    assert m["resultado"]["termino"] == "land_seguranca" and m["resultado"]["sucesso"] is False
+    # LAND aceito no timeout continua sendo timeout_tempo valido (nao e infraestrutura)
+    tools = FakeTools(voo=[(True, "", ""), timeout])
+    node, _ = _baseline(tools)
+    assert node.run() == 4 and _manifest(node)["valida"] is True
+
+
+def test_baseline_usa_a_espera_em_tempo_simulado_das_tools():
+    esperas = []
+    tools = FakeTools(respostas={"detect_person_in_frame": {**DET_POS, "found": False}})
+    tools._wait = lambda s: esperas.append(s)
+    node, _ = _baseline(tools, settle=2.5, yaw_step=90.0)
+    node.run()
+    assert esperas == [2.5] * 4                                                # nunca time.sleep de parede

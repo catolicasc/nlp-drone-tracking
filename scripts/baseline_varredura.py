@@ -123,8 +123,17 @@ class BaselineVarredura(Node):
         RTL/LAND via safe_abort e, se for perda de infraestrutura, grava o motivo em `infra`."""
         if categoria == "tempo":
             land = self._tool("land", {"force": True})
-            self._finish({"event": "finished", "success": False, "timeout": "tempo", "land_ok": bool(land.get("ok")),
-                          "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300]})
+            payload = {"event": "finished", "success": False, "timeout": "tempo", "land_ok": bool(land.get("ok")),
+                       "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300]}
+            if not land.get("ok"):
+                # LAND recusado no timeout: nao e so `land_ok=false` numa run valida. Tenta o aborto de seguranca
+                # (RTL/LAND) e marca a run INVALIDA com o motivo (C8).
+                erro = str(land.get("error") or land.get("response") or land)[:160]
+                ab = self._tool("safe_abort", {"reason": f"pouso recusado no timeout de tempo: {erro}"})
+                payload.update({"aborted": True, "abort_reason": f"pouso recusado no timeout de tempo: {erro}",
+                                "terminal_tool": "safe_abort", "abort_aceito": bool(ab.get("ok")),
+                                "infra": f"pouso recusado no timeout de tempo: {erro}"})
+            self._finish(payload)
             return 4
         ab = self._tool("safe_abort", {"reason": motivo})
         payload: dict[str, Any] = {
@@ -188,8 +197,14 @@ class BaselineVarredura(Node):
                 if not mv.get("ok"):
                     return self._abortar(f"goto_position recusado/falhou: {mv.get('error', mv)}"[:200], "infra")
                 altura_atual = p.altura_m
-            self._tool("set_yaw", {"yaw_deg": p.yaw_deg})
-            time.sleep(a.settle)
+                # a condicao de voo pode ter se perdido DURANTE o goto/hold: rever a guarda antes de comandar o yaw
+                ok, motivo, cat = voo_ok()
+                if not ok:
+                    return self._abortar(motivo, cat)
+            sy = self._tool("set_yaw", {"yaw_deg": p.yaw_deg})
+            if not sy.get("ok"):
+                return self._abortar(f"set_yaw recusado/falhou: {sy.get('error', sy)}"[:200], "infra")
+            self._tools._wait(a.settle)  # em tempo SIMULADO quando ha /clock (adendo do #45)
             ok, motivo, cat = voo_ok()  # a condicao de voo pode ter mudado durante as esperas
             if not ok:
                 return self._abortar(motivo, cat)

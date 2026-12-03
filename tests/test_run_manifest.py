@@ -56,7 +56,7 @@ def eventos_sucesso(perception_mode: str = "hybrid", **start) -> list[dict]:
         {"event": "vlm_step", "step": 2, "max_steps": 25, "_t": T0 + 6},
         _tool(48.2, "search_for_target", {
             "ok": True, "found": True, "confidence": "high",
-            "observations": [obs(3, True, 4.0, 3.0, evidence="runs/search_evidence/s1/target_step_003.json")],
+            "observations": [obs(3, True, 4.0, 3.0, t_sim=47.9, evidence="runs/search_evidence/s1/target_step_003.json")],
         }),
         {"event": "vlm_step", "step": 3, "max_steps": 25, "_t": T0 + 50},
         _tool(52, "complete_task", {"ok": True, "success": True, "summary": "pessoa encontrada", "terminal_tool": "complete_task"}),
@@ -74,7 +74,13 @@ POSES = [{"t_s": 0, "x": 0, "y": 0, "z": 0}, {"t_s": 5, "x": 0, "y": 0, "z": 3},
 RANGES = [{"t_s": 0, "range": 0.1}, {"t_s": 5, "range": 2.9}, {"t_s": 10, "range": 4.8}]
 
 
-def _build(eventos, gt=GT, ranges=RANGES, **kw):
+CLOCK_SIM_OK = {"mensagens": 100, "regressoes": 0, "congelado_s": 0.0, "pausa_max_s": 0.2}
+
+
+def _build(eventos, gt=GT, ranges=RANGES, sem_clock=False, **kw):
+    """Por padrao a run tem /clock confiavel (base simulada, 53 s); `sem_clock=True` = so parede (fallback)."""
+    if not sem_clock and "t0_sim" not in kw:
+        kw.update(t0_sim=0.0, t1_sim=53.0, clock=CLOCK_SIM_OK)
     return rm.build_manifest(
         campanha="c00_piloto", run="run_001_7", seed=7, condicao="hibrido", eventos=eventos,
         pose_rows=POSES, range_rows=ranges, ground_truth=gt, config={"terrain": "cenario_deslizamento"},
@@ -96,7 +102,7 @@ def test_sucesso_com_ground_truth():
     assert r["sucesso"] is True and r["sucesso_agente"] is True
     assert r["termino"] == "complete_task" and r["passos"] == 3
     assert r["t_primeira_deteccao_s"] == pytest.approx(47.9)  # instante do FRAME, nao o fim da tool
-    assert r["t_missao_s"] == pytest.approx(53.0) and m["config"]["tempo_base"] == "parede"
+    assert r["t_missao_s"] == pytest.approx(53.0) and m["config"]["tempo_base"] == "simulacao(/clock)"
     d = m["deteccao"]
     assert (d["confirmadas"], d["verdadeiras"], d["falsos_positivos"], d["nao_verificaveis"]) == (1, 1, 0, 0)
     assert d["evidencias"] == ["runs/search_evidence/s1/target_step_003.json"]
@@ -416,3 +422,59 @@ def test_gt_com_spawn_incompleto_invalida_a_run_mesmo_sem_gt_problema():
     gt_i = {**GT, "spawn": {"incompleto": True, "diagnostico": ["pedestres_ira: 0 compostos de 10 pedidos"]}}
     m = _build(eventos_sucesso(), gt=gt_i)
     assert m["valida"] is False and "0 compostos de 10" in m["motivo_invalida"] and m["resultado"]["sucesso"] is False
+
+
+# ---------------------------------------------------------------- #50 C5: distancia sem arredondar antes do criterio
+def test_distancia_de_15_0004_m_nao_conta_como_dentro_do_raio():
+    """Caso do revisor: a pose serializada com 3 casas (15,0004 -> 15,000) e o round de saida contavam como <= 15."""
+    gt = {**GT, "victims": [{"x": 0.0, "y": 0.0, "z": 0.0}]}
+    for x, classe, ok in ((15.0004, "falso_positivo", False), (14.9996, "verdadeira", True), (15.0, "verdadeira", True)):
+        m = _build(_com_deteccao([obs(1, True, x, 0.0)]), gt=gt)
+        c = m["deteccao"]["confirmacoes"][0]
+        assert c["classe"] == classe, (x, c)
+        assert (m["deteccao"]["verdadeiras"] == 1) is ok
+    m = _build(_com_deteccao([obs(1, True, 15.0004, 0.0)]), gt=gt)
+    assert m["deteccao"]["confirmacoes"][0]["dist_m"] == 15.0 and m["deteccao"]["falsos_positivos"] == 1  # so a saida arredonda
+
+
+# ---------------------------------------------------------------- #50 C7: limiar efetivo nao finito
+@pytest.mark.parametrize("conf", [float("nan"), float("inf"), float("-inf")])
+def test_limiar_yolo_nao_finito_invalida_a_run(conf):
+    m = _build(_com_deteccao([obs(1, True, 4.0, 3.0)], yolo_conf=conf))
+    assert m["valida"] is False and "limiar efetivo nao finito" in m["motivo_invalida"] and m["resultado"]["sucesso"] is False
+
+
+def test_piso_do_protocolo_nao_finito_invalida_a_run():
+    m = _build(_com_deteccao([obs(1, True, 4.0, 3.0)]), yolo_conf_min=float("nan"))
+    assert m["valida"] is False and "piso do protocolo nao finito" in m["motivo_invalida"]
+
+
+# ---------------------------------------------------------------- #50 C10: orcamento em tempo simulado, sem arredondar
+@pytest.mark.parametrize("t1_sim,criterio,sucesso", [
+    (600.0, "ok", True), (600.004, "fora_do_orcamento", False), (599.996, "ok", True), (760.0, "fora_do_orcamento", False),
+])
+def test_orcamento_compara_a_duracao_sem_arredondar(t1_sim, criterio, sucesso):
+    """Caso do revisor: 600,004 s simulados virava t_missao_s=600,0 e era pontuado dentro do orcamento."""
+    m = _build(eventos_sucesso(), t0_sim=0.0, t1_sim=t1_sim, clock=CLOCK_SIM_OK)
+    r = m["resultado"]
+    assert r["criterio_tempo"] == criterio and r["sucesso"] is sucesso
+    if criterio == "fora_do_orcamento":
+        assert "fora_do_orcamento" in r["criterio"] and r["sucesso_sem_tempo"] is True
+    assert (r["t_missao_s"] == 600.0) or t1_sim != 600.004                           # a SAIDA arredonda, o criterio nao
+
+
+def test_sem_clock_o_orcamento_de_600s_nao_e_pontuado_como_simulado():
+    """Sem /clock: `relogio=parede` e criterio de tempo `nao_verificavel` (sucesso nao pode ser afirmado)."""
+    m = _build(eventos_sucesso(), sem_clock=True)
+    r = m["resultado"]
+    assert m["config"]["relogio"] == "parede" and m["valida"] is True              # o fallback segue legitimo
+    assert r["criterio_tempo"] == "nao_verificavel" and r["sucesso"] is False
+    assert r["sucesso_sem_tempo"] is True and "tempo_nao_verificavel" in r["criterio"]
+    assert r["t_missao_s"] == pytest.approx(53.0)                                    # a duracao de parede continua medida
+
+
+def test_clock_com_pausa_no_meio_deixa_a_base_indeterminada():
+    m = _build(eventos_sucesso(), t0_sim=0.0, t1_sim=53.0,
+               clock={"mensagens": 90, "regressoes": 0, "congelado_s": 0.1, "pausa_max_s": 40.0})
+    assert m["config"]["tempo_base"] == "indeterminado" and m["config"]["clock"]["problema"] == "pausa_no_meio"
+    assert m["resultado"]["criterio_tempo"] == "nao_verificavel" and m["valida"] is False

@@ -156,6 +156,10 @@ fallback registrado, quarentena, backoff, chaves fora dos logs).
   para `runs/<campanha>/diagnostico.jsonl` (`evento_de_outra_missao`). Terminal sem run
   aberto (`terminal_orfao`) também é registrado ali, sem criar run. Eventos sem
   `mission_id` (logs antigos) continuam atribuídos ao run aberto.
+- **Terminal sem `mission_id`** (#50, C9): com o run aberto **identificado** (`started` com `mission_id`), um
+  `finished`/`error` sem `mission_id` **não** fecha o run: vai para `diagnostico.jsonl`
+  (`terminal_sem_mission_id`) e o run segue aberto até o terminal da própria missão. Run legado (sem
+  `mission_id` no `started`) segue aceitando terminal sem ID.
 - Um segundo `started` com run aberto fecha o anterior como `valida=false`
   (`started recebido antes de finished`) com o `error` sintético **dentro** de
   `status.log` e dos eventos que o builder consome. O Ctrl-C com run aberto marca
@@ -180,7 +184,8 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   inválidos devolve `ok=false` e **não** encerra a missão.
 - **Confirmação elegível** (por observação positiva, com a pose **medida** do próprio frame,
   nunca `observations[-1]` nem o setpoint): `vlm_only`/`hybrid` exigem `vlm_confirmed=true`
-  (o parser do VLM exige `found` booleano em JSON; `"false"` e texto livre não confirmam);
+  (o parser do VLM exige `found` **booleano JSON** — `true`/`false`; `"yes"`, `"sim"`, `1`, `"true"`
+  como string e texto livre não confirmam, #50 C7);
   `yolo_only`/baseline exigem confiança YOLO numérica ≥ 0,5. O resto vira
   `deteccao.candidatos_nao_pontuados` (ex.: caixa YOLO com `confirm_vlm=false`). Sem pose
   medida → `deteccao.sem_pose_medida`, sem classificação espacial.
@@ -190,6 +195,7 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   issue #36 — nem TP nem FP, contada em `deteccao.nao_verificaveis`; o sucesso exige vítima
   estática). `pessoas_animadas` registra a contagem do GT.
 - **Run inválida** (`valida=false`, `motivo_invalida`; excluída pelo `agregar_runs.py`):
+  `yolo_conf` efetivo ou piso **não finito** (NaN/inf);
   `finished.infra` (perda de infraestrutura com motivo explícito: MAVROS/estado/pose
   desatualizados, saída de OFFBOARD, movimentação ou pouso recusados, imagem velha);
   sequência de eventos incompleta ou misturada (ver acima);
@@ -209,6 +215,15 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   `config.relogio` = `sim` | `parede` | `indeterminado` (rótulo curto de `tempo_base`);
   `resultado.t_primeira_deteccao_sim_s` fica sempre à parte (null sem `/clock` confiável).
   Detalhes e operação em [Relógio de simulação](#relógio-de-simulação-issue-45).
+- **Critério de tempo** (#50, C10; `resultado.criterio_tempo`): o orçamento do c01 é em segundos
+  **simulados** e é comparado com a duração **bruta** (600,004 s não vira 600,00 antes da comparação).
+  `ok` | `fora_do_orcamento` (só na base `simulacao(/clock)`) | `nao_verificavel` (`relogio=parede`: nunca
+  houve `/clock`, o orçamento não pode ser pontuado como simulado; ou base `indeterminado`).
+  **`sucesso` exige `criterio_tempo=ok`**; `resultado.sucesso_sem_tempo` guarda o resultado sem o critério de
+  tempo (para análise de runs em parede). Run `relogio=parede` segue **válida** (fallback declarado), mas com
+  `sucesso=false` e `criterio` terminado em `tempo_nao_verificavel`.
+  O recorder também mede a **maior pausa do `/clock` dentro da run** (`config.clock.pausa_max_s`): pausa
+  > 10 s (mesmo que o clock retome) = `clock_sim: pausa_no_meio`, base `indeterminado`, run inválida.
 - **Orçamento**: o agente (`mission_deadline_s`, padrão 600) e o baseline
   (`--deadline-s`, padrão 600) encerram com `timeout_tempo` na base `/clock` quando vivo
   (parede senão), com teto de parede de segurança (`mission_wall_cap_s`/`--wall-cap-s`,
@@ -258,8 +273,11 @@ orçamentos e TTD; timers/esperas continuam em tempo de parede.
   inválida.
 - `scripts/v2_agent.sh` e `scripts/v2_recorder.sh` imprimem na partida se `/clock` está ativo
   (`v2_print_clock_status`; informativo, nunca aborta — a descoberta DDS pode levar > 4 s).
-- As esperas de acomodação (`settle_sec` nas varreduras) e timeouts de serviço MAVROS continuam
-  em parede: a 0,2× elas valem 5× menos tempo simulado. Não afetam os orçamentos do protocolo.
+- As esperas de voo (`settle_sec` das varreduras, `hold_sec`, `hover`, esperas do takeoff) passaram a
+  contar **segundos simulados** quando `/clock` está vivo (`waits.esperar`, #50 / adendo do #45), com
+  teto de parede de 10× + 2 s (clock congelado não trava a missão); sem `/clock`, parede. O baseline usa a
+  mesma espera. **Timeouts de serviço MAVROS** (`_call_service`) **continuam em parede**: são latência de
+  RPC, não física do voo.
 
 **Manifest.**
 
@@ -275,7 +293,8 @@ orçamentos e TTD; timers/esperas continuam em tempo de parede.
 | `config.sim_rate` | taxa média sim/parede da run = `t_missao_sim_s / t_missao_parede_s`; `null` sem `/clock` |
 
 Run com `relogio=parede` é válida (o fallback é legítimo), mas **não comparável** a runs
-`relogio=sim` no orçamento/TTD: o `agregar_runs.py` deve separar as bases.
+`relogio=sim` no orçamento/TTD e com **critério de tempo `nao_verificavel`** (`sucesso=false`,
+`sucesso_sem_tempo` preservado; #50 C10): o `agregar_runs.py` (repo pai) deve separar as bases.
 
 **Validação ao vivo (pendente de GPU).** Isaac com `publish_clock: true` e, no WSL:
 `ros2 topic hz /clock` (~ taxa de render do app), `ros2 topic echo --once /clock`
@@ -318,7 +337,10 @@ O baseline `varredura_fixa` não tem planejador: 0 chamadas de qualquer tipo.
 **Contrato das saídas de detecção** (positivo, negativo e erro, no nível da tool e em cada
 observação): `ok`, `found`, `vlm_confirmed`, `perception_mode` (modo **configurado**) e
 `backend` (o que **executou**: `yolo` | `yolo+vlm` | `vlm` | `null` se nada rodou). Em erro,
-`found=false`, `vlm_confirmed=false` e `error`. Candidato híbrido sem confirmação:
+`found=false`, `vlm_confirmed=false` e `error`. Imagem vencida (nenhum detector rodou): `backend=null`
+e `erro_percepcao="imagem_desatualizada"` (#50 C12). A **pose do frame** (`pose`, `pose_medida`) é a medida
+mais próxima **não posterior** à recepção da imagem (`pose.idade_s` = atraso da pose em relação ao frame;
+sem pose anterior ou com atraso > 1 s: `pose=null` + `pose_motivo`); x/y/z vão **sem arredondar** (#50 C5). Candidato híbrido sem confirmação:
 `backend="yolo"`, `found=true`, `vlm_confirmed=false`, `candidato_sem_confirmacao=true`. A
 memória do agente cita a origem real (`YOLO`, `YOLO+VLM`, `VLM`).
 
@@ -353,7 +375,11 @@ seguidas do detector abortam. Retornos de `goto_position` e `land` são tratados
 `/mavros/state` vai à parte em `*_confirmado_px4`); se os dois forem recusados o término é
 `abort_recusado`. Orçamento esgotado (`--deadline-s`, 600 s na base `/clock`) pousa com
 `force` e termina `timeout_tempo` (não é infraestrutura). Passo de yaw que não divide 360°
-(ex.: `--yaw-step 110`) gera todos os múltiplos < 360° (0/110/220/330).
+(ex.: `--yaw-step 110`) gera todos os múltiplos < 360° **após o arredondamento** (0/110/220/330;
+`179,9999999` gera 0 e 180, nunca um 360,0 duplicado; passo < 0,01° ou não finito é recusado). A guarda de voo
+é revista também **depois do `goto_position`** (antes do `set_yaw`); `set_yaw` recusado aborta com
+`infra`; **LAND recusado no timeout de tempo** tenta `safe_abort` e marca a run **inválida**
+(`infra: pouso recusado no timeout de tempo`), não só `land_ok=false`.
 
 Grade em `v2_vlm_drone/baseline.py` (testes em `tests/test_baseline.py`).
 Validado sem MAVROS: falha limpa na decolagem com `termino=falha_decolagem`

@@ -133,3 +133,74 @@ def test_telemetria_ausente_distinta_de_zero_no_fechamento_por_recorder(tmp_path
     core.shutdown()
     v = manifest(tmp_path, "run_001_7")["vlm"]
     assert v["chamadas"] is None and v["telemetria_ausente"] is True
+
+
+# ---------------------------------------------------------------- #50 C9: terminal sem mission_id nao fecha run identificado
+def test_finished_sem_mission_id_nao_fecha_run_com_mission_id(tmp_path):
+    core = novo(tmp_path)
+    core.on_status(started("A"), 100.0)
+    core.on_status(stats("A"), 101.0)
+    sem_id = {"event": "finished", "success": True, "summary": "terminal de uma missao desconhecida"}
+    core.on_status(sem_id, 102.0)
+    assert core.run_dir is not None and core.run_dir.name == "run_001_7"           # segue aberto
+    assert [d["tipo"] for d in core.diagnosticos] == ["terminal_sem_mission_id"]
+    assert core.diagnosticos[0]["missao_aberta"] == "A"
+    core.on_status({"event": "error", "error": "x"}, 103.0)                         # error sem id tambem
+    assert core.run_dir is not None and len(core.diagnosticos) == 2
+    core.on_status(fim("A"), 104.0)                                                 # o terminal da PROPRIA missao fecha
+    assert core.run_dir is None and manifest(tmp_path, "run_001_7")["valida"] is True
+    linhas = (tmp_path / "c" / "diagnostico.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(x)["tipo"] for x in linhas] == ["terminal_sem_mission_id"] * 2
+
+
+def test_run_legado_sem_mission_id_continua_aceitando_terminal_sem_id(tmp_path):
+    core = novo(tmp_path)
+    core.on_status({"event": "started", "task": "t", "max_steps": 25, "perception_mode": "hybrid", "yolo_conf": 0.5}, 100.0)
+    core.on_status({"event": "mission_stats", "vlm_calls": 0, "vlm_latencies_ms": []}, 101.0)
+    core.on_status({"event": "finished", "success": False, "summary": "legado"}, 102.0)
+    assert core.run_dir is None and not core.diagnosticos
+
+
+# ---------------------------------------------------------------- #50 C10: pausa do /clock no MEIO da run
+def _run_com_clock(tmp_path, ticks):
+    """ticks = [(t_mono, sim_s)] entregues ao /clock entre o started e o finished."""
+    core = novo(tmp_path)
+    core.on_clock(1000.0, 99.0)                                                    # clock vivo antes do started
+    core.on_status(started("A"), 100.0, 100.0)
+    core.on_status(stats("A"), 100.5, 100.5)
+    for t_mono, sim in ticks:
+        core.on_clock(sim, t_mono)
+    core.on_status(fim("A"), 200.0, 200.0)
+    return manifest(tmp_path, "run_001_7")
+
+
+def test_pausa_do_clock_no_meio_da_run_invalida_mesmo_com_o_fim_vivo(tmp_path):
+    """Caso do revisor: pausa de 40 s seguida de retomada era aceita (so o congelamento NO FIM era medido)."""
+    ticks = [(101.0 + i, 1001.0 + i) for i in range(10)]                           # avanca ate t=110
+    ticks += [(150.0, 1011.0)]                                                     # retoma 40 s depois da ultima mensagem
+    ticks += [(151.0 + i, 1012.0 + i) for i in range(48)]                          # e segue avancando ate o fim
+    m = _run_com_clock(tmp_path, ticks)
+    clock = m["config"]["clock"]
+    assert clock["pausa_max_s"] == pytest.approx(40.0) and clock["congelado_s"] < 10.0   # o fim esta vivo
+    assert m["config"]["tempo_base"] == "indeterminado" and clock["problema"] == "pausa_no_meio"
+    assert m["valida"] is False and "clock_sim: pausa_no_meio" in m["motivo_invalida"]
+    assert m["resultado"]["t_missao_s"] is None and m["resultado"]["sucesso"] is False
+
+
+def test_clock_continuo_nao_e_invalidado(tmp_path):
+    m = _run_com_clock(tmp_path, [(101.0 + i, 1001.0 + i) for i in range(98)])
+    assert m["config"]["clock"]["pausa_max_s"] <= 1.0 and m["config"]["tempo_base"] == "simulacao(/clock)"
+    assert m["valida"] is True
+
+
+def test_pausa_anterior_ao_started_nao_conta_para_a_run(tmp_path):
+    core = novo(tmp_path)
+    core.on_clock(1000.0, 10.0)
+    core.on_clock(1001.0, 500.0)                                                   # pausa de 490 s ANTES do started
+    core.on_status(started("A"), 510.0, 510.0)
+    core.on_status(stats("A"), 510.5, 510.5)
+    for i in range(30):
+        core.on_clock(1002.0 + i, 511.0 + i)
+    core.on_status(fim("A"), 541.0, 541.0)
+    m = manifest(tmp_path, "run_001_7")
+    assert m["config"]["clock"]["pausa_max_s"] <= 1.5 and m["valida"] is True

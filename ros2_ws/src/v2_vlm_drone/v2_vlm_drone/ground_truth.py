@@ -236,13 +236,13 @@ def _pessoas(prefixo: str, posicoes: list[Any], classe: str = "") -> list[dict[s
         if isinstance(item, dict):
             rec = {**item, "prim": str(item["prim"])}
             for k in ("x", "y", "z"):
-                rec[k] = round(float(item[k]), 3)
+                rec[k] = round(float(item[k]), 6)   # 1 micrometro: o criterio de 15 m nao pode nascer de uma posicao arredondada
             if isinstance(item.get("plano"), (list, tuple)):
-                rec["plano"] = [round(float(c), 3) for c in item["plano"]]
+                rec["plano"] = [round(float(c), 6) for c in item["plano"]]
             out.append(rec)
         else:
             x, y, z = item
-            out.append({"prim": f"{prefixo}{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)})
+            out.append({"prim": f"{prefixo}{i}", "x": round(x, 6), "y": round(y, 6), "z": round(z, 6)})
     if classe:
         for rec in out:
             rec["classe"] = classe
