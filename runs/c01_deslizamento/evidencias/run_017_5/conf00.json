@@ -1,0 +1,77 @@
+{
+  "step": 6,
+  "yaw_deg": 226.4,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "frame_t_wall": 1796302441.958648,
+  "frame_t_sim": 62.408,
+  "image_age_s": 0.02,
+  "pose": {
+    "x": -0.008028949610888958,
+    "y": -0.017036203294992447,
+    "z": 4.996278285980225,
+    "yaw_deg": -135.6,
+    "idade_s": 0.039
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 226.4,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 2,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.7615,
+      "bbox_xyxy": [
+        425.6,
+        8.2,
+        440.3,
+        64.4
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.7615,
+        "bbox_xyxy": [
+          425.6,
+          8.2,
+          440.3,
+          64.4
+        ]
+      },
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.686,
+        "bbox_xyxy": [
+          476.9,
+          1.8,
+          493.5,
+          48.0
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão com roupas claras e braços abertos.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão com roupas claras e braços abertos.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão com roupas claras e braços abertos.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, com roupas claras"
+}

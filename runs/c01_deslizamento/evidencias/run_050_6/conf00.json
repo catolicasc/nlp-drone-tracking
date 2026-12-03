@@ -1,0 +1,34 @@
+{
+  "step": 2,
+  "yaw_deg": 46.5,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "vlm_only",
+  "backend": "vlm",
+  "frame_t_wall": 1796306009.0796099,
+  "frame_t_sim": 43.944,
+  "image_age_s": 0.02,
+  "pose": {
+    "x": 0.07830832898616791,
+    "y": 0.07531756907701492,
+    "z": 2.42536997795105,
+    "yaw_deg": 33.0,
+    "idade_s": 0.024
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 46.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão, de bruços, vestindo blusa lilás/clara e calça escura, possivelmente ferida.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão, de bruços, vestindo blusa lilás/clara e calça escura, possivelmente ferida.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão, de bruços, vestindo blusa lilás/clara e calça escura, possivelmente ferida.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, com roupas claras"
+}

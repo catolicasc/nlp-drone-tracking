@@ -1,0 +1,77 @@
+{
+  "step": 6,
+  "yaw_deg": 226.4,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "frame_t_wall": 1796304942.2121859,
+  "frame_t_sim": 61.416,
+  "image_age_s": 0.03,
+  "pose": {
+    "x": -0.0032313168048858643,
+    "y": -0.001399578875862062,
+    "z": 4.999855041503906,
+    "yaw_deg": -134.1,
+    "idade_s": 0.007
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 226.4,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 2,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.8487,
+      "bbox_xyxy": [
+        673.2,
+        232.1,
+        728.8,
+        387.4
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8487,
+        "bbox_xyxy": [
+          673.2,
+          232.1,
+          728.8,
+          387.4
+        ]
+      },
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8035,
+        "bbox_xyxy": [
+          719.1,
+          24.7,
+          748.3,
+          100.8
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão vestindo roupas claras à esquerda da imagem.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão vestindo roupas claras à esquerda da imagem.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão vestindo roupas claras à esquerda da imagem.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, com roupas claras"
+}

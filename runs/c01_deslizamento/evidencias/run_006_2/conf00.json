@@ -1,0 +1,34 @@
+{
+  "step": 2,
+  "yaw_deg": 46.4,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "vlm_only",
+  "backend": "vlm",
+  "frame_t_wall": 1796301261.7267575,
+  "frame_t_sim": 99.496,
+  "image_age_s": 0.01,
+  "pose": {
+    "x": 0.0286865271627903,
+    "y": 0.10655002295970917,
+    "z": 2.9218287467956543,
+    "yaw_deg": 44.0,
+    "idade_s": 0.035
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 46.4,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão com roupas claras e outra parcialmente visível ao fundo",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão com roupas claras e outra parcialmente visível ao fundo\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão com roupas claras e outra parcialmente visível ao fundo",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, com roupas claras"
+}

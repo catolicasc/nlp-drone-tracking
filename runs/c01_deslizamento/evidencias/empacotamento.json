@@ -1,0 +1,10 @@
+{
+  "campanha": "c01_deslizamento",
+  "quadros": 48,
+  "runs": 48,
+  "formato": "PNG sem perda",
+  "max_largura_px": 960,
+  "limite_mb": 50.0,
+  "bytes_imagens": 46503229,
+  "avisos": []
+}

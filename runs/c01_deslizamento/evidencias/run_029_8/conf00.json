@@ -1,0 +1,77 @@
+{
+  "step": 2,
+  "yaw_deg": 46.5,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "frame_t_wall": 1796303663.321337,
+  "frame_t_sim": 52.456,
+  "image_age_s": 0.03,
+  "pose": {
+    "x": 0.05465405061841011,
+    "y": 0.07502882182598114,
+    "z": 3.3041934967041016,
+    "yaw_deg": 44.0,
+    "idade_s": 0.047
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 46.5,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 2,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.8654,
+      "bbox_xyxy": [
+        736.3,
+        71.1,
+        790.3,
+        233.2
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8654,
+        "bbox_xyxy": [
+          736.3,
+          71.1,
+          790.3,
+          233.2
+        ]
+      },
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8066,
+        "bbox_xyxy": [
+          147.8,
+          28.8,
+          202.3,
+          163.1
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "yolov8n.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "found_valido": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão, vestindo camisa rosa e calça azul, possivelmente ferida.",
+    "parse_ok": true,
+    "raw_answer": "{\"found\": true, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão, vestindo camisa rosa e calça azul, possivelmente ferida.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão, vestindo camisa rosa e calça azul, possivelmente ferida.",
+  "event": "target_found",
+  "target": "pessoa deitada no chão, possivelmente ferida, com roupas claras"
+}
