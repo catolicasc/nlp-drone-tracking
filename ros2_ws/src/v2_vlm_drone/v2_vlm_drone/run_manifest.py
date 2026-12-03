@@ -37,6 +37,13 @@ MOTIVO_INFRA_VLM = "infra: vlm indisponivel"
 # podem ser verificados -> relogio `indeterminado`, problema `sem_telemetria`. A chave (bool, `config.clock.<chave>`) marca
 # o dict `clock` do builder e e PRESERVADA ao reconstruir um manifest ja reconstruido. Nao confundir com
 # `vlm.telemetria_ausente` (sem `mission_stats`).
+# Chaves de `config.clock` (qualidade do /clock): o recorder as escreve, `avaliar_clock` as le e a reconstrucao as repassa.
+CLOCK_MENSAGENS = "mensagens"
+CLOCK_REGRESSOES = "regressoes"
+CLOCK_CONGELADO = "congelado_s"
+CLOCK_PAUSA_MAX = "pausa_max_s"
+CLOCK_CAMPOS = (CLOCK_MENSAGENS, CLOCK_REGRESSOES, CLOCK_CONGELADO, CLOCK_PAUSA_MAX)
+CLOCK_SEM_MENSAGENS = {CLOCK_MENSAGENS: 0, CLOCK_REGRESSOES: 0, CLOCK_CONGELADO: None, CLOCK_PAUSA_MAX: 0.0}
 CLOCK_RECONSTRUIDO_SEM_TELEMETRIA = "reconstruido_sem_telemetria"
 PROBLEMA_CLOCK_SEM_TELEMETRIA = "sem_telemetria"
 # Vocabulario de `config.clock.problema` (`""` = /clock confiavel ou ausente); o agregador espelha (teste cruzado).
@@ -301,22 +308,22 @@ def avaliar_clock(
     regressao nem congelamento; `indeterminado` (+ problema) se houve /clock mas nao e confiavel."""
     clock = clock or {}
     # `t1_sim` conta como evidencia: /clock iniciado DEPOIS de `started` (t0_sim ausente) nao e "nunca houve /clock" (#68)
-    visto = int(clock.get("mensagens", 0) or 0) > 0 or t0_sim is not None or t1_sim is not None
+    visto = int(clock.get(CLOCK_MENSAGENS, 0) or 0) > 0 or t0_sim is not None or t1_sim is not None
     if not visto:
         return "parede", ""
     if clock.get(CLOCK_RECONSTRUIDO_SEM_TELEMETRIA):
         return "indeterminado", PROBLEMA_CLOCK_SEM_TELEMETRIA
-    if int(clock.get("regressoes", 0) or 0) > 0:
+    if int(clock.get(CLOCK_REGRESSOES, 0) or 0) > 0:
         return "indeterminado", PROBLEMA_CLOCK_REGRESSIVO
     if t0_sim is None or t1_sim is None or t1_sim <= t0_sim:
         return "indeterminado", PROBLEMA_CLOCK_SEM_AVANCO
     # limite INCLUSIVO e em valores brutos (#50/#55 C10): 10,000 s e 10,004 s invalidam, 9,996 s nao
-    congelado = clock.get("congelado_s")
+    congelado = clock.get(CLOCK_CONGELADO)
     if isinstance(congelado, (int, float)) and congelado >= CLOCK_CONGELADO_S:
         return "indeterminado", PROBLEMA_CLOCK_CONGELADO
     # pausa NO MEIO da run (issue #50, C10): o /clock parou por mais que o limite e depois voltou; o tempo simulado
     # da missao nao e confiavel mesmo que o fim esteja vivo
-    pausa = clock.get("pausa_max_s")
+    pausa = clock.get(CLOCK_PAUSA_MAX)
     if isinstance(pausa, (int, float)) and pausa >= CLOCK_CONGELADO_S:
         return "indeterminado", PROBLEMA_CLOCK_PAUSA
     return "simulacao(/clock)", ""

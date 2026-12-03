@@ -735,6 +735,16 @@ def test_avaliar_clock_considera_t1_sim_como_evidencia_de_clock():
     assert rm.avaliar_clock(sem_tel, 0.0, 5.0) == ("indeterminado", rm.PROBLEMA_CLOCK_SEM_TELEMETRIA)
 
 
+def test_avaliar_clock_le_as_chaves_declaradas_em_clock_campos():
+    """#75: o scorer le `config.clock` pelas MESMAS constantes que o recorder escreve (e o json do manifest guarda)."""
+    assert rm.CLOCK_CAMPOS == ("mensagens", "regressoes", "congelado_s", "pausa_max_s")  # formato gravado nos manifests da c01
+    msg = {rm.CLOCK_MENSAGENS: 5}
+    assert rm.avaliar_clock({**msg, rm.CLOCK_REGRESSOES: 1}, 0.0, 9.0)[1] == rm.PROBLEMA_CLOCK_REGRESSIVO
+    assert rm.avaliar_clock({**msg, rm.CLOCK_CONGELADO: 10.0}, 0.0, 9.0)[1] == rm.PROBLEMA_CLOCK_CONGELADO
+    assert rm.avaliar_clock({**msg, rm.CLOCK_PAUSA_MAX: 10.0}, 0.0, 9.0)[1] == rm.PROBLEMA_CLOCK_PAUSA
+    assert rm.avaliar_clock(rm.CLOCK_SEM_MENSAGENS, None, None) == ("parede", "")
+
+
 def test_todo_problema_de_clock_emitido_esta_em_problemas_clock():
     casos = [({"mensagens": 5, "regressoes": 1}, 0.0, 9.0), ({"mensagens": 5}, 0.0, 0.0), ({"mensagens": 5, "congelado_s": 10.0}, 0.0, 9.0),
              ({"mensagens": 5, "pausa_max_s": 10.0}, 0.0, 9.0), ({"mensagens": 5, rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True}, 0.0, 9.0),

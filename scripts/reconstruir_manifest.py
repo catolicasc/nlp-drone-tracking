@@ -36,11 +36,11 @@ _RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone.run_manifest import (  # noqa: E402
-    CLOCK_RECONSTRUIDO_SEM_TELEMETRIA, CONF_MIN_C01, ORCAMENTO_S_C01, PREFIXO_MOTIVO_GT, SEPARADOR_MOTIVOS, build_manifest,
-    gt_motivo_recalculavel, seed_do_run,
+    CLOCK_CAMPOS, CLOCK_RECONSTRUIDO_SEM_TELEMETRIA, CLOCK_SEM_MENSAGENS, CONF_MIN_C01, ORCAMENTO_S_C01, PREFIXO_MOTIVO_GT,
+    SEPARADOR_MOTIVOS, build_manifest, gt_motivo_recalculavel, seed_do_run,
 )
 from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run tem UM parser, ao lado do escritor)
-    CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, CLOCK_CAMPOS, CLOCK_SEM_MENSAGENS, FormatoRunErro,
+    CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, FormatoRunErro,
     ler_pose_csv, ler_range_csv, ler_status_log,
 )
 
