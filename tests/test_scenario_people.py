@@ -200,8 +200,8 @@ def test_enrich_ground_truth_recusa_payload_desalinhado():
     vs = sp.plan_victims(VICTIMS_CFG, None)
     payload = gt.montar_payload(people_cfg=VICTIMS_CFG, world_cfg={}, drone_spawn=None, session_id="s",
                                 vitimas=[v.position for v in vs[:2]], pessoas_estaticas=[], completo=True)
-    with pytest.raises(ValueError):
-        sp.enrich_ground_truth(payload, vs, [])                                    # 2 no payload, 3 no plano
+    sp.enrich_ground_truth(payload, vs, [])        # spawn parcial (2 de 3): casa por caminho do prim, nao e erro
+    assert [v["prim"] for v in payload["victims"]] == ["/World/Victims/victim_1", "/World/Victims/victim_2"]
     payload = gt.montar_payload(people_cfg=VICTIMS_CFG, world_cfg={}, drone_spawn=None, session_id="s",
                                 vitimas=[v.position for v in vs], pessoas_estaticas=[], completo=True)
     payload["victims"][1]["prim"] = "/World/Victims/victim_9"
@@ -268,3 +268,170 @@ def test_gt_registra_pedidos_e_efetivos_de_pedestres_e_marca_incompleto():
                              vitimas_pedidas=3, ira_carregado=True, pedestres_pedidos=10, pedestres_efetivos=0,
                              completo=True)
     assert zero["people_animated_count"] == 0 and zero["spawn"]["incompleto"] is True
+
+
+# ------------------------------------------- #48 achado 2: so personagens COMPOSTOS contam
+def _leitura(prim, *, existe=True, geometria="skel", mundo=(1.0, 2.0, 0.5)):
+    return sp.PrimReading(prim, existe, geometria if existe else None, mundo if existe else None)
+
+
+def test_xform_valido_sem_geometria_nao_conta_como_vitima():
+    """Caso do revisor: AddReference de camada sem defaultPrim deixa o Xform valido e vazio."""
+    vs = sp.plan_victims(VICTIMS_CFG, None)
+    leituras = {
+        vs[0].prim: _leitura(vs[0].prim, mundo=(6.0, 1.0, 0.3)),
+        vs[1].prim: _leitura(vs[1].prim, geometria=None),                      # Xform vazio: referencia nao compos
+        vs[2].prim: _leitura(vs[2].prim, existe=False),
+    }
+    regs, falhas = sp.composed_people([(v.prim, v.position) for v in vs], leituras)
+    assert [r["prim"] for r in regs] == ["/World/Victims/victim_1"]
+    assert len(falhas) == 2 and "sem UsdSkel.Root/Mesh" in falhas[0] and "inexistente" in falhas[1]
+    assert regs[0]["geometria"] == "skel" and regs[0]["plano"] == [vs[0].x, vs[0].y, vs[0].z]
+
+
+def test_spawn_parcial_preserva_indices_e_grava_a_posicao_do_mundo_lida_do_stage():
+    gt, rm = _gt_module()
+    vs = sp.plan_victims({**VICTIMS_CFG, "victims": {**VICTIMS_CFG["victims"], "count": 4}}, None)
+    leituras = {v.prim: _leitura(v.prim, mundo=(v.x + 0.5, v.y, v.z)) for v in vs}
+    leituras[vs[1].prim] = _leitura(vs[1].prim, geometria=None)                # victim_2 falha
+    regs, falhas = sp.composed_people([(v.prim, v.position) for v in vs], leituras)
+    cfg = {**PEOPLE_CFG, **VICTIMS_CFG, "victims": {**VICTIMS_CFG["victims"], "count": 4}}
+    payload = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None,
+                                session_id="s", vitimas=regs, pessoas_estaticas=[], vitimas_pedidas=4,
+                                falhas_spawn=falhas, ira_carregado=True, pedestres_pedidos=4, pedestres_efetivos=4,
+                                completo=True)
+    sp.enrich_ground_truth(payload, vs, [])
+    prims = [v["prim"] for v in payload["victims"]]
+    assert prims == ["/World/Victims/victim_1", "/World/Victims/victim_3", "/World/Victims/victim_4"]   # sem renumerar
+    assert payload["victims"][0]["x"] == round(vs[0].x + 0.5, 3)               # mundo lido, nao o planejado
+    assert payload["victims"][0]["plano"][0] == round(vs[0].x, 3) and payload["victims"][0]["classe"] == "vitima"
+    assert payload["victims"][1]["asset"] == vs[2].asset_name                  # metadados casam pelo prim
+    assert payload["spawn"]["incompleto"] is True and payload["spawn"]["vitimas_criadas"] == 3
+    assert any("victim_2" in d and "falha de composicao" in d for d in payload["spawn"]["diagnostico"])
+    assert "spawn incompleto" in gt.validar(payload, seed=7, terrain="cenario_deslizamento",
+                                            sessao={"session_id": "s", "completo": True})
+
+
+def test_enrich_recusa_prim_que_nao_esta_no_plano():
+    gt, _ = _gt_module()
+    vs = sp.plan_victims(VICTIMS_CFG, None)
+    payload = gt.montar_payload(people_cfg=VICTIMS_CFG, world_cfg={}, drone_spawn=None, session_id="s",
+                                vitimas=[{"prim": "/World/Victims/victim_9", "x": 1, "y": 1, "z": 0}],
+                                pessoas_estaticas=[], completo=True)
+    with pytest.raises(ValueError, match="nao esta no plano"):
+        sp.enrich_ground_truth(payload, vs, [])
+
+
+def test_pessoas_estaticas_tambem_so_contam_compostas_e_mantem_o_indice():
+    gt, _ = _gt_module()
+    planejadas = [(f"/World/People/person_{i}", (float(i), 0.0, 0.0)) for i in (1, 2, 3)]
+    leituras = {p: _leitura(p, mundo=pos) for p, pos in planejadas}
+    leituras["/World/People/person_2"] = _leitura("/World/People/person_2", geometria=None)
+    regs, falhas = sp.composed_people(planejadas, leituras)
+    payload = gt.montar_payload(people_cfg={"count": 3, "seed": 3}, world_cfg={}, drone_spawn=None, session_id="s",
+                                vitimas=[], pessoas_estaticas=regs, pessoas_pedidas=3, falhas_spawn=falhas, completo=True)
+    assert [p["prim"] for p in payload["people_static"]] == ["/World/People/person_1", "/World/People/person_3"]
+    assert payload["spawn"]["incompleto"] is True and payload["spawn"]["pessoas_estaticas_criadas"] == 2
+
+
+# ----------------------------------- #48 achado 6: posicoes EFETIVAS dos pedestres (pos-NavMesh)
+def _plano4():
+    return sp.plan_pedestrians(PEOPLE_CFG, None)
+
+
+def test_registros_de_pedestres_trazem_pedido_e_efetivo_por_caminho():
+    plan = _plano4()
+    s1 = plan.spawns[0]
+    efetivas = {sp.pedestrian_prim_path(0): (s1.x + 3.0, s1.y, s1.z + 0.4),      # IRA ajustou 3 m a NavMesh
+                sp.pedestrian_prim_path(1): (0.0, 0.0, 0.0),                       # snap falhou: origem
+                sp.pedestrian_prim_path(3): (plan.spawns[3].x, plan.spawns[3].y, plan.spawns[3].z)}
+    censo = sp.census_pedestrians(4, lambda p: p in efetivas)                      # pedestrians_2 nao compos
+    recs = sp.pedestrian_spawn_records(plan.spawns, censo, lambda p: efetivas.get(p))
+    assert [r["indice"] for r in recs] == [1, 2, 3, 4] and [r["composto"] for r in recs] == [True, True, False, True]
+    r1 = recs[0]
+    assert r1["pedido"] == {"x": s1.x, "y": s1.y, "z": s1.z} and r1["efetivo"]["x"] == round(s1.x + 3.0, 3)
+    assert r1["x"] == r1["efetivo"]["x"] and r1["deslocamento_m"] == pytest.approx(3.0, abs=0.01)
+    assert recs[1]["efetivo"] == {"x": 0.0, "y": 0.0, "z": 0.0} and recs[1]["deslocamento_m"] > 5.0   # fallback na origem
+    assert recs[2]["efetivo"] is None and recs[2]["x"] is None                     # nao composto: sem posicao inventada
+    assert recs[2]["pedido"] is not None
+
+
+def test_vitimas_se_afastam_dos_pedestres_pelas_posicoes_efetivas():
+    plan = sp.plan_pedestrians({**PEOPLE_CFG, "spawn_zones": [{"name": "z", "x": [6, 10], "y": [0, 10]}]}, None)
+    # IRA moveu todos para longe da zona das vitimas: as PEDIDAS nao representam mais onde eles estao
+    efetivas = {sp.pedestrian_prim_path(i): (-50.0 - i, -50.0, 0.0) for i in range(4)}
+    censo = sp.census_pedestrians(4, lambda p: p in efetivas)
+    recs = sp.pedestrian_spawn_records(plan.spawns, censo, lambda p: efetivas[p])
+    avoid_ef = sp.effective_pedestrian_points(recs)
+    assert len(avoid_ef) == 4 and all(p[0] < -40 for p in avoid_ef)
+    cfg = {**VICTIMS_CFG, "victims": {**VICTIMS_CFG["victims"], "min_distance_m": 3.0}}
+    # com as efetivas, a vitima pode nascer onde o pedestre PEDIDO estaria; com as pedidas ela o evita
+    com_ef = sp.plan_victims(cfg, None, avoid=avoid_ef)
+    com_pedidas = sp.plan_victims(cfg, None, avoid=[(s.x, s.y, s.z) for s in plan.spawns])
+    assert any(math.hypot(v.x - s.x, v.y - s.y) < 3.0 for v in com_ef for s in plan.spawns) or com_ef != com_pedidas
+    for v in com_ef:
+        assert all(math.hypot(v.x - p[0], v.y - p[1]) >= 3.0 for p in avoid_ef)
+    # instancia nao composta nao entra na lista de afastamento
+    censo2 = sp.census_pedestrians(4, lambda p: p != sp.pedestrian_prim_path(0) and p in efetivas)
+    recs2 = sp.pedestrian_spawn_records(plan.spawns, censo2, lambda p: efetivas[p])
+    assert len(sp.effective_pedestrian_points(recs2)) == 3
+
+
+def test_diag_compara_cada_instancia_com_o_proprio_ponto_inicial_nao_por_ordinal():
+    """Caso do revisor: 1o rig ausente desloca os ordinais da travessia e o diag comparava com o spawn alheio."""
+    iniciais = {2: (10.0, 10.0, 0.0), 3: (20.0, 20.0, 0.0), 4: (30.0, 30.0, 0.0)}      # pedestrians_0 nao compos
+    atuais = [
+        ("/World/Characters/pedestrians/pedestrians_1/male_01/ManRoot", (10.0, 10.0, 0.0)),   # parado no spawn 2
+        ("/World/Characters/pedestrians/pedestrians_2/female_02/ManRoot", (20.0, 25.0, 0.0)),  # andou 5 m do spawn 3
+        ("/World/Characters/pedestrians/pedestrians_3/male_03/ManRoot", (30.0, 30.0, 0.0)),
+    ]
+    mov = sp.pedestrian_motion(atuais, iniciais)
+    assert [m.indice for m in mov] == [2, 3, 4]
+    assert [round(m.deslocamento_m, 1) for m in mov] == [0.0, 5.0, 0.0]
+    # o metodo antigo (ordinal da travessia contra o plano) compararia o 1o rig com o spawn 1 (nao composto)
+    ordinal = [math.hypot(c[0] - iniciais.get(i, (0, 0, 0))[0], c[1] - iniciais.get(i, (0, 0, 0))[1])
+               for i, (_, c) in enumerate(atuais, start=1)]
+    assert ordinal != [m.deslocamento_m for m in mov]
+    desconhecido = sp.pedestrian_motion([("/World/Outro/prim", (1.0, 1.0, 0.0))], iniciais)
+    assert desconhecido[0].indice is None and desconhecido[0].deslocamento_m is None
+
+
+@pytest.mark.parametrize("caminho,esperado", [
+    ("/World/Characters/pedestrians/pedestrians_0", 1), ("/World/Characters/pedestrians/pedestrians_12/x/y", 13),
+    ("/World/Characters/pedestrians", None), ("/World/Characters/pedestrians_x", None),
+])
+def test_indice_do_pedestre_pela_identidade_do_caminho(caminho, esperado):
+    assert sp.pedestrian_index_from_path(caminho) == esperado
+
+
+# ----------------------------------- #48 achado 8: drone_spawn do GT = posicao efetiva aplicada
+def test_drone_spawn_efetivo_sobre_o_terreno_e_unico():
+    hm = heightmap_sintetico()                                                   # z = 0.5 * x
+    cfg = {"position": [4.0, 2.0, 1.0], "spawn_on_terrain": True, "spawn_clearance_m": 0.12}
+    ds = sp.drone_spawn(cfg, hm)
+    assert ds.position == pytest.approx((4.0, 2.0, 2.12)) and ds.configured == (4.0, 2.0, 1.0) and ds.on_terrain
+    assert sp.drone_spawn({**cfg, "spawn_on_terrain": False}, hm).position == (4.0, 2.0, 1.0)   # configurado
+    assert sp.drone_spawn(cfg, None).position == (4.0, 2.0, 1.0)                                  # sem heightmap
+    assert sp.drone_spawn({}, None).position == (0.0, 0.0, 0.0)
+
+
+def test_gt_grava_o_z_efetivo_do_drone_e_o_configurado_a_parte():
+    gt, _ = _gt_module()
+    ds = sp.drone_spawn({"position": [4.0, 2.0, 1.0], "spawn_clearance_m": 0.12}, heightmap_sintetico())
+    p = gt.montar_payload(people_cfg={"count": 1, "seed": 1}, world_cfg={}, drone_spawn=list(ds.position),
+                          drone_configurado=list(ds.configured), session_id="s", vitimas=[], pessoas_estaticas=[],
+                          completo=True)
+    assert p["drone_spawn"] == pytest.approx([4.0, 2.0, 2.12]) and p["drone_spawn_configurado"] == [4.0, 2.0, 1.0]
+
+
+@pytest.mark.skipif(not (TERRAIN_DIR / "heightmap.json").exists(), reason="terreno nao gerado")
+def test_drone_spawn_do_sim_yaml_real_nao_sai_com_z_configurado():
+    """Caso do revisor: com o YAML e o heightmap do checkout o GT saia com z=1,0 e o spawn calcula ~0,17."""
+    yaml = pytest.importorskip("yaml")
+    cfg = yaml.safe_load((ROOT / "config" / "sim.yaml").read_text(encoding="utf-8"))
+    hm = sp.load_heightmap(TERRAIN_DIR / "heightmap.json")
+    d0 = cfg["drones"][0]
+    ds = sp.drone_spawn(d0, hm)
+    assert d0["position"][2] == 1.0 and ds.position[2] != 1.0
+    assert ds.position[2] == pytest.approx(sp.terrain_z(hm, d0["position"][0], d0["position"][1], 0.0)
+                                           + float(d0.get("spawn_clearance_m", 0.12)))

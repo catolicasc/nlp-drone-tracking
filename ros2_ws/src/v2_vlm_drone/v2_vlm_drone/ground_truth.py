@@ -166,11 +166,21 @@ def nova_sessao() -> str:
     return uuid.uuid4().hex
 
 
-def _pessoas(prefixo: str, posicoes: list[tuple[float, float, float]], classe: str = "") -> list[dict[str, Any]]:
-    out = [
-        {"prim": f"{prefixo}{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)}
-        for i, (x, y, z) in enumerate(posicoes, start=1)
-    ]
+def _pessoas(prefixo: str, posicoes: list[Any], classe: str = "") -> list[dict[str, Any]]:
+    """Registros do GT. Item = tupla (x, y, z) (numerada por ordem, legado) ou dict `{prim, x, y, z, ...}`
+    com o caminho REAL do prim e a posicao no mundo lida do stage (spawn parcial preserva os indices)."""
+    out: list[dict[str, Any]] = []
+    for i, item in enumerate(posicoes, start=1):
+        if isinstance(item, dict):
+            rec = {**item, "prim": str(item["prim"])}
+            for k in ("x", "y", "z"):
+                rec[k] = round(float(item[k]), 3)
+            if isinstance(item.get("plano"), (list, tuple)):
+                rec["plano"] = [round(float(c), 3) for c in item["plano"]]
+            out.append(rec)
+        else:
+            x, y, z = item
+            out.append({"prim": f"{prefixo}{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)})
     if classe:
         for rec in out:
             rec["classe"] = classe
@@ -190,11 +200,17 @@ def montar_payload(
     ira_carregado: bool = False,
     pedestres_pedidos: int | None = None,
     pedestres_efetivos: int | None = None,
+    falhas_spawn: list[str] | None = None,
+    drone_configurado: list[float] | None = None,
     completo: bool,
     agora: datetime | None = None,
 ) -> dict[str, Any]:
     """Snapshot do ground truth. `vitimas`/`pessoas_estaticas` = so prims efetivamente criados.
 
+    `vitimas`/`pessoas_estaticas`: tuplas (x, y, z) ou dicts `{prim, x, y, z, ...}` (caminho real e
+    posicao no mundo lidos do stage; so as COMPOSTAS, issue #48). `falhas_spawn`: uma linha por prim
+    pedido que nao compos geometria (vai para `spawn.diagnostico`). `drone_spawn` = posicao EFETIVA
+    aplicada; `drone_configurado` = `drones[0].position` do sim.yaml.
     `pedestres_pedidos`/`pedestres_efetivos`: personagens IRA pedidos e COMPOSTOS no stage (issue
     #47); sem eles (chamadores antigos) vale `people.count` quando o IRA carregou. Se `people.animated`
     e o IRA nao carregou, as pessoas estaticas sao SUBSTITUTAS (`spawn.degradado=true`, classe
@@ -225,6 +241,7 @@ def montar_payload(
         diag.append(f"vitimas: {len(vitimas)} criadas de {v_pedidas} pedidas")
     if len(pessoas_estaticas) < p_pedidas:
         diag.append(f"pessoas_estaticas: {len(pessoas_estaticas)} criadas de {p_pedidas} pedidas")
+    diag.extend(f"falha de composicao: {linha}" for linha in (falhas_spawn or []))
     if ped_efe < ped_ped:
         diag.append(f"pedestres_ira: {ped_efe} compostos de {ped_ped} pedidos")
     if degradado:
@@ -264,6 +281,7 @@ def montar_payload(
             "diagnostico": diag,
         },
         "drone_spawn": list(drone_spawn or [0.0, 0.0, 0.0]),
+        "drone_spawn_configurado": list(drone_configurado) if drone_configurado is not None else None,
     }
 
 

@@ -27,10 +27,11 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 GROUND_TRUTH_SCHEMA = 2
 
@@ -304,6 +305,165 @@ def census_pedestrians(pedidos: int, tem_personagem: Callable[[str], bool], *, g
     return censo
 
 
+def pedestrian_index_from_path(prim_path: str, group: str = IRA_GROUP_NAME) -> int | None:
+    """Indice do spawn planejado (1-based) a que um prim pertence, pela IDENTIDADE da instancia
+    (`.../<grupo>/<grupo>_<i>/...`, `i` 0-based); None se o caminho nao e de um pedestre do grupo."""
+    m = re.search(rf"/{re.escape(group)}_(\d+)(?:/|$)", str(prim_path))
+    return int(m.group(1)) + 1 if m else None
+
+
+def _xyz(p: Any) -> tuple[float, float, float] | None:
+    try:
+        v = (float(p[0]), float(p[1]), float(p[2]))
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    return v if all(math.isfinite(c) for c in v) else None
+
+
+def pedestrian_spawn_records(
+    spawns: Sequence["PedestrianSpawn"],
+    census: PedestrianCensus | None,
+    read_position: Callable[[str], Any],
+) -> list[dict[str, Any]]:
+    """`pedestrians_spawn` do GT: por pedestre, o ponto PEDIDO (`pedido`, null se o IRA sorteou na NavMesh)
+    e o EFETIVO (`efetivo`, lido do stage por caminho da instancia depois do ajuste do IRA a NavMesh e
+    antes de o movimento comecar). `composto` = a instancia existe com rig (censo). `x, y, z` = o
+    efetivo; so ha registro com posicao para instancia composta (nao composta: `x/y/z/efetivo = null`).
+    `read_position(prim)` e a leitura do stage (main.py)."""
+    por_indice = {s.indice: s for s in spawns}
+    n = max(max(por_indice, default=0), census.pedidos if census is not None else 0)
+    out: list[dict[str, Any]] = []
+    for i in range(1, n + 1):
+        s = por_indice.get(i)
+        prim = pedestrian_prim_path(i - 1)
+        composto = bool(census is not None and i in census.caminhos)
+        ef = _xyz(read_position(prim)) if composto else None
+        if s is None and not composto:
+            continue
+        pedido = None if s is None else {"x": s.x, "y": s.y, "z": s.z}
+        out.append({
+            "indice": i, "prim": prim, "zone": s.zone if s else None, "yaw_deg": s.yaw_deg if s else None,
+            "classe": "pedestre",
+            "x": None if ef is None else round(ef[0], 3),
+            "y": None if ef is None else round(ef[1], 3),
+            "z": None if ef is None else round(ef[2], 3),
+            "pedido": pedido,
+            "efetivo": None if ef is None else {"x": round(ef[0], 3), "y": round(ef[1], 3), "z": round(ef[2], 3)},
+            "composto": composto,
+            "deslocamento_m": None if (ef is None or s is None) else round(math.hypot(ef[0] - s.x, ef[1] - s.y), 2),
+        })
+    return out
+
+
+def effective_pedestrian_points(records: Sequence[dict[str, Any]]) -> list[tuple[float, float, float]]:
+    """Pontos EFETIVOS (instancias compostas) para afastar as vitimas; pedestres nao compostos nao existem no stage."""
+    pts = []
+    for r in records:
+        ef = r.get("efetivo")
+        if isinstance(ef, dict) and r.get("composto"):
+            p = _xyz((ef.get("x"), ef.get("y"), ef.get("z")))
+            if p:
+                pts.append(p)
+    return pts
+
+
+@dataclass(frozen=True)
+class PedestrianMotion:
+    prim: str
+    indice: int | None            # spawn a que a instancia pertence (por identidade); None = caminho desconhecido
+    x: float
+    y: float
+    inicial: tuple[float, float, float] | None
+    deslocamento_m: float | None  # None se a instancia nao tem ponto inicial conhecido
+
+
+def pedestrian_motion(
+    current: Sequence[tuple[str, Any]],
+    initial: Mapping[int, Any],
+    group: str = IRA_GROUP_NAME,
+) -> list[PedestrianMotion]:
+    """Compara cada pedestre (por CAMINHO) com o seu proprio ponto inicial, nunca por ordinal da travessia:
+    se o 1o rig faltar, os demais continuam comparados com o SEU spawn. `current` = [(prim, (x, y, z))];
+    `initial` = {indice 1-based: (x, y, z)} (os efetivos de `pedestrian_spawn_records`)."""
+    rows: list[PedestrianMotion] = []
+    for prim, pos in current:
+        cur = _xyz(pos)
+        if cur is None:
+            continue
+        idx = pedestrian_index_from_path(prim, group)
+        ini = _xyz(initial.get(idx)) if idx is not None and idx in initial else None
+        d = None if ini is None else math.hypot(cur[0] - ini[0], cur[1] - ini[1])
+        rows.append(PedestrianMotion(str(prim), idx, cur[0], cur[1], ini, d))
+    return rows
+
+
+# ------------------------------------------------- personagens compostos (vitimas e estaticas)
+@dataclass(frozen=True)
+class PrimReading:
+    """O que o stage diz de um prim de pessoa DEPOIS do spawn (main.py monta com pxr; aqui so a regra)."""
+    prim: str
+    existe: bool = False
+    geometria: str | None = None                        # caminho do 1o UsdSkel.Root/Mesh descendente
+    mundo: tuple[float, float, float] | None = None     # ComputeLocalToWorldTransform(...).ExtractTranslation()
+
+    @property
+    def composto(self) -> bool:
+        """Referencia que compos geometria: um Xform vazio (camada sem defaultPrim) NAO e uma pessoa."""
+        return bool(self.existe and self.geometria and _xyz(self.mundo) is not None)
+
+    def motivo_falha(self) -> str:
+        if not self.existe:
+            return "prim inexistente no stage"
+        if not self.geometria:
+            return "prim valido mas sem UsdSkel.Root/Mesh (referencia nao compos geometria)"
+        return "posicao no mundo ilegivel"
+
+
+def composed_people(
+    planned: Sequence[tuple[str, tuple[float, float, float]]],
+    readings: Mapping[str, PrimReading],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Registros so das pessoas COMPOSTAS, com o caminho original do prim (`victim_3` continua `victim_3` num
+    spawn parcial), a posicao no MUNDO lida do stage (`x,y,z`) e o ponto planejado (`plano`). Devolve
+    (registros, falhas) com uma linha por prim que nao compos geometria."""
+    registros: list[dict[str, Any]] = []
+    falhas: list[str] = []
+    for prim, plano in planned:
+        r = readings.get(prim)
+        if r is None:
+            falhas.append(f"{prim}: sem leitura do stage")
+        elif not r.composto:
+            falhas.append(f"{prim}: {r.motivo_falha()}")
+        else:
+            w = _xyz(r.mundo)
+            registros.append({"prim": prim, "x": w[0], "y": w[1], "z": w[2], "geometria": r.geometria,
+                              "plano": [float(plano[0]), float(plano[1]), float(plano[2])]})
+    return registros, falhas
+
+
+# ------------------------------------------------------------------ drone
+@dataclass(frozen=True)
+class DroneSpawn:
+    position: tuple[float, float, float]     # posicao EFETIVA aplicada ao drone
+    configured: tuple[float, float, float]
+    ground: float | None = None              # altura do terreno sob o drone (None = sem ajuste)
+    clearance: float = 0.0
+    on_terrain: bool = False
+
+
+def drone_spawn(drone_cfg: dict | None, hm: dict | None) -> DroneSpawn:
+    """Posicao em que o drone NASCE: `drones[0].position` e, com `spawn_on_terrain` (padrao) e heightmap,
+    z = altura do terreno + `spawn_clearance_m`. UNICO lugar que calcula isso: o spawn do Pegasus e o
+    `drone_spawn` do ground truth usam o mesmo valor."""
+    cfg = drone_cfg or {}
+    cfgd = _xyz(cfg.get("position", (0.0, 0.0, 0.0))) or (0.0, 0.0, 0.0)
+    if bool(cfg.get("spawn_on_terrain", True)) and hm:
+        ground = terrain_z(hm, cfgd[0], cfgd[1], 0.0)
+        clearance = float(cfg.get("spawn_clearance_m", 0.12))
+        return DroneSpawn((cfgd[0], cfgd[1], ground + clearance), cfgd, ground, clearance, True)
+    return DroneSpawn(cfgd, cfgd)
+
+
 # -------------------------------------------------------------------- vitimas
 @dataclass(frozen=True)
 class VictimSpec:
@@ -365,22 +525,28 @@ def victim_record(v: VictimSpec) -> dict[str, Any]:
 
 
 def pedestrian_records(spawns: Sequence[PedestrianSpawn]) -> list[dict[str, Any]]:
-    """`pedestrians_spawn` do ground truth: onde cada pedestre IRA nasceu (eles andam; ver #36)."""
-    return [{**asdict(p), "classe": "pedestre"} for p in spawns]
+    """Registro minimo (so o ponto PEDIDO, sem leitura do stage) por pedestre; o app usa
+    `pedestrian_spawn_records`, que acrescenta o ponto efetivo."""
+    return [{**asdict(p), "classe": "pedestre", "pedido": {"x": p.x, "y": p.y, "z": p.z}, "efetivo": None,
+             "composto": None} for p in spawns]
 
 
 def enrich_ground_truth(payload: dict[str, Any], victims: Sequence[VictimSpec],
-                        spawns: Sequence[PedestrianSpawn]) -> dict[str, Any]:
+                        pedestrians: Sequence[Any]) -> dict[str, Any]:
     """Completa o payload de v2_vlm_drone.ground_truth.montar_payload (proveniencia) com os
-    metadados do cenario. `payload["victims"]` tem de estar na ordem de `victims` (mesma lista
-    de prims validos que gerou as posicoes); so campos aditivos, o leitor ignora os que nao conhece.
+    metadados do cenario. `victims` = o PLANO (todas as vitimas planejadas); cada registro do payload
+    casa com o plano pelo CAMINHO do prim (`victim_3` continua `victim_3` num spawn parcial: so as
+    compostas estao no payload). Prim do payload fora do plano = payload corrompido (ValueError).
+    `pedestrians` = registros de `pedestrian_spawn_records` (ou `PedestrianSpawn`, so o ponto pedido).
+    So campos aditivos; o leitor ignora os que nao conhece.
     """
-    recs = list(payload.get("victims") or [])
-    if len(recs) != len(victims):
-        raise ValueError(f"ground truth com {len(recs)} vitimas, plano com {len(victims)}")
-    for rec, v in zip(recs, victims):
-        if rec.get("prim") != v.prim:
-            raise ValueError(f"ordem das vitimas divergente: {rec.get('prim')} != {v.prim}")
+    por_prim = {v.prim: v for v in victims}
+    for rec in payload.get("victims") or []:
+        v = por_prim.get(rec.get("prim"))
+        if v is None:
+            raise ValueError(f"vitima {rec.get('prim')} do ground truth nao esta no plano ({sorted(por_prim)})")
         rec.update(victim_record(v))
-    payload["pedestrians_spawn"] = pedestrian_records(spawns)
+    payload["pedestrians_spawn"] = [
+        r if isinstance(r, dict) else pedestrian_records([r])[0] for r in pedestrians
+    ]
     return payload

@@ -53,6 +53,25 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
   `spawn.degradado_motivo`; os substitutos levam `classe: pedestre_substituto` (as demais
   pessoas estáticas `pessoa_estatica`, as vítimas `vitima`). No cenário B (terreno
   configurado) o GT degradado é **recusado** (run inválida); os substitutos nunca são alvo.
+- **Só personagens compostos contam** (#48): depois do spawn o app lê cada prim de vítima/pessoa
+  estática no stage; só conta o que tem geometria composta (`UsdSkel.Root` ou `Mesh`
+  descendente) — um `Xform` válido porém vazio (camada USD sem `defaultPrim`) não é pessoa.
+  O GT grava o **caminho real** (`prim`, com o índice original: `victim_3` continua `victim_3`
+  num spawn parcial), a **posição no mundo** lida do stage (`ComputeLocalToWorldTransform`; `x,y,z`),
+  o ponto planejado (`plano`) e o caminho da geometria (`geometria`); falhas entram em
+  `spawn.diagnostico` (`falha de composicao: ...`) e em `spawn.incompleto`.
+- **Pedestres: pedido × efetivo** (#48): o IRA ajusta cada ponto à NavMesh (origem se falhar) e
+  sorteia posição para índices sem ponto. Logo após o setup (antes do PLAY, quando o `set_prim_pos`
+  do loader ainda é a pose de nascimento) o app lê a posição de cada instância
+  `/World/Characters/pedestrians/pedestrians_<i>` e grava `pedestrians_spawn[]` com
+  `pedido {x,y,z}` (plano; `null` se o IRA sorteou), `efetivo {x,y,z}`, `composto`,
+  `deslocamento_m` e `x,y,z` = **efetivo** (instância não composta: `null`). As vítimas se
+  afastam dos pedestres pelas posições **efetivas**; o diagnóstico `[diag]` (`PEOPLE_DIAG_S`)
+  compara cada pedestre com o **seu** ponto inicial, identificado pelo caminho
+  (`nome[índice]` na linha), e não pelo ordinal da travessia USD.
+- **`drone_spawn`** (#48): posição **efetiva** aplicada ao drone (`spawn_on_terrain`: z do
+  heightmap + `spawn_clearance_m`), calculada num único lugar (`scenario_people.drone_spawn`, usado
+  pelo spawn do Pegasus e pelo GT); `drone_spawn_configurado` guarda o `drones[0].position` do YAML.
 - **Alvos que pontuam** (`ground_truth.pessoas_alvo`): cenário B (`world.terrain` configurado)
   = **só `victims`** (decisão do protocolo; pedestres/estáticas extras nunca pontuam); cenário
   A (plano) = `victims` + `people_static`.
