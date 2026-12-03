@@ -16,7 +16,7 @@ import math
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .ground_truth import pessoas_alvo, problema_de_spawn
 from .status_events import ERRO_TIPO_INFRA_VLM
@@ -420,6 +420,299 @@ def campos_de_validade(config: dict[str, Any], gt_problema: str, yolo_conf_min: 
             "yolo_conf_min": float(yolo_conf_min) if (yolo_conf_min is not None and math.isfinite(float(yolo_conf_min))) else None}
 
 
+class _Relogios(NamedTuple):
+    """Duracao da run em cada base de tempo; `base_t` decide qual vale (criterio de tempo, TTD, orcamento)."""
+
+    base_t: str
+    problema_clock: str
+    usa_sim: bool
+    dur_parede: float
+    t_missao_parede: float
+    t_missao_sim: float | None
+    t_bruto: float | None
+    sim_rate: float | None
+    t_missao: float | None
+    relogio: str
+
+
+def _relogios_da_run(
+    clock: dict[str, Any] | None,
+    t0_sim: float | None,
+    t1_sim: float | None,
+    t0_mono: float | None,
+    t1_mono: float | None,
+    t0_wall: float,
+    t1_wall: float,
+) -> _Relogios:
+    """Relogios: duracao, TTD e orcamento na MESMA base (simulacao(/clock), parede ou indeterminado)."""
+    base_t, problema_clock = avaliar_clock(clock, t0_sim, t1_sim)
+    usa_sim = base_t == "simulacao(/clock)"
+    dur_parede = (t1_mono - t0_mono) if (t0_mono is not None and t1_mono is not None) else (t1_wall - t0_wall)
+    t_missao_parede = round(dur_parede, 2)
+    t_missao_sim = round(t1_sim - t0_sim, 2) if usa_sim else None
+    # duracao BRUTA para o criterio do orcamento: 600,004 s nao vira 600,00 antes da comparacao (C10)
+    t_bruto = (t1_sim - t0_sim) if usa_sim else (None if base_t == "indeterminado" else dur_parede)
+    sim_rate = round((t1_sim - t0_sim) / max(dur_parede, 1e-6), 3) if usa_sim else None
+    t_missao = t_missao_sim if usa_sim else (None if base_t == "indeterminado" else t_missao_parede)
+    return _Relogios(base_t, problema_clock, usa_sim, dur_parede, t_missao_parede, t_missao_sim, t_bruto,
+                     sim_rate, t_missao, relogio_do_manifest(base_t))
+
+
+def _tempo_det_sim(c: dict[str, Any], rel: _Relogios, t0_sim: float | None) -> float | None:
+    """Tempo de simulacao desde o inicio da run (None sem /clock confiavel, independente da base escolhida)."""
+    if not rel.usa_sim or t0_sim is None or not isinstance(c.get("t_sim"), (int, float)):
+        return None
+    return round(c["t_sim"] - t0_sim, 2)
+
+
+def _tempo_det(c: dict[str, Any], rel: _Relogios, t0_sim: float | None, t0_wall: float) -> float | None:
+    """Tempo de uma confirmacao desde o inicio da run, na base escolhida (None se indeterminado)."""
+    if rel.usa_sim:
+        return round(c["t_sim"] - t0_sim, 2) if isinstance(c.get("t_sim"), (int, float)) and t0_sim is not None else None
+    if rel.base_t == "indeterminado":
+        return None
+    return round(c["t_wall"] - t0_wall, 2)
+
+
+class _Confirmacoes(NamedTuple):
+    """Confirmacoes elegiveis classificadas contra o ground truth, mais os candidatos nao pontuados."""
+
+    pessoas: list
+    animadas: int
+    confirmacoes: list[dict[str, Any]]
+    candidatos: list[dict[str, Any]]
+    verdadeiras: int
+    fp: int
+    nao_verif: int
+    sem_pose: int
+    erros: list[float]
+
+
+def _classificar_confirmacoes(
+    eventos: list[dict[str, Any]],
+    t0_wall: float,
+    ground_truth: dict[str, Any] | None,
+    perception_mode: str,
+    yolo_conf_min: float | None,
+    fp_raio_m: float,
+) -> _Confirmacoes:
+    """Confirmacoes e classificacao espacial (verdadeira / falso_positivo / nao_verificavel / sem pose)."""
+    pessoas = pessoas_do_ground_truth(ground_truth)
+    animadas = int((ground_truth or {}).get("people_animated_count", 0) or 0)
+    conf_min = float(yolo_conf_min) if yolo_conf_min is not None else CONF_MIN_C01
+    todas = extrair_confirmacoes(eventos, t0_wall, perception_mode=perception_mode, conf_min=conf_min)
+    confirmacoes = [c for c in todas if c["elegivel"]]
+    candidatos = [c for c in todas if not c["elegivel"]]
+    verdadeiras = fp = nao_verif = sem_pose = 0
+    erros: list[float] = []
+    for c in confirmacoes:
+        d = distancia_pessoa_mais_proxima(c["pose"], pessoas)
+        c["dist_m"] = None if d is None else round(d, 2)
+        if d is None:
+            c["classe"] = "sem_pose_medida" if c["pose"] is None else "sem_ground_truth"
+            sem_pose += 1
+            continue
+        erros.append(round(d, 2))
+        if d <= fp_raio_m:  # comparacao sem arredondar
+            c["classe"] = "verdadeira"
+            verdadeiras += 1
+        elif animadas > 0:
+            # Regra provisoria da issue #36: pedestres animados nao tem posicao no GT, entao uma
+            # confirmacao longe das pessoas estaticas pode ser um pedestre — nem TP nem FP.
+            c["classe"] = "nao_verificavel"
+            nao_verif += 1
+        else:
+            c["classe"] = "falso_positivo"
+            fp += 1
+    return _Confirmacoes(pessoas, animadas, confirmacoes, candidatos, verdadeiras, fp, nao_verif, sem_pose, erros)
+
+
+def _motivos_gt(gt_problema: str, ground_truth: dict[str, Any] | None, pessoas: list) -> list[str]:
+    """Motivos de invalidez vindos do ground truth (ausente, com problema, spawn invalido ou sem pessoas)."""
+    if gt_problema:
+        return [f"{PREFIXO_MOTIVO_GT}{gt_problema}"]
+    if ground_truth is None:
+        return [f"{PREFIXO_MOTIVO_GT}{GT_MOTIVO_AUSENTE}"]
+    problema_spawn = problema_de_spawn(ground_truth)  # defesa em profundidade (leitor ja recusa)
+    if problema_spawn:
+        return [f"{PREFIXO_MOTIVO_GT}{problema_spawn}"]
+    if not pessoas:
+        return [f"{PREFIXO_MOTIVO_GT}{GT_MOTIVO_SEM_PESSOAS} (vitimas; no cenario plano tambem people_static)"]
+    return []
+
+
+def _motivos_yolo_conf(started: dict[str, Any], perception_mode: str, yolo_conf_min: float | None) -> list[str]:
+    """Motivos de invalidez do limiar YOLO efetivo (ausente, nao finito ou abaixo do piso do protocolo)."""
+    motivos: list[str] = []
+    if yolo_conf_min is not None and perception_mode != "vlm_only":
+        conf_efetiva = started.get("yolo_conf")
+        if not isinstance(conf_efetiva, (int, float)):
+            motivos.append("yolo_conf: nao registrado em started (limiar efetivo desconhecido)")
+        elif isinstance(conf_efetiva, bool) or not math.isfinite(float(conf_efetiva)):
+            # NaN < 0,5 e falso: sem esta checagem o limiar invalido passaria como "acima do piso" (C7)
+            motivos.append(f"yolo_conf: limiar efetivo nao finito ({conf_efetiva!r}) em started")
+        elif conf_efetiva < yolo_conf_min:
+            motivos.append(f"yolo_conf: limiar efetivo {conf_efetiva:g} < {yolo_conf_min:g} do protocolo")
+    if yolo_conf_min is not None and not math.isfinite(float(yolo_conf_min)):
+        motivos.append(f"yolo_conf: piso do protocolo nao finito ({yolo_conf_min!r})")
+    return motivos
+
+
+def _motivos_isolamento(started: dict[str, Any], stats: dict[str, Any] | None, perception_mode: str) -> list[str]:
+    """Isolamento das condicoes (C6): em yolo_only/baseline nenhuma chamada de VISAO pode ter ido ao VLM;
+    o planejador textual do agente continua existindo e e contado a parte (`chamadas_planejamento`)."""
+    motivos: list[str] = []
+    st = stats or {}
+    visao = st.get("vlm_calls_vision") if stats else None
+    if perception_mode == "yolo_only" and isinstance(visao, int) and visao > 0:
+        motivos.append(f"isolamento: yolo_only com {visao} chamada(s) VLM de visao")
+    if started.get("baseline") and stats and int(st.get("vlm_calls", 0) or 0) > 0:
+        motivos.append("isolamento: baseline sem VLM com chamadas ao VLM")
+    return motivos
+
+
+def _motivos_de_invalidez(
+    *,
+    invalida_motivo: str,
+    gt_problema: str,
+    ground_truth: dict[str, Any] | None,
+    pessoas: list,
+    eventos: list[dict[str, Any]],
+    started: dict[str, Any],
+    finished: dict[str, Any],
+    stats: dict[str, Any] | None,
+    perception_mode: str,
+    problema_clock: str,
+    yolo_conf_min: float | None,
+) -> list[str]:
+    """Validade da run (falha de infraestrutura ou configuracao fora do protocolo): lista de motivos, na
+    ordem em que aparecem em `motivo_invalida`; vazia = run valida."""
+    motivos: list[str] = []
+    if invalida_motivo:
+        motivos.append(invalida_motivo)
+    motivos += _motivos_gt(gt_problema, ground_truth, pessoas)
+    motivos.extend(validar_sequencia(eventos))
+    if finished.get("infra"):
+        motivos.append(f"infra: {finished['infra']}")
+    tipo_infra_vlm = infra_vlm_tipo(finished, stats)
+    if tipo_infra_vlm:
+        motivos.append(f"{MOTIVO_INFRA_VLM} ({tipo_infra_vlm})")
+    if problema_clock:
+        motivos.append(f"clock_sim: {problema_clock} (duracao/TTD/orcamento indeterminados na base simulada)")
+    motivos += _motivos_yolo_conf(started, perception_mode, yolo_conf_min)
+    motivos += _motivos_isolamento(started, stats, perception_mode)
+    return motivos
+
+
+def _criterio_de_sucesso(
+    *,
+    rel: _Relogios,
+    orcamento_s: float,
+    motivos_invalida: list[str],
+    termino: str,
+    verdadeiras: int,
+    animadas: int,
+    fp_raio_m: float,
+    max_steps: int,
+) -> tuple[str, bool, bool, str]:
+    """(criterio_tempo, sucesso_sem_tempo, sucesso, criterio) segundo o protocolo c01.
+
+    Criterio de TEMPO (C10): o orcamento do c01 e em segundos SIMULADOS. `parede` (nunca houve /clock) nao pode
+    ser pontuado como simulado: `nao_verificavel`; `indeterminado` idem; so a base `simulacao(/clock)` decide.
+    Sucesso: confirmacao ELEGIVEL a <= fp_raio_m de pessoa estatica real E complete_task EXECUTADO (ok=true)
+    dentro do orcamento; o autorrelato do agente nunca decide."""
+    if rel.base_t == "simulacao(/clock)" and rel.t_bruto is not None:
+        criterio_tempo = "ok" if rel.t_bruto <= orcamento_s else "fora_do_orcamento"
+    else:
+        criterio_tempo = "nao_verificavel"
+    sucesso_sem_tempo = bool(not motivos_invalida and termino == "complete_task" and verdadeiras >= 1)
+    sucesso = bool(sucesso_sem_tempo and criterio_tempo == "ok")
+    criterio = (
+        f"confirmacao_elegivel_a_<={fp_raio_m:g}m_de_pessoa_estatica_e_complete_task_ok_"
+        f"em_{max_steps or 'N'}_passos_e_{orcamento_s:g}s_{rel.base_t.split('(')[0]}"
+    )
+    if animadas > 0:
+        criterio += "|cenario_com_pedestres(nao_verificavel)"
+    if criterio_tempo == "fora_do_orcamento":
+        criterio += "|fora_do_orcamento"
+    elif criterio_tempo == "nao_verificavel":
+        criterio += "|tempo_nao_verificavel"
+    if motivos_invalida:
+        criterio += "|run_invalida"
+    return criterio_tempo, sucesso_sem_tempo, sucesso, criterio
+
+
+def _bloco_vlm(stats: dict[str, Any] | None) -> dict[str, Any]:
+    """Bloco `vlm` do manifest a partir do `mission_stats` (None = telemetria ausente)."""
+    st = stats or {}
+    erros_vlm = st.get("vlm_errors") if isinstance(st.get("vlm_errors"), dict) else {}
+    return {
+        # None = sem telemetria (mission_stats ausente), diferente de 0 chamadas
+        "chamadas": int(st["vlm_calls"]) if stats and st.get("vlm_calls") is not None else None,
+        "latencias_ms": list(st.get("vlm_latencies_ms") or []),
+        "chamadas_planejamento": st.get("vlm_calls_planning") if stats else None,
+        "chamadas_visao": st.get("vlm_calls_vision") if stats else None,
+        "latencias_planejamento_ms": list(st.get("vlm_latencies_planning_ms") or []),
+        "latencias_visao_ms": list(st.get("vlm_latencies_vision_ms") or []),
+        "erros": dict(erros_vlm),
+        "telemetria_ausente": stats is None,
+        # pool de chaves (issue #38): indices, nunca valores. `backend_trocado=true` => a run usou um
+        # backend/modelo de fallback: a analise deve EXCLUIR ou SEPARAR esta run.
+        "backend_trocado": bool(st.get("vlm_backend_trocado")) if stats else None,
+        "backend_usado": st.get("vlm_backend_usado") if stats else None,
+        "modelos_usados": list(st.get("vlm_modelos_usados") or []),
+        "trocas_chave": int(st.get("vlm_trocas_chave", 0) or 0) if stats else None,
+        "trocas_backend": int(st.get("vlm_trocas_backend", 0) or 0) if stats else None,
+        "chaves_usadas": list(st.get("vlm_chaves_usadas") or []),
+        "erros_por_chave": dict(st.get("vlm_erros_por_chave") or {}),
+        "eventos_pool": list(st.get("vlm_eventos_pool") or []),
+    }
+
+
+def _bloco_deteccao(cls: _Confirmacoes, fp_raio_m: float) -> dict[str, Any]:
+    """Bloco `deteccao` do manifest: contagens por classe, erro de posicao, evidencias e listas."""
+    confirmacoes, candidatos = cls.confirmacoes, cls.candidatos
+    return {
+        "confirmadas": len(confirmacoes),
+        "verdadeiras": cls.verdadeiras,
+        "falsos_positivos": cls.fp,
+        "nao_verificaveis": cls.nao_verif,
+        "sem_ground_truth": cls.sem_pose,
+        "sem_pose_medida": sum(1 for c in confirmacoes if c.get("classe") == "sem_pose_medida"),
+        "candidatos_nao_pontuados": len(candidatos),
+        "raio_fp_m": fp_raio_m,
+        "evidencias": [c["evidencia"] for c in confirmacoes if c.get("evidencia")],
+        "erro_pos_m": cls.erros,
+        "pessoas_reais": len(cls.pessoas),
+        "pessoas_animadas": cls.animadas,
+        "confirmacoes": [
+            {"t_s": c["t_s"], "tool": c["tool"], "classe": c["classe"], "dist_m": c.get("dist_m"),
+             "backend": c.get("backend"), "conf_yolo": c.get("conf_yolo")}
+            for c in confirmacoes
+        ],
+        "candidatos": [
+            {"t_s": c["t_s"], "tool": c["tool"], "motivo": c["motivo_inelegivel"], "backend": c.get("backend")}
+            for c in candidatos
+        ],
+    }
+
+
+def _contagem_de_tools(eventos: list[dict[str, Any]]) -> dict[str, int]:
+    """Quantas vezes cada tool devolveu `tool_result`."""
+    contagem: dict[str, int] = {}
+    for e in eventos:
+        if e.get("event") == "tool_result":
+            contagem[str(e.get("tool"))] = contagem.get(str(e.get("tool")), 0) + 1
+    return contagem
+
+
+def _agl_minima_m(range_rows: list[dict[str, float]]) -> float | None:
+    """AGL minima em voo: ignora leituras antes da decolagem (< 0,3 m) e valores nao finitos."""
+    agl_voo = [r["range"] for r in range_rows
+               if r.get("range") is not None and math.isfinite(r["range"]) and r["range"] >= 0.3]
+    return round(min(agl_voo), 2) if agl_voo else None
+
+
 def build_manifest(
     *,
     campanha: str,
@@ -457,144 +750,25 @@ def build_manifest(
     perception_mode = str(started.get("perception_mode", config.get("perception_mode", "")) or "")
 
     st = stats or {}
-    contagem: dict[str, int] = {}
-    for e in eventos:
-        if e.get("event") == "tool_result":
-            contagem[str(e.get("tool"))] = contagem.get(str(e.get("tool")), 0) + 1
-
     termino = _termino(eventos, finished, passos, max_steps)
-
-    # ---- relogios: duracao, TTD e orcamento na MESMA base
-    base_t, problema_clock = avaliar_clock(clock, t0_sim, t1_sim)
-    usa_sim = base_t == "simulacao(/clock)"
-    dur_parede = (t1_mono - t0_mono) if (t0_mono is not None and t1_mono is not None) else (t1_wall - t0_wall)
-    t_missao_parede = round(dur_parede, 2)
-    t_missao_sim = round(t1_sim - t0_sim, 2) if usa_sim else None
-    # duracao BRUTA para o criterio do orcamento: 600,004 s nao vira 600,00 antes da comparacao (C10)
-    t_bruto = (t1_sim - t0_sim) if usa_sim else (None if base_t == "indeterminado" else dur_parede)
-    sim_rate = round((t1_sim - t0_sim) / max(dur_parede, 1e-6), 3) if usa_sim else None
-    t_missao = t_missao_sim if usa_sim else (None if base_t == "indeterminado" else t_missao_parede)
-    relogio = relogio_do_manifest(base_t)
-
-    # ---- confirmacoes e classificacao espacial
-    pessoas = pessoas_do_ground_truth(ground_truth)
-    animadas = int((ground_truth or {}).get("people_animated_count", 0) or 0)
-    conf_min = float(yolo_conf_min) if yolo_conf_min is not None else CONF_MIN_C01
-    todas = extrair_confirmacoes(eventos, t0_wall, perception_mode=perception_mode, conf_min=conf_min)
-    confirmacoes = [c for c in todas if c["elegivel"]]
-    candidatos = [c for c in todas if not c["elegivel"]]
-    verdadeiras = fp = nao_verif = sem_pose = 0
-    erros: list[float] = []
-    for c in confirmacoes:
-        d = distancia_pessoa_mais_proxima(c["pose"], pessoas)
-        c["dist_m"] = None if d is None else round(d, 2)
-        if d is None:
-            c["classe"] = "sem_pose_medida" if c["pose"] is None else "sem_ground_truth"
-            sem_pose += 1
-            continue
-        erros.append(round(d, 2))
-        if d <= fp_raio_m:  # comparacao sem arredondar
-            c["classe"] = "verdadeira"
-            verdadeiras += 1
-        elif animadas > 0:
-            # Regra provisoria da issue #36: pedestres animados nao tem posicao no GT, entao uma
-            # confirmacao longe das pessoas estaticas pode ser um pedestre — nem TP nem FP.
-            c["classe"] = "nao_verificavel"
-            nao_verif += 1
-        else:
-            c["classe"] = "falso_positivo"
-            fp += 1
-
-    # ---- validade da run (falha de infraestrutura ou configuracao fora do protocolo)
-    motivos_invalida: list[str] = []
-    if invalida_motivo:
-        motivos_invalida.append(invalida_motivo)
-    if gt_problema:
-        motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{gt_problema}")
-    elif ground_truth is None:
-        motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{GT_MOTIVO_AUSENTE}")
-    else:
-        problema_spawn = problema_de_spawn(ground_truth)  # defesa em profundidade (leitor ja recusa)
-        if problema_spawn:
-            motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{problema_spawn}")
-        elif not pessoas:
-            motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{GT_MOTIVO_SEM_PESSOAS} (vitimas; no cenario plano tambem people_static)")
-    motivos_invalida.extend(validar_sequencia(eventos))
-    if finished.get("infra"):
-        motivos_invalida.append(f"infra: {finished['infra']}")
-    tipo_infra_vlm = infra_vlm_tipo(finished, stats)
-    if tipo_infra_vlm:
-        motivos_invalida.append(f"{MOTIVO_INFRA_VLM} ({tipo_infra_vlm})")
-    if problema_clock:
-        motivos_invalida.append(f"clock_sim: {problema_clock} (duracao/TTD/orcamento indeterminados na base simulada)")
-    if yolo_conf_min is not None and perception_mode != "vlm_only":
-        conf_efetiva = started.get("yolo_conf")
-        if not isinstance(conf_efetiva, (int, float)):
-            motivos_invalida.append("yolo_conf: nao registrado em started (limiar efetivo desconhecido)")
-        elif isinstance(conf_efetiva, bool) or not math.isfinite(float(conf_efetiva)):
-            # NaN < 0,5 e falso: sem esta checagem o limiar invalido passaria como "acima do piso" (C7)
-            motivos_invalida.append(f"yolo_conf: limiar efetivo nao finito ({conf_efetiva!r}) em started")
-        elif conf_efetiva < yolo_conf_min:
-            motivos_invalida.append(f"yolo_conf: limiar efetivo {conf_efetiva:g} < {yolo_conf_min:g} do protocolo")
-    if yolo_conf_min is not None and not math.isfinite(float(yolo_conf_min)):
-        motivos_invalida.append(f"yolo_conf: piso do protocolo nao finito ({yolo_conf_min!r})")
-
-    # Isolamento das condicoes (C6): em yolo_only/baseline nenhuma chamada de VISAO pode ter ido ao VLM;
-    # o planejador textual do agente continua existindo e e contado a parte (`chamadas_planejamento`).
-    visao = st.get("vlm_calls_vision") if stats else None
-    if perception_mode == "yolo_only" and isinstance(visao, int) and visao > 0:
-        motivos_invalida.append(f"isolamento: yolo_only com {visao} chamada(s) VLM de visao")
-    if started.get("baseline") and stats and int(st.get("vlm_calls", 0) or 0) > 0:
-        motivos_invalida.append("isolamento: baseline sem VLM com chamadas ao VLM")
-
-    sucesso_agente = bool(finished.get("success", False))
-    # Criterio de TEMPO (C10): o orcamento do c01 e em segundos SIMULADOS. `parede` (nunca houve /clock) nao pode ser
-    # pontuado como simulado: `nao_verificavel`; `indeterminado` idem; so a base `simulacao(/clock)` decide.
-    if base_t == "simulacao(/clock)" and t_bruto is not None:
-        criterio_tempo = "ok" if t_bruto <= orcamento_s else "fora_do_orcamento"
-    else:
-        criterio_tempo = "nao_verificavel"
-    dentro_orcamento = criterio_tempo == "ok"
-    # criterio do protocolo c01: confirmacao ELEGIVEL a <= fp_raio_m de pessoa estatica real E
-    # complete_task EXECUTADO (ok=true) dentro do orcamento; o autorrelato do agente nunca decide.
-    sucesso_sem_tempo = bool(not motivos_invalida and termino == "complete_task" and verdadeiras >= 1)
-    sucesso = bool(sucesso_sem_tempo and dentro_orcamento)
-    criterio = (
-        f"confirmacao_elegivel_a_<={fp_raio_m:g}m_de_pessoa_estatica_e_complete_task_ok_"
-        f"em_{max_steps or 'N'}_passos_e_{orcamento_s:g}s_{base_t.split('(')[0]}"
+    rel = _relogios_da_run(clock, t0_sim, t1_sim, t0_mono, t1_mono, t0_wall, t1_wall)
+    cls = _classificar_confirmacoes(eventos, t0_wall, ground_truth, perception_mode, yolo_conf_min, fp_raio_m)
+    motivos_invalida = _motivos_de_invalidez(
+        invalida_motivo=invalida_motivo, gt_problema=gt_problema, ground_truth=ground_truth, pessoas=cls.pessoas,
+        eventos=eventos, started=started, finished=finished, stats=stats, perception_mode=perception_mode,
+        problema_clock=rel.problema_clock, yolo_conf_min=yolo_conf_min,
     )
-    if animadas > 0:
-        criterio += "|cenario_com_pedestres(nao_verificavel)"
-    if criterio_tempo == "fora_do_orcamento":
-        criterio += "|fora_do_orcamento"
-    elif criterio_tempo == "nao_verificavel":
-        criterio += "|tempo_nao_verificavel"
-    if motivos_invalida:
-        criterio += "|run_invalida"
+    criterio_tempo, sucesso_sem_tempo, sucesso, criterio = _criterio_de_sucesso(
+        rel=rel, orcamento_s=orcamento_s, motivos_invalida=motivos_invalida, termino=termino,
+        verdadeiras=cls.verdadeiras, animadas=cls.animadas, fp_raio_m=fp_raio_m, max_steps=max_steps,
+    )
 
-    agl = [r["range"] for r in range_rows if r.get("range") is not None and math.isfinite(r["range"])]
-    # AGL minima so faz sentido em voo: ignora leituras antes da decolagem (<0.3 m) e valores nao finitos
-    agl_voo = [v for v in agl if v >= 0.3]
+    primeira = cls.confirmacoes[0] if cls.confirmacoes else None
+    ttd_sim = _tempo_det_sim(primeira, rel, t0_sim) if primeira else None
+    ttd_sim_motivo = motivo_ttd_sim_nulo(primeira, rel.usa_sim, ttd_sim)
+    primeira_tp = next((c for c in cls.confirmacoes if c.get("classe") == "verdadeira"), None)
 
-    def _t_sim_det(c: dict[str, Any]) -> float | None:
-        """Tempo de simulacao desde o inicio da run (None sem /clock confiavel, independente da base escolhida)."""
-        if not usa_sim or t0_sim is None or not isinstance(c.get("t_sim"), (int, float)):
-            return None
-        return round(c["t_sim"] - t0_sim, 2)
-
-    def _t_det(c: dict[str, Any]) -> float | None:
-        if usa_sim:
-            return round(c["t_sim"] - t0_sim, 2) if isinstance(c.get("t_sim"), (int, float)) and t0_sim is not None else None
-        if base_t == "indeterminado":
-            return None
-        return round(c["t_wall"] - t0_wall, 2)
-
-    primeira = confirmacoes[0] if confirmacoes else None
-    ttd_sim_motivo = motivo_ttd_sim_nulo(primeira, usa_sim, _t_sim_det(primeira) if primeira else None)
-    primeira_tp = next((c for c in confirmacoes if c.get("classe") == "verdadeira"), None)
-    erros_vlm = st.get("vlm_errors") if isinstance(st.get("vlm_errors"), dict) else {}
-
-    manifest: dict[str, Any] = {
+    return {
         "schema": SCHEMA,
         "campanha": campanha,
         "run": run,
@@ -617,84 +791,41 @@ def build_manifest(
             "max_steps": max_steps,
             "perception_mode": perception_mode,
             "orcamento_s": orcamento_s,
-            "sim_rate": sim_rate,
-            "relogio": relogio,
-            "tempo_base": base_t,
-            "clock": {**(clock or {}), "problema": problema_clock},
+            "sim_rate": rel.sim_rate,
+            "relogio": rel.relogio,
+            "tempo_base": rel.base_t,
+            "clock": {**(clock or {}), "problema": rel.problema_clock},
         },
         "tarefa": str(started.get("task", "")),
         "condicao": condicao,
         "resultado": {
             "sucesso": sucesso,
-            "sucesso_agente": sucesso_agente,
+            "sucesso_agente": bool(finished.get("success", False)),
             "criterio_tempo": criterio_tempo,
             "sucesso_sem_tempo": sucesso_sem_tempo,
             "criterio": criterio,
             "passos": passos,
-            "t_primeira_deteccao_s": _t_det(primeira) if primeira else None,
-            "t_primeira_verdadeira_s": _t_det(primeira_tp) if primeira_tp else None,
-            "t_primeira_deteccao_sim_s": _t_sim_det(primeira) if primeira else None,
+            "t_primeira_deteccao_s": _tempo_det(primeira, rel, t0_sim, t0_wall) if primeira else None,
+            "t_primeira_verdadeira_s": _tempo_det(primeira_tp, rel, t0_sim, t0_wall) if primeira_tp else None,
+            "t_primeira_deteccao_sim_s": ttd_sim,
             "t_primeira_deteccao_sim_motivo_nulo": ttd_sim_motivo,
             "t_primeira_deteccao_parede_s": round(primeira["t_wall"] - t0_wall, 2) if primeira else None,
-            "t_missao_s": t_missao,
-            "t_missao_sim_s": t_missao_sim,
-            "t_missao_parede_s": t_missao_parede,
+            "t_missao_s": rel.t_missao,
+            "t_missao_sim_s": rel.t_missao_sim,
+            "t_missao_parede_s": rel.t_missao_parede,
             "termino": termino,
             "resumo_agente": str(finished.get("summary") or finished.get("error") or ""),
         },
-        "tools": {"contagem": contagem},
-        "vlm": {
-            # None = sem telemetria (mission_stats ausente), diferente de 0 chamadas
-            "chamadas": int(st["vlm_calls"]) if stats and st.get("vlm_calls") is not None else None,
-            "latencias_ms": list(st.get("vlm_latencies_ms") or []),
-            "chamadas_planejamento": st.get("vlm_calls_planning") if stats else None,
-            "chamadas_visao": st.get("vlm_calls_vision") if stats else None,
-            "latencias_planejamento_ms": list(st.get("vlm_latencies_planning_ms") or []),
-            "latencias_visao_ms": list(st.get("vlm_latencies_vision_ms") or []),
-            "erros": dict(erros_vlm),
-            "telemetria_ausente": stats is None,
-            # pool de chaves (issue #38): indices, nunca valores. `backend_trocado=true` => a run usou um
-            # backend/modelo de fallback: a analise deve EXCLUIR ou SEPARAR esta run.
-            "backend_trocado": bool(st.get("vlm_backend_trocado")) if stats else None,
-            "backend_usado": st.get("vlm_backend_usado") if stats else None,
-            "modelos_usados": list(st.get("vlm_modelos_usados") or []),
-            "trocas_chave": int(st.get("vlm_trocas_chave", 0) or 0) if stats else None,
-            "trocas_backend": int(st.get("vlm_trocas_backend", 0) or 0) if stats else None,
-            "chaves_usadas": list(st.get("vlm_chaves_usadas") or []),
-            "erros_por_chave": dict(st.get("vlm_erros_por_chave") or {}),
-            "eventos_pool": list(st.get("vlm_eventos_pool") or []),
-        },
+        "tools": {"contagem": _contagem_de_tools(eventos)},
+        "vlm": _bloco_vlm(stats),
         "trajetoria": {"distancia_m": distancia_trajetoria(pose_rows), "arquivo": "pose.csv", "amostras": len(pose_rows)},
         "seguranca": {
-            "agl_min_m": round(min(agl_voo), 2) if agl_voo else None,
+            "agl_min_m": _agl_minima_m(range_rows),
             "obst_min_m": None,
             "colisoes": None,
             "setpoints_recusados": 0,
             "setpoints_clampados": int(st.get("setpoints_clamped", 0) or 0),
         },
-        "deteccao": {
-            "confirmadas": len(confirmacoes),
-            "verdadeiras": verdadeiras,
-            "falsos_positivos": fp,
-            "nao_verificaveis": nao_verif,
-            "sem_ground_truth": sem_pose,
-            "sem_pose_medida": sum(1 for c in confirmacoes if c.get("classe") == "sem_pose_medida"),
-            "candidatos_nao_pontuados": len(candidatos),
-            "raio_fp_m": fp_raio_m,
-            "evidencias": [c["evidencia"] for c in confirmacoes if c.get("evidencia")],
-            "erro_pos_m": erros,
-            "pessoas_reais": len(pessoas),
-            "pessoas_animadas": animadas,
-            "confirmacoes": [
-                {"t_s": c["t_s"], "tool": c["tool"], "classe": c["classe"], "dist_m": c.get("dist_m"),
-                 "backend": c.get("backend"), "conf_yolo": c.get("conf_yolo")}
-                for c in confirmacoes
-            ],
-            "candidatos": [
-                {"t_s": c["t_s"], "tool": c["tool"], "motivo": c["motivo_inelegivel"], "backend": c.get("backend")}
-                for c in candidatos
-            ],
-        },
+        "deteccao": _bloco_deteccao(cls, fp_raio_m),
         "arquivos": arquivos or ["pose.csv", "range_down.csv", "status.log"],
     }
-    return manifest
