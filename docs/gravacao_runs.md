@@ -10,20 +10,44 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 | --- | --- | --- |
 | `v2_run_recorder` | `ros2_ws/src/v2_vlm_drone/v2_vlm_drone/v2_run_recorder.py` | Nó observador: assina `/v2/status`, `/mavros/local_position/pose`, `/drone/range_down` e `/clock` (se houver). Abre o run no evento `started`, fecha em `finished`/`error`. |
 | `run_manifest.py` | mesmo pacote | Lógica pura (sem ROS) que monta o `manifest.json`; testada em `tests/test_run_manifest.py`. |
-| ground truth | `apps/isaac_app/standalone/main.py` → `runs/ground_truth/ground_truth_<seed>.json` | Posições reais das vítimas (`/World/Victims/*`) e das pessoas estáticas, gravadas ao montar o cenário. Pessoas animadas (IRA) só entram como contagem. |
+| ground truth | `apps/isaac_app/standalone/main.py` + `v2_vlm_drone/ground_truth.py` → `runs/ground_truth/ground_truth_<cenario>_<seed>.json` | Posições dos prims **efetivamente criados** (`/World/Victims/*`, `/World/People/*`), com `session_id`, `terrain`, `seed` efetiva e `spawn` (pedidas × criadas). Pessoas animadas (IRA) só entram como contagem (ver "Escopo de pontuação"). |
+| `run_recorder_core.py` | mesmo pacote | Ciclo de vida de um run sem ROS (abrir/fechar/invalidar); o nó `v2_run_recorder` é só a casca ROS. |
 | instrumentação do agente | `vlm_client.py` (chamadas/latências), `ros_tools.py` (`setpoints_clamped`), `v2_vlm_agent_node.py` (`started` com limites/modelo; `mission_stats` antes de `finished`) | Telemetria que o manifest consome. |
 | `scripts/v2_recorder.sh` | — | Launcher: `./scripts/v2_recorder.sh <campanha> <seed> <condicao>`. |
 
 ## Fluxo de uma execução
 
 1. Isaac sobe com `people.victims.seed = S` (deslizamento) ou `people.seed = S`
-   (plano) → grava `runs/ground_truth/ground_truth_S.json`.
+   (plano) → grava `runs/ground_truth/ground_truth_<cenario>_S.json`
+   (`<cenario>` = `world.terrain` ou `plano`; A e B com a mesma seed não colidem).
 2. PX4 → MAVROS → `./scripts/v2_recorder.sh c01_percepcao_hibrida S hibrido`.
 3. `./scripts/v2_agent.sh` e a tarefa em `/v2/task`.
 4. Ao `finished`/`error`: `runs/c01_percepcao_hibrida/run_NNN_S/` com
    `manifest.json`, `pose.csv` (5 Hz), `range_down.csv`, `status.log`
    (todos os eventos de `/v2/status`, um JSON por linha).
 5. Validar: `python3 ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c01_percepcao_hibrida --validar`.
+
+## Ground truth: proveniência (issue #32)
+
+- **Seed efetiva**: com vítimas configuradas vale `people.victims.seed` (default **7**,
+  o mesmo do RNG); senão `people.seed`. Sem nenhuma, o arquivo é `..._semseed.json` e o
+  recorder o recusa (defina a seed no `sim.yaml`).
+- **Sessão**: o app grava um marcador `completo=false` no *início* do boot e o snapshot
+  final (`completo=true`, `session_id`) no fim, com escrita atômica (tmp + rename). Um
+  snapshot de boot anterior com a mesma configuração é sobrescrito antes do spawn; um
+  boot que quebra no meio fica `completo=false`. Spawn com menos pessoas que o pedido
+  grava `spawn.incompleto=true` e `spawn.diagnostico`.
+- **Diretório** (igual nos dois processos): env `V2_GROUND_TRUTH_DIR` >
+  `world.ground_truth_dir` (relativo à raiz do projeto) > `runs/ground_truth`. Use
+  caminhos que o Windows (Isaac) e o WSL (recorder) enxerguem como o mesmo arquivo; ou
+  passe `-p ground_truth:=<arquivo>` ao recorder.
+- O recorder **relê e valida o arquivo em cada `started`** (seed, terreno, `completo`,
+  spawn). Falha de qualquer um → `valida=false`, `motivo_invalida="ground_truth: ..."`,
+  `sucesso=false` (falha de infraestrutura: excluída da c01, nunca pontuada pelo
+  autorrelato). O snapshot usado é copiado para `ground_truth.json` no run e a
+  proveniência vai em `config.ground_truth` (`session_id`, `seed`, `terrain`, `arquivo`).
+- Falha ao gravar o arquivo no app imprime `[ground_truth] ERRO` explícito (não derruba o
+  simulador); o recorder então invalida as runs por GT ausente.
 
 ## O que o manifest decide
 
@@ -33,8 +57,7 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
   **e** término por `complete_task`. `sucesso_agente` guarda o que o VLM
   declarou, para medir a divergência.
 - **Falso positivo** = confirmação a > 15 m de qualquer pessoa do ground
-  truth. Sem ground truth, `sem_ground_truth` conta e o sucesso cai no
-  critério do agente (marcado em `criterio`).
+  truth. Sem ground truth a run é inválida (ver acima), não cai no autorrelato.
 - **`termino`**: `complete_task` | `land_seguranca` (safe_abort) | `falha_decolagem` |
   `timeout_passos` | `sem_tool_call` | `timeout_tempo` | `erro`.
 - **Tempo**: parede sempre; se `/clock` publica, `t_missao_s` e

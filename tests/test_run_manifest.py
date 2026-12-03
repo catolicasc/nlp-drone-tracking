@@ -86,11 +86,17 @@ def test_falso_positivo_quando_longe_de_pessoa_real():
     assert m["resultado"]["sucesso_agente"] is True
 
 
-def test_sem_ground_truth_cai_no_criterio_do_agente():
+def test_sem_ground_truth_invalida_a_run_e_nao_usa_o_autorrelato():
+    """C2/C3: GT obrigatorio ausente = falha de infraestrutura (valida=false), sucesso nunca vem do agente."""
     m = _build(eventos_sucesso(), gt=None)
+    assert m["valida"] is False and "ground_truth: ausente" in m["motivo_invalida"]
     assert m["deteccao"]["sem_ground_truth"] == 1 and m["deteccao"]["pessoas_reais"] == 0
-    assert m["resultado"]["sucesso"] is True
-    assert m["resultado"]["criterio"].endswith("|sem_ground_truth")
+    assert m["resultado"]["sucesso"] is False and m["resultado"]["sucesso_agente"] is True
+    assert m["resultado"]["criterio"].endswith("|run_invalida")
+    m2 = _build(eventos_sucesso(), gt=None, gt_problema="seed do ground truth (3) difere da execucao (7)")
+    assert "difere da execucao" in m2["motivo_invalida"]
+    vazio = _build(eventos_sucesso(), gt={"seed": 7, "victims": [], "people_static": []})
+    assert vazio["valida"] is False and "sem pessoas" in vazio["motivo_invalida"]
 
 
 def test_termino_safe_abort_e_timeout_e_erro():

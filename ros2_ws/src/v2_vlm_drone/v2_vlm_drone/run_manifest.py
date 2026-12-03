@@ -150,6 +150,8 @@ def build_manifest(
     range_rows: list[dict[str, float]],
     ground_truth: dict[str, Any] | None,
     config: dict[str, Any],
+    gt_problema: str = "",
+    invalida_motivo: str = "",
     commit_tracking: str,
     t0_wall: float,
     t1_wall: float,
@@ -196,14 +198,25 @@ def build_manifest(
     fp = sum(1 for d in erros if d is not None and d > fp_raio_m)
     sem_gt = sum(1 for d in erros if d is None)
 
+    # Ground truth obrigatorio: sem ele (ausente, de outra seed/terreno/sessao, incompleto ou sem
+    # pessoas) a run e falha de INFRAESTRUTURA — excluida da c01, nunca pontuada pelo autorrelato.
+    motivos_invalida: list[str] = []
+    if invalida_motivo:
+        motivos_invalida.append(invalida_motivo)
+    if gt_problema:
+        motivos_invalida.append(f"ground_truth: {gt_problema}")
+    elif ground_truth is None:
+        motivos_invalida.append("ground_truth: ausente")
+    elif not pessoas:
+        motivos_invalida.append("ground_truth: sem pessoas estaticas (vitimas/people_static vazios)")
+
     sucesso_agente = bool(finished.get("success", False))
     # criterio do protocolo c01: confirmacao a <= fp_raio_m de pessoa real E complete_task no orcamento
     sucesso = bool(termino == "complete_task" and verdadeiras >= 1)
     criterio = f"confirmacao_a_<={fp_raio_m:g}m_de_pessoa_real_e_complete_task_em_{max_steps or 'N'}_passos"
-    if not pessoas:
-        # sem ground truth nao da para julgar FP: cai no criterio do agente e marca
-        sucesso = bool(sucesso_agente and termino == "complete_task" and confirmacoes)
-        criterio += "|sem_ground_truth"
+    if motivos_invalida:
+        sucesso = False
+        criterio += "|run_invalida"
 
     t_missao = round(t1_wall - t0_wall, 2)
     usa_sim = t0_sim is not None and t1_sim is not None and t1_sim > t0_sim
@@ -218,8 +231,8 @@ def build_manifest(
         "campanha": campanha,
         "run": run,
         "seed": int(seed),
-        "valida": True,
-        "motivo_invalida": "",
+        "valida": not motivos_invalida,
+        "motivo_invalida": "; ".join(motivos_invalida),
         "inicio": iso_local(t0_wall),
         "fim": iso_local(t1_wall),
         "commit_tracking": commit_tracking,

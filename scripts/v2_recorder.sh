@@ -7,8 +7,9 @@
 #
 # Suba antes do agente (ou em paralelo): ele so comeca a gravar no evento
 # `started` de /v2/status e fecha o run em `finished`/`error`. O ground truth
-# das pessoas vem de runs/ground_truth/ground_truth_<seed>.json, gravado pelo
-# app Isaac ao montar o cenario (apps/isaac_app/standalone/main.py).
+# das pessoas vem de runs/ground_truth/ground_truth_<cenario>_<seed>.json, gravado pelo
+# app Isaac ao montar o cenario (apps/isaac_app/standalone/main.py) e RELIDO E VALIDADO
+# (seed, terreno, boot completo) pelo recorder em cada `started`; sem ele a run sai invalida.
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$PROJECT_ROOT/scripts/lib/env.sh"
@@ -25,8 +26,10 @@ if ! ros2 pkg prefix v2_vlm_drone >/dev/null 2>&1; then
   exit 1
 fi
 
-GT="$PROJECT_ROOT/runs/ground_truth/ground_truth_${SEED}.json"
-[ -f "$GT" ] || echo "Aviso: $GT não existe (suba o Isaac com people.victims.seed=$SEED); FP ficará sem ground truth." >&2
+GT_DIR="${V2_GROUND_TRUTH_DIR:-$PROJECT_ROOT/runs/ground_truth}"
+ls "$GT_DIR"/ground_truth_*_"${SEED}".json >/dev/null 2>&1 || {
+  echo "Aviso: nenhum ground_truth_*_${SEED}.json em $GT_DIR (suba o Isaac com people.victims.seed=$SEED / people.seed=$SEED); a run sairá inválida sem ele." >&2
+}
 
 echo "==> v2_run_recorder: campanha=$CAMPANHA seed=$SEED condicao=$CONDICAO"
 echo "    runs em $PROJECT_ROOT/runs/$CAMPANHA"
