@@ -208,6 +208,34 @@ def _agregar(campanha: Path, *args: str):
     return subprocess.run([sys.executable, "-X", "utf8", str(script), str(campanha), *args], capture_output=True, text=True, encoding="utf-8")
 
 
+def test_campos_aditivos_da_66_no_manifest_e_validados_pelo_agregador(tmp_path):
+    """#66: `config.ground_truth.problema` e `config.yolo_conf_min` saem do builder e o agregador os valida."""
+    ok = _build(eventos_sucesso())
+    assert ok["config"]["ground_truth"]["problema"] == "" and ok["config"]["yolo_conf_min"] == rm.CONF_MIN_C01
+    ruim = _build(eventos_sucesso(), gt_problema="sessao desatualizada")
+    assert ruim["valida"] is False and ruim["config"]["ground_truth"]["problema"] == "sessao desatualizada"
+    assert "ground_truth: sessao desatualizada" in ruim["motivo_invalida"]
+    piloto = _build(eventos_sucesso(), yolo_conf_min=None)
+    assert piloto["config"]["yolo_conf_min"] is None
+    # o `config.ground_truth` do recorder (proveniencia) continua ao lado do problema
+    com_prov = rm.build_manifest(
+        campanha="c", run="run_001_7", seed=7, condicao="hibrido", eventos=eventos_sucesso(), pose_rows=POSES,
+        range_rows=RANGES, ground_truth=GT, config={"ground_truth": {"session_id": "s1", "seed": 7}},
+        commit_tracking="abc", t0_wall=T0, t1_wall=T0 + 53, t0_sim=0.0, t1_sim=53.0, clock=CLOCK_SIM_OK)
+    assert com_prov["config"]["ground_truth"] == {"session_id": "s1", "seed": 7, "problema": ""}
+    camp = tmp_path / "c00_piloto"
+    for nome, m in (("run_001_7", ok), ("run_002_7", ruim), ("run_003_7", piloto)):
+        (camp / nome).mkdir(parents=True)
+        (camp / nome / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    assert out.returncode == 0, out.stdout + out.stderr
+    adulterado = json.loads(json.dumps(ruim))
+    adulterado["valida"], adulterado["motivo_invalida"] = True, ""                      # problema sem a run invalida
+    (camp / "run_002_7" / "manifest.json").write_text(json.dumps(adulterado, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    assert out.returncode != 0 and "ground_truth.problema" in out.stdout + out.stderr
+
+
 def test_manifest_valida_no_agregar_runs(tmp_path):
     """Criterio de pronto da issue #4: agregar_runs.py --validar le a execucao sem erro."""
     camp = tmp_path / "c00_piloto"

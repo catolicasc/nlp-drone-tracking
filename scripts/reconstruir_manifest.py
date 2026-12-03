@@ -7,7 +7,10 @@ Entradas (todas dentro do diretorio da run, que NUNCA e alterado alem do manifes
   pose.csv          trajetoria
   range_down.csv    AGL (opcional)
   manifest.json     (opcional) manifest anterior: so a configuracao que o status.log nao guarda
-                    (`config`, `commit_tracking`, `condicao`, qualidade do /clock) e reaproveitada
+                    (`config`, `commit_tracking`, `condicao`, qualidade do /clock) e reaproveitada;
+                    `config.ground_truth.problema` e `config.yolo_conf_min` (#66) sao LIDOS dele; manifest anterior
+                    a #66 sem os campos: problema do GT pelo prefixo de `motivo_invalida`, piso = padrao do
+                    protocolo (ou --yolo-conf-min); a origem de cada um fica em `config.reconstrucao`
 
 A pontuacao e a validade vem SEMPRE de `run_manifest.build_manifest`, a mesma funcao do recorder:
 reconstruir apos uma correcao de regra (ex.: #62, VLM indisponivel invalida a run) e reaplicar a regra
@@ -22,7 +25,6 @@ Uso:
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import shutil
 import sys
@@ -34,53 +36,31 @@ _RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone.run_manifest import (  # noqa: E402
-    CLOCK_CHAVE_SEM_TELEMETRIA, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest,
+    CLOCK_CHAVE_SEM_TELEMETRIA, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, seed_do_run,
+)
+from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run tem UM parser, ao lado do escritor)
+    CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, CLOCK_CAMPOS, CLOCK_SEM_MENSAGENS, FormatoRunErro,
+    ler_pose_csv, ler_range_csv, ler_status_log,
 )
 
 BACKUP = "manifest.anterior.json"
 PREFIXO_MOTIVO_GT = "ground_truth: "  # motivo que o recorder decide ANTES do builder (sessao do GT) e que o disco nao guarda
-CLOCK_SEM_TELEMETRIA = {"mensagens": 0, "regressoes": 0, "congelado_s": None, "pausa_max_s": 0.0}
 
 
 class ReconstrucaoErro(RuntimeError):
     pass
 
 
-def ler_eventos(status_log: Path) -> list[dict[str, Any]]:
-    eventos: list[dict[str, Any]] = []
-    for n, linha in enumerate(status_log.read_text(encoding="utf-8").splitlines(), 1):
-        if not linha.strip():
-            continue
-        try:
-            ev = json.loads(linha)
-        except json.JSONDecodeError as exc:
-            raise ReconstrucaoErro(f"{status_log.name}:{n}: JSON invalido ({exc})") from exc
-        if isinstance(ev, dict):
-            eventos.append(ev)
-    return eventos
-
-
-def _num(valor: str | None) -> float | None:
+def _lendo(leitor, caminho: Path) -> list[dict[str, Any]]:
+    """Chama um `ler_*` do core e traduz o erro de formato (arquivo e linha) para `ReconstrucaoErro`."""
     try:
-        return float(valor) if valor is not None and valor.strip() != "" else None
-    except ValueError:
-        return None
+        return leitor(caminho)
+    except FormatoRunErro as exc:
+        raise ReconstrucaoErro(str(exc)) from exc
 
 
-def ler_pose(pose_csv: Path) -> list[dict[str, Any]]:
-    with pose_csv.open(encoding="utf-8", newline="") as f:
-        return [
-            {"t_s": _num(r["t_s"]), "t_sim_s": _num(r.get("t_sim_s")),
-             "x": float(r["x"]), "y": float(r["y"]), "z": float(r["z"])}
-            for r in csv.DictReader(f)
-        ]
-
-
-def ler_range(range_csv: Path) -> list[dict[str, Any]]:
-    if not range_csv.is_file():
-        return []
-    with range_csv.open(encoding="utf-8", newline="") as f:
-        return [{"t_s": _num(r["t_s"]), "range": _num(r.get("range_m"))} for r in csv.DictReader(f)]
+def ler_eventos(status_log: Path) -> list[dict[str, Any]]:
+    return _lendo(ler_status_log, status_log)
 
 
 def _carimbos(eventos: list[dict[str, Any]]) -> dict[str, Any]:
@@ -90,23 +70,50 @@ def _carimbos(eventos: list[dict[str, Any]]) -> dict[str, Any]:
     if started is None or terminal is None:
         raise ReconstrucaoErro("status.log sem `started` ou sem evento terminal (finished/error)")
     for ev, nome in ((started, "started"), (terminal, "terminal")):
-        if not isinstance(ev.get("_t"), (int, float)):
-            raise ReconstrucaoErro(f"evento {nome} sem carimbo `_t`")
+        if not isinstance(ev.get(CARIMBO_PAREDE), (int, float)):
+            raise ReconstrucaoErro(f"evento {nome} sem carimbo `{CARIMBO_PAREDE}`")
     return {
-        "t0_wall": float(started["_t"]), "t1_wall": float(terminal["_t"]),
-        "t0_mono": started.get("_m"), "t1_mono": terminal.get("_m"),
-        "t0_sim": started.get("_ts"), "t1_sim": terminal.get("_ts"),
+        "t0_wall": float(started[CARIMBO_PAREDE]), "t1_wall": float(terminal[CARIMBO_PAREDE]),
+        "t0_mono": started.get(CARIMBO_MONOTONICO), "t1_mono": terminal.get(CARIMBO_MONOTONICO),
+        "t0_sim": started.get(CARIMBO_SIM), "t1_sim": terminal.get(CARIMBO_SIM),
     }
 
 
+DO_MANIFEST: Any = object()  # `yolo_conf_min` nao informado: vem do manifest anterior (ou do padrao do protocolo)
+
+
+def _problema_do_gt(antigo: dict[str, Any]) -> tuple[str, str]:
+    """(texto, origem) da validade do GT decidida pelo recorder antes do builder. Manifest da #66 em diante:
+    `config.ground_truth.problema`. Anterior: prefixo `ground_truth: ` de `motivo_invalida` (a validade do GT
+    nao pode se perder na reescrita)."""
+    gt_cfg = (antigo.get("config") or {}).get("ground_truth")
+    if isinstance(gt_cfg, dict) and "problema" in gt_cfg:
+        return str(gt_cfg["problema"] or ""), "manifest_anterior"
+    legado = next((m[len(PREFIXO_MOTIVO_GT):] for m in str(antigo.get("motivo_invalida") or "").split("; ")
+                   if m.startswith(PREFIXO_MOTIVO_GT)), "")
+    return legado, "motivo_invalida"
+
+
+def _piso_yolo(antigo: dict[str, Any], argumento: Any) -> tuple[float | None, str]:
+    """(piso, origem) de `yolo_conf_min`: o argumento (explicito, 0/None = sem piso) vence; senao `config.yolo_conf_min`
+    do manifest anterior (`null` = sem piso); manifest anterior a #66: o padrao do protocolo c01."""
+    if argumento is not DO_MANIFEST:
+        return (float(argumento) or None) if argumento is not None else None, "argumento"
+    cfg = antigo.get("config") or {}
+    if "yolo_conf_min" in cfg:
+        return (float(cfg["yolo_conf_min"]) if cfg["yolo_conf_min"] is not None else None), "manifest_anterior"
+    return CONF_MIN_C01, "padrao_protocolo"
+
+
 def reconstruir(
-    run_dir: Path, *, yolo_conf_min: float | None = CONF_MIN_C01, fp_raio_m: float | None = None,
+    run_dir: Path, *, yolo_conf_min: Any = DO_MANIFEST, fp_raio_m: float | None = None,
     orcamento_s: float | None = None, condicao: str | None = None,
 ) -> dict[str, Any]:
     """Monta o manifest da run em `run_dir` (nao grava nada).
 
     `condicao` vem do manifest anterior, do evento `started` ou deste argumento; sem nenhuma das tres a
-    reconstrucao falha (nao ha como adivinha-la do `perception_mode`: `varredura_fixa` tambem e `yolo_only`)."""
+    reconstrucao falha (nao ha como adivinha-la do `perception_mode`: `varredura_fixa` tambem e `yolo_only`).
+    `yolo_conf_min` e `config.ground_truth.problema` vem do manifest anterior (ver o docstring do modulo)."""
     run_dir = Path(run_dir)
     eventos = ler_eventos(run_dir / "status.log")
     antigo: dict[str, Any] = {}
@@ -121,25 +128,30 @@ def reconstruir(
     clock = config.get("clock") if isinstance(config.get("clock"), dict) else None
     origem_clock = "manifest_anterior" if clock else "sem_telemetria"
     if clock:
-        clock = {k: clock.get(k) for k in CLOCK_SEM_TELEMETRIA}
+        clock = {k: clock.get(k) for k in CLOCK_CAMPOS}
     else:  # sem a telemetria original nao da para verificar o /clock: o scorer o declara indeterminado
-        clock = {**CLOCK_SEM_TELEMETRIA, CLOCK_CHAVE_SEM_TELEMETRIA: True}
+        clock = {**CLOCK_SEM_MENSAGENS, CLOCK_CHAVE_SEM_TELEMETRIA: True}
     config.pop("clock", None)  # o builder recompoe `config.clock` a partir de `clock` + problema
+    gt_problema, gt_problema_de = _problema_do_gt(antigo)
+    piso, piso_de = _piso_yolo(antigo, yolo_conf_min)
     config["reconstrucao"] = {
         "script": "scripts/reconstruir_manifest.py",
         "em": datetime.now().astimezone().isoformat(timespec="seconds"),
         "config_de": "manifest_anterior" if antigo else "started",
         "clock_de": origem_clock,
+        "gt_problema_de": gt_problema_de,
+        "yolo_conf_min_de": piso_de,
     }
     terminal = next(e for e in reversed(eventos) if e.get("event") in ("finished", "error"))
     nome_condicao = str(antigo.get("condicao") or started.get("condicao") or condicao or "")
     if not nome_condicao:
         raise ReconstrucaoErro("condicao desconhecida: sem manifest anterior nem `condicao` em started; passe --condicao")
-    gt_problema = next((m[len(PREFIXO_MOTIVO_GT):] for m in str(antigo.get("motivo_invalida") or "").split("; ")
-                        if m.startswith(PREFIXO_MOTIVO_GT)), "")  # a validade do GT nao pode se perder na reescrita
     seed = antigo.get("seed")
     if seed is None:
-        seed = int(run_dir.name.rsplit("_", 1)[-1])
+        try:
+            seed = seed_do_run(run_dir.name)
+        except ValueError as exc:
+            raise ReconstrucaoErro(f"seed desconhecida: sem manifest anterior e {exc}") from exc
     arquivos = antigo.get("arquivos") or [n for n in ("pose.csv", "range_down.csv", "status.log", "ground_truth.json")
                                            if (run_dir / n).is_file()]
     return build_manifest(
@@ -148,8 +160,8 @@ def reconstruir(
         seed=int(seed),
         condicao=nome_condicao,
         eventos=eventos,
-        pose_rows=ler_pose(run_dir / "pose.csv"),
-        range_rows=ler_range(run_dir / "range_down.csv"),
+        pose_rows=_lendo(ler_pose_csv, run_dir / "pose.csv"),
+        range_rows=_lendo(ler_range_csv, run_dir / "range_down.csv"),
         ground_truth=gt,
         config=config,
         commit_tracking=str(antigo.get("commit_tracking") or ""),
@@ -158,7 +170,7 @@ def reconstruir(
         clock=clock,
         fp_raio_m=float(fp_raio_m if fp_raio_m is not None else (antigo.get("deteccao") or {}).get("raio_fp_m", 15.0)),
         orcamento_s=float(orcamento_s if orcamento_s is not None else config.get("orcamento_s", ORCAMENTO_S_C01)),
-        yolo_conf_min=yolo_conf_min,
+        yolo_conf_min=piso,
         arquivos=arquivos,
         **t,
     )
@@ -186,14 +198,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--saida", type=Path, help="grava aqui em vez de <run>/manifest.json (so com 1 run)")
     ap.add_argument("--dry-run", action="store_true", help="nao grava; imprime o resumo")
     ap.add_argument("--condicao", help="condicao da run quando nao ha manifest anterior (ex. vlm_only, hibrido, yolo_only)")
-    ap.add_argument("--yolo-conf-min", type=float, default=CONF_MIN_C01, help="piso do protocolo (0 = pilotos)")
+    ap.add_argument("--yolo-conf-min", type=float, default=DO_MANIFEST,
+                    help="piso do protocolo (0 = pilotos); sem a opcao: `config.yolo_conf_min` do manifest anterior "
+                         f"(manifest anterior a #66: {CONF_MIN_C01:g})")
     args = ap.parse_args(argv)
     if args.saida and len(args.run_dir) != 1:
         ap.error("--saida exige exatamente uma run")
     codigo = 0
     for rd in args.run_dir:
         try:
-            m = reconstruir(rd, yolo_conf_min=args.yolo_conf_min or None, condicao=args.condicao)
+            m = reconstruir(rd, yolo_conf_min=args.yolo_conf_min, condicao=args.condicao)
         except (ReconstrucaoErro, OSError, KeyError, ValueError) as exc:
             print(f"[reconstruir_manifest] {rd}: ERRO {exc}", file=sys.stderr)
             codigo = 1

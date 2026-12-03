@@ -609,6 +609,29 @@ def test_guarda_reproduz_a_selecao_do_loader_do_ira_primeiro_arquivo_por_subpast
     assert sp.ira_first_asset(pasta, [("t.png", False), ("sub.usd", True)]) is None
 
 
+def test_guarda_reproduz_a_selecao_de_subpastas_da_raiz_do_ira():
+    """#66 (adendo do Codex, #41 rodada 5): `_get_subdirectories` do IRA so considera entradas com CAN_HAVE_CHILDREN e
+    descarta nomes iniciados por ponto; arquivos soltos e pastas ocultas na raiz nao podem bloquear o boot."""
+    raiz = "https://cdn/Isaac/People/Characters"
+    nomes = ["F_Medical_01.usd"]
+    catalogo = {
+        raiz: [("F_Medical_01/", True), (".hidden/", True), ("solto.usda", False), ("original_female/", True)],
+        raiz + "/F_Medical_01": [("F_Medical_01.usd", False), ("F_Medical_01.usda", False)],
+        raiz + "/.hidden": [("F_Medical_01.usda", False)],      # o IRA nunca lista esta pasta
+        raiz + "/original_female": [("female.usd", False)],
+    }
+    assert sp.ira_subfolders(catalogo[raiz]) == ["F_Medical_01", "original_female"]
+    urls = sp.ira_selected_assets(raiz + "/", catalogo.__getitem__)
+    assert urls == [raiz + "/F_Medical_01/F_Medical_01.usd", raiz + "/original_female/female.usd"]
+    assert sp.needle_collisions(urls, nomes) == []                                      # `.hidden/F_Medical_01.usda` nao bloqueia
+    # controle negativo: sem o filtro da raiz (todas as entradas) a pasta oculta bloquearia, e e o que o adendo corrige
+    todas = [raiz + "/.hidden/F_Medical_01.usda"]
+    assert sp.needle_collisions(todas, nomes) == todas
+    # uma subpasta valida cujo primeiro asset e o `.usda` continua bloqueando
+    catalogo[raiz + "/F_Medical_01"] = [("F_Medical_01.usda", False), ("F_Medical_01.usd", False)]
+    assert sp.needle_collisions(sp.ira_selected_assets(raiz, catalogo.__getitem__), nomes) == [raiz + "/F_Medical_01/F_Medical_01.usda"]
+
+
 # ----------------------------------------------------- item 5: seed nula nao lanca TypeError
 def test_victims_seed_nula_usa_o_mesmo_default_no_planejador_e_no_gt():
     gt, _ = _gt_module()

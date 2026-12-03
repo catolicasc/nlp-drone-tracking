@@ -496,7 +496,7 @@ def test_people_seed_ausente_no_cenario_b_e_erro_de_configuracao():
     assert any("configuracao:" in d for d in p["spawn"]["diagnostico"])
     src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
     assert src.index("_gt.erro_de_configuracao(") < src.index("simulation_app = SimulationApp(")
-    assert "SystemExit(2)" in src
+    assert "_fatal_boot(" in src                                      # aborta por boot_markers.fatal() (#66), nao por texto de log
 
 
 # ------------------------------------------------------------------- #54 item 1: sessao canonica obrigatoria
@@ -520,7 +520,7 @@ def test_falha_ao_publicar_ou_remover_o_marcador_aborta_o_boot(tmp_path, monkeyp
 
 def test_main_aborta_o_boot_quando_o_marcador_nao_publica():
     src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
-    assert "publicar_sessao_obrigatoria" in src and "except _gt.SessaoGtErro" in src and "raise SystemExit(2)" in src
+    assert "publicar_sessao_obrigatoria" in src and "except _gt.SessaoGtErro" in src and "_fatal_boot(" in src
 
 
 def test_gt_explicito_com_par_antigo_ao_lado_nao_vale_com_marcador_canonico_pendente(tmp_path):

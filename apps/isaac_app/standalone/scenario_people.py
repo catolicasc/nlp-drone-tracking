@@ -143,6 +143,27 @@ def ira_first_asset(folder_url: str, entries: Sequence[tuple[str, bool]]) -> str
     return None
 
 
+def ira_subfolders(entries: Sequence[tuple[str, bool]]) -> list[str]:
+    """Reproduz `_get_subdirectories` do IRA 1.7.10 (`base_loader.py` ~252-266) sobre a RAIZ de `Characters`: so as
+    entradas que podem ter filhos (`CAN_HAVE_CHILDREN`) e cujo nome NAO comeca com ponto; arquivos soltos e pastas
+    ocultas (`.hidden/`) nao entram. `entries` = pares `(relative_path, e_diretorio)` na ordem da listagem."""
+    nomes = (n.strip("/") for n, e_dir in entries if e_dir)
+    return [n for n in nomes if n and not n.startswith(".")]
+
+
+def ira_selected_assets(root_url: str, listar: Callable[[str], Sequence[tuple[str, bool]]]) -> list[str]:
+    """Os assets que o IRA realmente sorteia: um por subpasta valida da raiz (`ira_subfolders`), o primeiro
+    `.usd`/`.usda` dela (`ira_first_asset`). `listar(url)` devolve `(relative_path, e_diretorio)` na ordem do
+    `omni.client`; so a guarda do app passa o listador real (esta funcao e pura)."""
+    raiz = root_url.rstrip("/")
+    urls: list[str] = []
+    for pasta in ira_subfolders(listar(raiz)):
+        escolhido = ira_first_asset(f"{raiz}/{pasta}", listar(f"{raiz}/{pasta}"))
+        if escolhido:
+            urls.append(escolhido)
+    return urls
+
+
 def needle_collisions(urls: Sequence[str], names: Sequence[str]) -> list[str]:
     """`urls` = os assets que o IRA realmente seleciona (um por subpasta, ver `ira_first_asset`). Candidatos ELEGIVEIS que o filtro `agulha in url` excluiria SEM serem o asset exato pedido (ex.: a
     agulha `/F_Medical_01.usd` casa com `.../F_Medical_01.usda`, que o IRA tambem sorteia). Como o filtro do IRA

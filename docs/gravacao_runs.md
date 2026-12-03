@@ -130,7 +130,12 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
   Falha de qualquer um → `valida=false`, `motivo_invalida="ground_truth: ..."`,
   `sucesso=false` (falha de infraestrutura: excluída da c01, nunca pontuada pelo
   autorrelato). O snapshot usado é copiado para `ground_truth.json` no run e a
-  proveniência vai em `config.ground_truth` (`session_id`, `seed`, `terrain`, `arquivo`).
+  proveniência vai em `config.ground_truth` (`session_id`, `seed`, `terrain`, `arquivo`) e, **aditivo (#66)**, o
+  problema que o recorder decidiu antes do builder em `config.ground_truth.problema` (str; `""` se o GT valeu,
+  senão o texto que aparece em `motivo_invalida` como `ground_truth: <problema>`); o piso do protocolo vai em
+  `config.yolo_conf_min` (float; `null` = checagem desligada, pilotos). Os dois existem para que
+  `scripts/reconstruir_manifest.py` reaplique a validade sem assumir valores (manifest anterior à #66: problema do GT
+  pelo prefixo de `motivo_invalida`, piso = 0,5; a origem fica em `config.reconstrucao.*_de`).
 - Falha ao gravar o **snapshot** do GT no app imprime `[ground_truth] ERRO` explícito (não derruba o
   simulador); o recorder então invalida as runs por GT ausente. (Falha no marcador da **sessão** é outra
   coisa: aborta o boot, ver acima.)
@@ -242,7 +247,8 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   /degradado em B (#32, #47); `/clock` visto mas
   regressivo, congelado ou sem avanço (duração/TTD/orçamento indeterminados na base
   simulada); `yolo_conf` efetivo < `yolo_conf_min` (0,5 do protocolo) ou não registrado
-  em `started` (use `-p yolo_conf_min:=0.0` no recorder só em pilotos); recorder encerrado
+  em `started` (use `-p yolo_conf_min:=0.0` no recorder só em pilotos; o valor usado fica em
+  `config.yolo_conf_min`, #66); recorder encerrado
   antes de `finished`.
 - **Tempo** (campos com base explícita): `config.tempo_base` = `simulacao(/clock)` |
   `parede` (nunca houve `/clock`) | `indeterminado`. `resultado.t_missao_s` e

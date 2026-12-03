@@ -16,6 +16,7 @@ pytest.importorskip("rclpy")
 pytest.importorskip("mavros_msgs")
 
 from v2_vlm_drone import run_manifest as rm  # noqa: E402
+from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM, ERROS_TIPO  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.v2_vlm_agent_node import V2VlmAgentNode  # noqa: E402
 from v2_vlm_drone.vlm_client import (  # noqa: E402
@@ -178,7 +179,7 @@ def test_vlm_indisponivel_encerra_com_erro_tipo_infra_vlm_tenta_safe_abort_e_a_r
     ev = node.eventos
     assert [e["event"] for e in ev][-3:] == ["tool_result", "mission_stats", "error"]
     erro = ev[-1]
-    assert erro["erro_tipo"] == "infra_vlm" and erro["vlm_tipo"] == "http_503" and erro["success"] is False
+    assert erro["erro_tipo"] == ERRO_TIPO_INFRA_VLM and erro["erro_tipo"] in ERROS_TIPO and erro["vlm_tipo"] == "http_503" and erro["success"] is False
     assert [n for n, _ in tools.chamadas if n == "safe_abort"] == ["safe_abort"]
     assert "http_503" in dict(tools.chamadas)["safe_abort"]["reason"]
     assert ev[-3]["tool"] == "safe_abort"
@@ -197,7 +198,7 @@ def test_vlm_indisponivel_encerra_mesmo_se_o_safe_abort_falhar():
 
     node = _no(VlmFalso([VlmIndisponivelError("x", "timeout")]), ToolsSemAbort())
     node._run_task("procure pessoas")
-    assert node.eventos[-1]["event"] == "error" and node.eventos[-1]["erro_tipo"] == "infra_vlm"
+    assert node.eventos[-1]["event"] == "error" and node.eventos[-1]["erro_tipo"] == ERRO_TIPO_INFRA_VLM
     abort = next(e for e in node.eventos if e.get("tool") == "safe_abort")
     assert json.loads(abort["result"])["ok"] is False
 
@@ -248,7 +249,7 @@ def test_503_com_texto_de_compatibilidade_nao_aciona_o_modo_json_e_segue_o_camin
     node = _no(vlm, ToolsFalsas())
     node._run_task("procure pessoas")
     assert not any(e["event"] == "tool_mode" for e in node.eventos)
-    assert node.eventos[-1]["erro_tipo"] == "infra_vlm" and vlm.roteiro  # a 2a resposta nunca foi pedida
+    assert node.eventos[-1]["erro_tipo"] == ERRO_TIPO_INFRA_VLM and vlm.roteiro  # a 2a resposta nunca foi pedida
 
 
 def test_4xx_de_requisicao_sem_tools_ainda_troca_para_o_modo_json():

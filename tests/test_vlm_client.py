@@ -17,8 +17,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
+from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM  # noqa: E402
 from v2_vlm_drone.vlm_client import (  # noqa: E402
-    ERRO_TIPO_INFRA_VLM, PrazoMissaoExcedido, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
+    DESFECHO_TIMEOUT, DESFECHO_URL_ERROR, PrazoMissaoExcedido, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
     eh_desfecho_infra, redigir_segredos,
 )
 
@@ -474,6 +475,7 @@ def test_classificacao_de_desfechos_de_infra():
     assert all(eh_desfecho_infra(o) for o in ("http_500", "http_503", "http_599", "timeout", "url_error"))
     assert not any(eh_desfecho_infra(o) for o in ("ok", "http_429", "http_401", "http_400", "resposta_nao_json", "http_5", "http_5xx"))
     assert ERRO_TIPO_INFRA_VLM == "infra_vlm"
+    assert eh_desfecho_infra(DESFECHO_TIMEOUT) and eh_desfecho_infra(DESFECHO_URL_ERROR)
 
 
 def test_from_env_le_retentativas_de_infra(env):

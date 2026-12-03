@@ -33,7 +33,7 @@ MAX_LINHAS_MODULO = 1800
 # R1 — núcleo puro: lógica testável sem ROS, Isaac ou detector.
 NUCLEO_PURO = {
     "baseline.py", "frame_pose.py", "ground_truth.py", "run_manifest.py", "run_recorder_core.py",
-    "memory.py", "waits.py", "tool_defs.py", "vlm_client.py",
+    "memory.py", "waits.py", "tool_defs.py", "vlm_client.py", "status_events.py",
 }
 # Adaptadores de mensagens ROS (tipos de msg permitidos; rclpy/Isaac/detector não).
 ADAPTADOR_MSGS = {"image_utils.py", "evidence.py"}
@@ -43,7 +43,7 @@ PROIBIDOS_NO_NUCLEO = ("rclpy", "std_msgs", "sensor_msgs", "geometry_msgs", "mav
 # R2 — contratos que o app Isaac PODE importar do pacote ROS (fonte única de seeds/sessão do GT; issues #32/#54).
 CONTRATOS_COMPARTILHADOS = {"v2_vlm_drone.ground_truth"}
 # R3 — app Isaac: módulos de plano/config/tempo são puros (testados sem Isaac).
-APP_PURO = {"scenario_people.py", "config_loader.py", "sim_timing.py", "clock.py"}
+APP_PURO = {"scenario_people.py", "config_loader.py", "sim_timing.py", "clock.py", "boot_markers.py"}
 PROIBIDOS_NO_APP_PURO = ("omni", "pxr", "isaacsim", "carb")
 # R4 — cascas ROS: sem print.
 CASCA_ROS = {"v2_vlm_agent_node.py", "v2_run_recorder.py", "v2_experiment_recorder.py", "yolo_person_node.py", "ros_tools.py"}

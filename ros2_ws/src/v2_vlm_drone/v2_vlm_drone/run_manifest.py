@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from .ground_truth import pessoas_alvo, problema_de_spawn
-from .vlm_client import ERRO_TIPO_INFRA_VLM, eh_desfecho_infra
+from .status_events import ERRO_TIPO_INFRA_VLM
+from .vlm_client import eh_desfecho_infra
 
 SCHEMA = 1
 TOOLS_DETECCAO = ("search_for_target", "scan_for_people", "detect_person_in_frame")
@@ -70,6 +71,14 @@ def proximo_run(campanha_dir: Path, seed: int) -> str:
                 except (IndexError, ValueError):
                     continue
     return f"run_{n + 1:03d}_{seed}"
+
+
+def seed_do_run(nome: str) -> int:
+    """Inverso de `proximo_run`: a seed de `run_NNN_<seed>` (ValueError se o nome nao segue o formato)."""
+    partes = str(nome).split("_")
+    if len(partes) != 3 or partes[0] != "run" or not partes[1].isdigit() or not partes[2].lstrip("-").isdigit():
+        raise ValueError(f"nome de run fora do formato run_NNN_<seed>: {nome!r}")
+    return int(partes[2])
 
 
 def _json_result(ev: dict[str, Any]) -> dict[str, Any]:
@@ -350,6 +359,15 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
 
 
 # ---------------------------------------------------------------- manifest
+def campos_de_validade(config: dict[str, Any], gt_problema: str, yolo_conf_min: float | None) -> dict[str, Any]:
+    """Decisoes de validade tomadas ANTES do builder e que o disco nao guarda (#66, achado 1 do guardiao):
+    `config.ground_truth.problema` (str, `""` se o GT valeu; texto que vira o motivo `ground_truth: ...`) e
+    `config.yolo_conf_min` (piso do protocolo; `null` = checagem desligada, pilotos). Campos ADITIVOS: a
+    reconstrucao (`scripts/reconstruir_manifest.py`) os le em vez de assumir."""
+    return {"ground_truth": {**(config.get("ground_truth") or {}), "problema": str(gt_problema or "")},
+            "yolo_conf_min": float(yolo_conf_min) if (yolo_conf_min is not None and math.isfinite(float(yolo_conf_min))) else None}
+
+
 def build_manifest(
     *,
     campanha: str,
@@ -537,6 +555,7 @@ def build_manifest(
         "commit_tracking": commit_tracking,
         "config": {
             **config,
+            **campos_de_validade(config, gt_problema, yolo_conf_min),
             "vlm_model": config.get("vlm_model") or started.get("model") or "",
             "yolo_model": config.get("yolo_model") or started.get("yolo_model") or "",
             "yolo_conf": started.get("yolo_conf"),

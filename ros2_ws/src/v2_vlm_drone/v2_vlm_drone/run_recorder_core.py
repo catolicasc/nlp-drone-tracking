@@ -18,6 +18,79 @@ from .run_manifest import CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, proximo
 
 CarregarGt = Callable[[], "tuple[dict[str, Any] | None, Path | None, str]"]
 
+# ---- formato do diretorio da run (issue #66, achado 6): escrito aqui e lido por `ler_*` abaixo, que e o unico
+# parser (reconstruir_manifest.py importa estas funcoes; nenhum outro modulo reimplementa o formato).
+POSE_CSV_CAMPOS = ("t_s", "t_sim_s", "x", "y", "z")            # cabecalho de pose.csv (= chaves de `pose_rows`)
+RANGE_CSV_CAMPOS = ("t_s", "range_m")                          # cabecalho de range_down.csv (`range_rows` usa "range")
+CLOCK_CAMPOS = ("mensagens", "regressoes", "congelado_s", "pausa_max_s")   # qualidade do /clock no manifest
+CLOCK_SEM_MENSAGENS = {"mensagens": 0, "regressoes": 0, "congelado_s": None, "pausa_max_s": 0.0}
+CARIMBO_PAREDE = "_t"          # carimbos que `on_status` acrescenta a cada evento do status.log
+CARIMBO_MONOTONICO = "_m"
+CARIMBO_SIM = "_ts"
+
+
+class FormatoRunErro(ValueError):
+    """Arquivo da run fora do formato escrito pelo recorder (a mensagem traz arquivo e linha)."""
+
+
+def _num_csv(valor: str | None, arquivo: Path, linha: int, campo: str, obrigatorio: bool = False) -> float | None:
+    """Converte uma celula do CSV; vazia = None (se opcional); texto nao numerico = FormatoRunErro (nunca None mudo)."""
+    if valor is None or valor.strip() == "":
+        if obrigatorio:
+            raise FormatoRunErro(f"{arquivo.name}:{linha}: campo `{campo}` vazio")
+        return None
+    try:
+        return float(valor)
+    except ValueError as exc:
+        raise FormatoRunErro(f"{arquivo.name}:{linha}: campo `{campo}` nao numerico ({valor!r})") from exc
+
+
+def _linhas_csv(arquivo: Path, obrigatorios: tuple[str, ...]):
+    """Linhas `(numero_da_linha, dict)`; exige as colunas `obrigatorios` (runs antigas sem `t_sim_s` continuam legiveis)."""
+    with Path(arquivo).open(encoding="utf-8", newline="") as f:
+        leitor = csv.DictReader(f)
+        faltam = [c for c in obrigatorios if c not in (leitor.fieldnames or ())]
+        if faltam:
+            raise FormatoRunErro(f"{Path(arquivo).name}:1: cabecalho sem a(s) coluna(s) {faltam}")
+        for linha in leitor:      # DictReader.line_num: a linha fisica do arquivo (cabecalho = 1)
+            yield leitor.line_num, linha
+
+
+def ler_pose_csv(path: Path) -> list[dict[str, Any]]:
+    """`pose.csv` -> as mesmas linhas de `RunRecorderCore.pose_rows`."""
+    path = Path(path)
+    return [
+        {"t_s": _num_csv(r["t_s"], path, n, "t_s", True), "t_sim_s": _num_csv(r.get("t_sim_s"), path, n, "t_sim_s"),
+         "x": _num_csv(r["x"], path, n, "x", True), "y": _num_csv(r["y"], path, n, "y", True),
+         "z": _num_csv(r["z"], path, n, "z", True)}
+        for n, r in _linhas_csv(path, tuple(c for c in POSE_CSV_CAMPOS if c != "t_sim_s"))
+    ]
+
+
+def ler_range_csv(path: Path) -> list[dict[str, Any]]:
+    """`range_down.csv` -> as mesmas linhas de `RunRecorderCore.range_rows` (`range` = coluna `range_m`); `[]` se ausente."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    return [{"t_s": _num_csv(r["t_s"], path, n, "t_s", True), "range": _num_csv(r["range_m"], path, n, "range_m")}
+            for n, r in _linhas_csv(path, RANGE_CSV_CAMPOS)]
+
+
+def ler_status_log(path: Path) -> list[dict[str, Any]]:
+    """`status.log` (um JSON por linha, com `_t`/`_m`/`_ts`) -> os mesmos eventos de `RunRecorderCore.eventos`."""
+    path = Path(path)
+    eventos: list[dict[str, Any]] = []
+    for n, linha in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not linha.strip():
+            continue
+        try:
+            ev = json.loads(linha)
+        except json.JSONDecodeError as exc:
+            raise FormatoRunErro(f"{path.name}:{n}: JSON invalido ({exc})") from exc
+        if isinstance(ev, dict):
+            eventos.append(ev)
+    return eventos
+
 
 class RunRecorderCore:
     def __init__(
@@ -105,7 +178,7 @@ class RunRecorderCore:
         }
         self.pose_rows.append(row)
         if self._pose_csv:
-            self._pose_csv.writerow([row["t_s"], row["t_sim_s"], row["x"], row["y"], row["z"]])
+            self._pose_csv.writerow([row[campo] for campo in POSE_CSV_CAMPOS])
 
     def on_range(self, rng: float, t_wall: float) -> None:
         if self.run_dir is None:
@@ -121,9 +194,9 @@ class RunRecorderCore:
         if not isinstance(ev, dict):
             return
         ev = dict(ev)
-        ev["_t"] = time.time() if t_wall is None else float(t_wall)
-        ev["_m"] = time.monotonic() if t_mono is None else float(t_mono)  # intervalos de parede
-        ev["_ts"] = self.sim_now  # tempo de simulacao na recepcao (None sem /clock)
+        ev[CARIMBO_PAREDE] = time.time() if t_wall is None else float(t_wall)
+        ev[CARIMBO_MONOTONICO] = time.monotonic() if t_mono is None else float(t_mono)  # intervalos de parede
+        ev[CARIMBO_SIM] = self.sim_now  # tempo de simulacao na recepcao (None sem /clock)
         kind = ev.get("event")
         mid = ev.get("mission_id")
         if kind == "started":
@@ -158,7 +231,7 @@ class RunRecorderCore:
         """Eventos que nao pertencem a nenhum run aberto: ficam em <campanha>/diagnostico.jsonl."""
         resumo = {k: ev[k] for k in ("event", "tool", "mission_id", "success", "summary", "error", "task") if k in ev}
         linha = {
-            "t": ev.get("_t"), "tipo": tipo, "run_aberto": self.run_dir.name if self.run_dir else None,
+            "t": ev.get(CARIMBO_PAREDE), "tipo": tipo, "run_aberto": self.run_dir.name if self.run_dir else None,
             "missao_aberta": self.mission_id, "evento": resumo,
         }
         self.diagnosticos.append(linha)
@@ -173,7 +246,8 @@ class RunRecorderCore:
         """Fecha o run aberto com um `error` sintetico incluido na MESMA trilha que o builder consome."""
         sint = {
             "event": "error", "error": motivo, "sintetico": True, "mission_id": self.mission_id,
-            "_t": ev.get("_t", time.time()), "_m": ev.get("_m", time.monotonic()), "_ts": self.sim_now,
+            CARIMBO_PAREDE: ev.get(CARIMBO_PAREDE, time.time()),
+            CARIMBO_MONOTONICO: ev.get(CARIMBO_MONOTONICO, time.monotonic()), CARIMBO_SIM: self.sim_now,
         }
         self._anexar(sint)
         return self._fechar_run(sint, invalida=motivo)
@@ -187,8 +261,8 @@ class RunRecorderCore:
         self.pose_rows = []
         self.range_rows = []
         self.mission_id = ev.get("mission_id")
-        self.t0_wall = float(ev["_t"])
-        self.t0_mono = float(ev["_m"])
+        self.t0_wall = float(ev[CARIMBO_PAREDE])
+        self.t0_mono = float(ev[CARIMBO_MONOTONICO])
         self.t0_sim = self.sim_now
         self._clk_msgs = 0
         self._clk_regress = 0
@@ -205,10 +279,10 @@ class RunRecorderCore:
         self._status_log = (self.run_dir / "status.log").open("w", encoding="utf-8")
         self._pose_f = (self.run_dir / "pose.csv").open("w", encoding="utf-8", newline="")
         self._pose_csv = csv.writer(self._pose_f)
-        self._pose_csv.writerow(["t_s", "t_sim_s", "x", "y", "z"])
+        self._pose_csv.writerow(POSE_CSV_CAMPOS)
         self._range_f = (self.run_dir / "range_down.csv").open("w", encoding="utf-8", newline="")
         self._range_csv = csv.writer(self._range_f)
-        self._range_csv.writerow(["t_s", "range_m"])
+        self._range_csv.writerow(RANGE_CSV_CAMPOS)
         self._log(f"run aberto: {self.run_dir}")
 
     def _fechar_arquivos(self) -> None:
@@ -220,13 +294,12 @@ class RunRecorderCore:
     def _fechar_run(self, ev: dict[str, Any], invalida: str = "") -> Path:
         assert self.run_dir is not None
         run_dir = self.run_dir
-        t1 = float(ev.get("_t", time.time()))
-        t1_mono = float(ev.get("_m", time.monotonic()))
+        t1 = float(ev.get(CARIMBO_PAREDE, time.time()))
+        t1_mono = float(ev.get(CARIMBO_MONOTONICO, time.monotonic()))
         congelado = None
         if self.sim_now is not None and self._clk_ultimo_avanco_mono is not None:
             congelado = max(t1_mono - self._clk_ultimo_avanco_mono, 0.0)   # bruto: o limite do scorer e inclusivo (#55 C10)
-        clock = {"mensagens": self._clk_msgs, "regressoes": self._clk_regress, "congelado_s": congelado,
-                 "pausa_max_s": self._clk_pausa_max_s}   # bruto, sem arredondar
+        clock = dict(zip(CLOCK_CAMPOS, (self._clk_msgs, self._clk_regress, congelado, self._clk_pausa_max_s)))   # bruto
         self._fechar_arquivos()
         arquivos = ["pose.csv", "range_down.csv", "status.log"]
         if self._gt is not None:
@@ -278,5 +351,5 @@ class RunRecorderCore:
         # valida/motivo gravados no manifest do PROPRIO run durante o fechamento (nada de reabrir
         # "o ultimo diretorio" por ordem de string: run_999 > run_1000 lexicalmente).
         self._encerrar_sintetico(
-            "recorder encerrado antes de finished", {"_t": time.time(), "_m": time.monotonic()}
+            "recorder encerrado antes de finished", {CARIMBO_PAREDE: time.time(), CARIMBO_MONOTONICO: time.monotonic()}
         )
