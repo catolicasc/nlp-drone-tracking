@@ -33,7 +33,7 @@ sensibilidade sem as caixas cujo pe esta cortado pela borda inferior.
 
 Pareamento confirmacao <-> evidencia: por CONFIRMACAO, nao por indice de lista. Manifest com chaves de pareamento
 (#86: `mission_id`, `frame_t_wall`, `frame_t_sim`, `evidencia` em cada `deteccao.confirmacoes[]`): a referencia e a
-da propria confirmacao, conferida contra o `mission_id` e o `frame_t_wall` do JSON da evidencia (sem `status.log`, sem
+da propria confirmacao, conferida contra o `mission_id`, o `frame_t_wall` e o `frame_t_sim` (tolerancia `TOL_FRAME_SIM_S`) do JSON da evidencia (sem `status.log`, sem
 `zip`). Manifest antigo (c01): a referencia vem do `status.log` da run (`run_manifest.extrair_confirmacoes`) e e
 conferida contra o manifest (tool, backend, confianca, lista de evidencias) e contra o JSON. Qualquer divergencia =
 `sem_projecao` daquela confirmacao (`pareamento_divergente`); manifest antigo sem `status.log` =
@@ -91,8 +91,9 @@ MOTIVO_CALIBRACAO = "calibracao_divergente"
 PREFIXO_CONFIG_ISAAC = "Config carregada: "     # linha do boot do Isaac com a config EFETIVAMENTE aplicada na cena
 ARQ_LOG_ISAAC = "isaac_seed{seed}.log"          # runs/<campanha>/logs/: um boot do Isaac por seed
 CONDICAO_TODAS = "todas"
-CHAVES_PAREAMENTO = ("mission_id", "frame_t_wall", "evidencia")   # `deteccao.confirmacoes[]` de #86 em diante
+CHAVES_PAREAMENTO = ("mission_id", "frame_t_wall", "frame_t_sim", "evidencia")   # `deteccao.confirmacoes[]` de #86 em diante
 TOL_FRAME_S = 1e-6       # `frame_t_wall` da evidencia x do status.log (mesmo float serializado)
+TOL_FRAME_SIM_S = 1e-6   # `frame_t_sim` da evidencia x da confirmacao (#87): mesmo float serializado, em s simulados
 
 COLUNAS = ["campanha", "run", "seed", "condicao", "idx_confirmacao", "backend", "classe_original", "dist_drone_m",
            "evidencia", "pareamento", "n_caixas", "caixas_multiplas", "alvo", "conf_caixa", "x1", "y1", "x2", "y2",
@@ -225,6 +226,8 @@ class Referencia:
     t_wall: float | None
     problema: str = ""
     mission_id: str | None = None      # so no manifest com chaves de pareamento (#86); None = usa o da run
+    confere_t_sim: bool = False        # manifest com chaves (#87): `frame_t_sim` (mesmo None) entra no pareamento
+    t_sim: float | None = None         # None com `confere_t_sim` = frame sem /clock: a evidencia tambem nao pode ter
 
 
 def _eventos_do_status_log(run_dir: Path) -> list[dict[str, Any]] | None:
@@ -266,7 +269,7 @@ def _mesma_confirmacao(c_manifest: Mapping[str, Any], c_log: Mapping[str, Any]) 
 
 
 def _com_chaves_de_pareamento(confirmacoes: Sequence[Any]) -> bool:
-    """Todas as confirmacoes do manifest carregam `mission_id`, `frame_t_wall` e `evidencia` (manifest de #86)."""
+    """Todas as confirmacoes do manifest carregam `mission_id`, `frame_t_wall`, `frame_t_sim` e `evidencia` (#86)."""
     return bool(confirmacoes) and all(isinstance(c, dict) and all(k in c for k in CHAVES_PAREAMENTO) for c in confirmacoes)
 
 
@@ -280,13 +283,16 @@ def _referencias_do_manifest(m: Mapping[str, Any]) -> list[Referencia]:
         return [Referencia(None, None, problema) for _ in confirmacoes]
     refs = []
     for c in confirmacoes:
-        t, mid = c["frame_t_wall"], c["mission_id"]
-        if isinstance(t, bool) or not isinstance(t, (int, float)):
+        t, mid, ts = c["frame_t_wall"], c["mission_id"], c["frame_t_sim"]
+        if ts is not None and (isinstance(ts, bool) or not isinstance(ts, (int, float))):
+            refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: frame_t_sim da confirmacao do manifest nao e numero"))
+        elif isinstance(t, bool) or not isinstance(t, (int, float)):
             refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: confirmacao do manifest sem frame_t_wall"))
         elif mid and m.get("mission_id") and str(mid) != str(m["mission_id"]):
             refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: mission_id da confirmacao ({mid}) != manifest ({m['mission_id']})"))
         else:
-            refs.append(Referencia(c["evidencia"], float(t), "", str(mid) if mid else None))
+            refs.append(Referencia(c["evidencia"], float(t), "", str(mid) if mid else None, True,
+                                   None if ts is None else float(ts)))
     return refs
 
 
@@ -323,6 +329,13 @@ def _conferir_evidencia(ev: Mapping[str, Any], ref: Referencia, mission_id: Any)
     t = ev.get("frame_t_wall")
     if not isinstance(t, (int, float)) or ref.t_wall is None or abs(float(t) - ref.t_wall) > TOL_FRAME_S:
         return f"{MOTIVO_PAREAMENTO}: frame_t_wall da evidencia ({t}) != do status.log ({ref.t_wall})"
+    if ref.confere_t_sim:
+        ts = ev.get("frame_t_sim")
+        if ref.t_sim is None:
+            if ts is not None:
+                return f"{MOTIVO_PAREAMENTO}: frame_t_sim da evidencia ({ts}) != da confirmacao (sem relogio simulado)"
+        elif isinstance(ts, bool) or not isinstance(ts, (int, float)) or abs(float(ts) - ref.t_sim) > TOL_FRAME_SIM_S:
+            return f"{MOTIVO_PAREAMENTO}: frame_t_sim da evidencia ({ts}) != da confirmacao ({ref.t_sim})"
     mission_id = ref.mission_id or mission_id
     if ev.get("mission_id") and mission_id and str(ev["mission_id"]) != str(mission_id):
         return f"{MOTIVO_PAREAMENTO}: mission_id da evidencia ({ev['mission_id']}) != da run ({mission_id})"
