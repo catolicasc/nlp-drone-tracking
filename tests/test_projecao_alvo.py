@@ -1,0 +1,235 @@
+"""projecao_alvo (issue #84): pinhole + raio pelo pe da caixa + interseccao com o heightmap. Puro, sem ROS."""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
+sys.path.insert(0, str(ROOT / "apps" / "isaac_app" / "standalone"))
+
+from v2_vlm_drone import projecao_alvo as pa  # noqa: E402
+
+CAMERA_SIM = {"width": 960, "height": 540, "focal_length_mm": 18.0, "horizontal_aperture_mm": 20.955,
+              "vertical_aperture_mm": 11.785, "position": [0.18, 0.0, -0.01], "pitch_down_deg": 25.0}
+
+
+def _plano(z: float = 0.0, nx: int = 41, ny: int = 41, x0: float = -20.0, y0: float = -20.0, step: float = 1.0) -> dict:
+    return {"x0": x0, "y0": y0, "step": step, "nx": nx, "ny": ny, "z": [z] * (nx * ny)}
+
+
+@pytest.fixture()
+def cam() -> pa.CameraPinhole:
+    return pa.camera_de_sim_cfg(CAMERA_SIM)
+
+
+def _pose(x=0.0, y=0.0, z=3.0, yaw=0.0) -> dict:
+    return {"x": x, "y": y, "z": z, "yaw_deg": yaw}
+
+
+# ------------------------------------------------------------------ intrinsecos
+def test_intrinsecos_do_sim_yaml(cam):
+    assert (cam.width, cam.height) == (960, 540)
+    assert cam.fx == pytest.approx(18.0 / 20.955 * 960)      # ~824,7 px
+    assert cam.fy == pytest.approx(18.0 / 11.785 * 540)      # ~824,8 px: pixel quadrado
+    assert (cam.cx, cam.cy) == (480.0, 270.0)
+    assert cam.offset_corpo == (0.18, 0.0, -0.01) and cam.pitch_down_deg == 25.0
+
+
+@pytest.mark.parametrize("chave", ["width", "focal_length_mm", "position", "pitch_down_deg"])
+def test_camera_sem_chave_falha_explicita(chave):
+    cfg = {k: v for k, v in CAMERA_SIM.items() if k != chave}
+    with pytest.raises(ValueError, match=chave):
+        pa.camera_de_sim_cfg(cfg)
+
+
+def test_camera_com_valor_invalido_falha():
+    with pytest.raises(ValueError):
+        pa.camera_de_sim_cfg({**CAMERA_SIM, "focal_length_mm": 0})
+    with pytest.raises(ValueError):
+        pa.camera_de_sim_cfg({**CAMERA_SIM, "position": [0.0, 0.0]})
+
+
+# ----------------------------------------------------------------------- raio
+def test_centro_do_quadro_aponta_na_direcao_do_pitch(cam):
+    origem, d = pa.raio_do_pixel(cam, _pose(), cam.cx, cam.cy)
+    p = math.radians(25.0)
+    assert d == pytest.approx((math.cos(p), 0.0, -math.sin(p)))
+    assert origem == pytest.approx((0.18, 0.0, 2.99))          # drone + deslocamento da lente no corpo
+
+
+def test_yaw_gira_direcao_e_deslocamento_da_lente(cam):
+    origem, d = pa.raio_do_pixel(cam, _pose(yaw=90.0), cam.cx, cam.cy)
+    p = math.radians(25.0)
+    assert d == pytest.approx((0.0, math.cos(p), -math.sin(p)), abs=1e-9)      # frente = +y
+    assert origem == pytest.approx((0.0, 0.18, 2.99), abs=1e-9)
+
+
+def test_direita_da_imagem_e_a_direita_do_drone(cam):
+    _, d = pa.raio_do_pixel(cam, _pose(yaw=0.0), cam.cx + 200, cam.cy)
+    assert d[1] < 0        # yaw 0 olha +x; a direita do drone e -y (ENU)
+    _, e = pa.raio_do_pixel(cam, _pose(yaw=0.0), cam.cx - 200, cam.cy)
+    assert e[1] > 0
+
+
+def test_pixel_mais_baixo_olha_mais_para_baixo(cam):
+    _, alto = pa.raio_do_pixel(cam, _pose(), cam.cx, 100)
+    _, baixo = pa.raio_do_pixel(cam, _pose(), cam.cx, 500)
+    assert baixo[2] < alto[2]
+
+
+def test_direcao_e_unitaria(cam):
+    _, d = pa.raio_do_pixel(cam, _pose(yaw=37.0), 123.0, 456.0)
+    assert math.sqrt(sum(c * c for c in d)) == pytest.approx(1.0)
+
+
+# ------------------------------------------------------------------ interseccao
+def test_terreno_plano_centro_da_caixa_cai_na_vertical_do_pitch(cam):
+    # centro do quadro, drone a 3 m, lente a 2,99 m: alcance horizontal = 2,99 / tan(25 graus) a partir da lente
+    pt = pa.projetar_pixel(cam, _pose(z=3.0), cam.cx, cam.cy, _plano(0.0))
+    esperado_x = 0.18 + 2.99 / math.tan(math.radians(25.0))
+    assert pt == pytest.approx((esperado_x, 0.0, 0.0), abs=2e-3)
+
+
+def test_caixa_usa_o_pe_centro_inferior(cam):
+    caixa = [cam.cx - 40, 100.0, cam.cx + 40, cam.cy]       # pe = (cx, cy)
+    assert pa.pe_da_caixa(caixa) == (cam.cx, cam.cy)
+    a = pa.projetar_caixa(cam, _pose(), caixa, _plano())
+    b = pa.projetar_pixel(cam, _pose(), cam.cx, cam.cy, _plano())
+    assert a == pytest.approx(b)
+
+
+def test_caixa_na_borda_direita_desvia_para_o_lado_direito_do_drone(cam):
+    pt = pa.projetar_pixel(cam, _pose(yaw=0.0), cam.width - 1, cam.cy, _plano())
+    assert pt is not None and pt[1] < -1.0 and pt[0] > 0.0
+    esq = pa.projetar_pixel(cam, _pose(yaw=0.0), 0.0, cam.cy, _plano())
+    assert esq[1] == pytest.approx(-pt[1], abs=0.2)           # simetrico (ponto principal no centro)
+
+
+def test_yaw_leva_o_ponto_junto(cam):
+    a = pa.projetar_pixel(cam, _pose(yaw=0.0), cam.cx, cam.cy, _plano())
+    b = pa.projetar_pixel(cam, _pose(yaw=90.0), cam.cx, cam.cy, _plano())
+    assert b[0] == pytest.approx(0.0, abs=2e-3) and b[1] == pytest.approx(a[0], abs=2e-3)
+
+
+def test_translacao_do_drone_translada_o_ponto(cam):
+    a = pa.projetar_pixel(cam, _pose(), cam.cx, cam.cy, _plano(0.0, nx=81, ny=81, x0=-40, y0=-40))
+    b = pa.projetar_pixel(cam, _pose(x=5.0, y=-2.0), cam.cx, cam.cy, _plano(0.0, nx=81, ny=81, x0=-40, y0=-40))
+    assert (b[0] - a[0], b[1] - a[1]) == pytest.approx((5.0, -2.0), abs=2e-3)
+
+
+def test_raio_para_o_ceu_nao_intersecta(cam):
+    # pitch 25 graus com FOV vertical ~35 graus: a borda superior do quadro olha ~7,6 graus ACIMA do horizonte
+    assert pa.projetar_pixel(cam, _pose(), cam.cx, 0.0, _plano()) is None
+
+
+def test_raio_que_sai_da_grade_nao_intersecta(cam):
+    pequeno = _plano(0.0, nx=5, ny=5, x0=-2.0, y0=-2.0)       # o ponto cairia em x ~ 6,4, fora do mapa
+    assert pa.projetar_pixel(cam, _pose(), cam.cx, cam.cy, pequeno) is None
+
+
+def test_origem_abaixo_do_solo_nao_projeta(cam):
+    assert pa.projetar_pixel(cam, _pose(z=-1.0), cam.cx, cam.cy, _plano(0.0)) is None
+
+
+def test_terreno_inclinado_intersecta_antes_que_o_plano(cam):
+    nx = ny = 41
+    z = [0.05 * (-20.0 + i) for j in range(ny) for i in range(nx)]     # sobe 5 cm por metro em +x
+    rampa = {"x0": -20.0, "y0": -20.0, "step": 1.0, "nx": nx, "ny": ny, "z": z}
+    pt = pa.projetar_pixel(cam, _pose(), cam.cx, cam.cy, rampa)
+    plano = pa.projetar_pixel(cam, _pose(), cam.cx, cam.cy, _plano())
+    assert pt[0] < plano[0]
+    assert pt[2] == pytest.approx(0.05 * pt[0], abs=2e-3)              # o ponto esta SOBRE o terreno
+
+
+def test_buraco_no_mapa_nao_decide_a_travessia(cam):
+    hm = _plano(0.0)
+    hm["z"][20 * 41 + 25] = None            # celula invalida perto da interseccao nao vira "abaixo do solo"
+    pt = pa.projetar_pixel(cam, _pose(), cam.cx, cam.cy, hm)
+    assert pt is not None and pt[2] == pytest.approx(0.0, abs=2e-3)
+
+
+def test_pe_truncado_so_na_borda_inferior(cam):
+    assert pa.caixa_truncada_embaixo(cam, [10, 100, 50, 539.0])
+    assert not pa.caixa_truncada_embaixo(cam, [10, 100, 50, 400.0])
+
+
+# ------------------------------------------------------- paridade com o app Isaac
+def test_altura_terreno_igual_a_terrain_z_do_app():
+    sp = pytest.importorskip("scenario_people")
+    hm = {"x0": -3.0, "y0": -2.0, "step": 0.5, "nx": 7, "ny": 6,
+          "z": [0.1 * i + 0.07 * (i % 7) - 0.3 * (i // 7) for i in range(42)]}
+    hm["z"][10] = None
+    for x, y in [(-3.0, -2.0), (-1.3, 0.4), (0.0, 0.0), (-2.9, -1.9), (0.1, 0.2), (-0.2, -0.3), (5.0, 5.0), (-4.0, 0.0)]:
+        assert pa.altura_terreno(hm, x, y) == sp.terrain_z(hm, x, y)
+
+
+def test_heightmap_real_do_cenario_projeta_perto_do_solo_do_app():
+    sp = pytest.importorskip("scenario_people")
+    p = ROOT / "apps" / "isaac_app" / "standalone" / "assets" / "terrains" / "cenario_deslizamento" / "heightmap.json"
+    hm = sp.load_heightmap(p)
+    assert hm is not None
+    pt = pa.projetar_pixel(pa.camera_de_sim_cfg(CAMERA_SIM), _pose(z=3.0), 480.0, 400.0, hm)
+    assert pt is not None and pt[2] == pytest.approx(sp.terrain_z(hm, pt[0], pt[1]), abs=2e-3)
+
+
+# --------------------------------------------------------- caixa e classificacao
+def _det(conf, box=(0, 0, 10, 10)):
+    return {"confidence": conf, "bbox_xyxy": list(box)}
+
+
+def test_selecionar_caixa_uma_unica_nao_e_ambigua():
+    caixa, motivo = pa.selecionar_caixa([_det(0.6)])
+    assert caixa["confidence"] == 0.6 and motivo == ""
+
+
+def test_selecionar_caixa_varias_usa_a_de_maior_confianca_e_marca_ambigua():
+    caixa, motivo = pa.selecionar_caixa([_det(0.6), _det(0.9), _det(0.7)])
+    assert caixa["confidence"] == 0.9 and motivo == pa.AMBIGUO_CAIXAS_MULTIPLAS
+
+
+def test_selecionar_caixa_varias_com_instancia_identificada_nao_e_ambigua():
+    _, motivo = pa.selecionar_caixa([_det(0.6), _det(0.9)], vlm_identifica_instancia=True)
+    assert motivo == ""
+
+
+def test_selecionar_caixa_sem_caixa_e_ambigua_sem_caixa():
+    assert pa.selecionar_caixa([]) == (None, pa.AMBIGUO_SEM_CAIXA)
+
+
+VIT = [(10.0, 0.0, 0.0), (0.0, 10.0, 0.0)]
+PED = [(-5.0, -5.0, 0.0)]
+
+
+def test_classifica_verdadeira_dentro_do_raio_horizontal():
+    c = pa.classificar_ponto((10.0, 2.9, 5.0), VIT, PED)
+    assert c.classe == pa.VERDADEIRA_PROJETADA and c.vitima_idx == 0 and c.dist_vitima_m == pytest.approx(2.9)
+
+
+def test_classifica_falso_positivo_fora_do_raio():
+    c = pa.classificar_ponto((10.0, 3.1, 0.0), VIT, PED)
+    assert c.classe == pa.FALSO_POSITIVO_PROJETADO and c.dist_vitima_m == pytest.approx(3.1)
+
+
+def test_classifica_pedestre_provavel_perto_do_spawn():
+    c = pa.classificar_ponto((-5.0, -3.5, 0.0), VIT, PED)
+    assert c.classe == pa.PEDESTRE_PROVAVEL and c.dist_pedestre_m == pytest.approx(1.5)
+
+
+def test_vitima_prevalece_sobre_pedestre():
+    c = pa.classificar_ponto((10.0, 0.0, 0.0), VIT, [(10.0, 1.0, 0.0)])
+    assert c.classe == pa.VERDADEIRA_PROJETADA
+
+
+def test_sem_ponto_e_sem_projecao_e_sem_vitimas_nao_quebra():
+    assert pa.classificar_ponto(None, VIT, PED).classe == pa.SEM_PROJECAO
+    c = pa.classificar_ponto((0.0, 0.0, 0.0), [], [])
+    assert c.classe == pa.FALSO_POSITIVO_PROJETADO and c.dist_vitima_m is None and c.dist_pedestre_m is None
+
+
+def test_raio_e_parametro():
+    assert pa.classificar_ponto((10.0, 4.0, 0.0), VIT, PED, raio_alvo_m=5.0).classe == pa.VERDADEIRA_PROJETADA

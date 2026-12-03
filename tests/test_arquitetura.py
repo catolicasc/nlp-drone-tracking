@@ -34,7 +34,7 @@ MAX_LINHAS_MODULO = 1800
 NUCLEO_PURO = {
     "baseline.py", "frame_pose.py", "ground_truth.py", "run_manifest.py", "run_recorder_core.py",
     "memory.py", "waits.py", "tool_defs.py", "vlm_client.py", "status_events.py",
-    "relogio_missao.py",
+    "relogio_missao.py", "projecao_alvo.py",
 }
 # Adaptadores de mensagens ROS (tipos de msg permitidos; rclpy/Isaac/detector não).
 ADAPTADOR_MSGS = {"image_utils.py", "evidence.py"}
