@@ -531,7 +531,7 @@ def test_marcador_que_nao_publica_aborta_o_boot_via_boot_markers_fatal(tmp_path)
         "from pathlib import Path",
         "from v2_vlm_drone import ground_truth as g",
         "from boot_markers import fatal",
-        "p = g.caminho_sessao_ativa(None, Path('.'), env_dir=sys.argv[1] + '/sub')",
+        "p = g.caminho_sessao_ativa(None, Path('.'), environ={g.ENV_GT_DIR: sys.argv[1] + '/sub'})",
         "try:",
         "    g.publicar_sessao_obrigatoria(p, 's', completo=False)",
         "except g.SessaoGtErro as e:",
@@ -559,11 +559,23 @@ def test_gt_explicito_com_par_antigo_ao_lado_nao_vale_com_marcador_canonico_pend
 
 
 def test_caminho_sessao_ativa_e_sempre_o_canonico(tmp_path, monkeypatch):
-    """Efeito da funcao pura que o recorder chama: env > sim.yaml > runs/ground_truth; nada a ver com o GT explicito."""
-    monkeypatch.delenv("V2_GROUND_TRUTH_DIR", raising=False)
+    """Efeito da regra unica do GT ativo: env > sim.yaml > runs/ground_truth; nada a ver com o GT explicito."""
+    monkeypatch.delenv(gt.ENV_GT_DIR, raising=False)
     assert gt.caminho_sessao_ativa(None, tmp_path) == tmp_path / "runs" / "ground_truth" / gt.SESSAO_ARQUIVO
     assert gt.caminho_sessao_ativa("gtcfg", tmp_path) == tmp_path / "gtcfg" / gt.SESSAO_ARQUIVO
-    assert gt.caminho_sessao_ativa("gtcfg", tmp_path, env_dir="amb") == tmp_path / "amb" / gt.SESSAO_ARQUIVO
-    monkeypatch.setenv("V2_GROUND_TRUTH_DIR", "viaenv")
+    assert gt.caminho_sessao_ativa("gtcfg", tmp_path, environ={gt.ENV_GT_DIR: "amb"}) == tmp_path / "amb" / gt.SESSAO_ARQUIVO
+    monkeypatch.setenv(gt.ENV_GT_DIR, "viaenv")
     assert gt.caminho_sessao_ativa("gtcfg", tmp_path) == tmp_path / "viaenv" / gt.SESSAO_ARQUIVO
     assert gt.caminho_sessao_ativa(None, tmp_path) == gt.caminho_sessao("viaenv", None, tmp_path)
+
+
+def test_dir_gt_ativo_e_a_fonte_unica_do_escritor_e_do_leitor(tmp_path):
+    """Escritor (sessao + snapshot do Isaac) e leitor (candidato do recorder) caem no MESMO diretorio, com ou sem env."""
+    for env in ({}, {gt.ENV_GT_DIR: "viaenv"}, {gt.ENV_GT_DIR: "  "}):
+        d = gt.dir_gt_ativo("gtcfg", tmp_path, environ=env)
+        assert d == gt.resolver_dir(env.get(gt.ENV_GT_DIR), "gtcfg", tmp_path)
+        assert gt.caminho_sessao_ativa("gtcfg", tmp_path, environ=env) == d / gt.SESSAO_ARQUIVO
+        assert gt.caminho_gt_ativo("gtcfg", tmp_path, TERRENO_B, 7, environ=env) == d / gt.nome_arquivo(TERRENO_B, 7)
+    assert gt.dir_gt_ativo("gtcfg", tmp_path, environ={}) == tmp_path / "gtcfg"
+    assert gt.dir_gt_ativo("gtcfg", tmp_path, environ={gt.ENV_GT_DIR: "viaenv"}) == tmp_path / "viaenv"
+    assert gt.dir_gt_ativo(None, tmp_path, environ={}) == tmp_path / "runs" / "ground_truth"

@@ -139,10 +139,7 @@ class RunRecorder(Node):
     def _candidatos_ground_truth(self) -> list[Path]:
         """Caminho explicito, depois o configurado (env/sim.yaml/padrao) e a copia na pasta da campanha."""
         terrain = self._sim_cfg.get("terrain")
-        configurado = gt_mod.caminho_gt(
-            os.environ.get("V2_GROUND_TRUTH_DIR"), self._sim_cfg.get("ground_truth_dir"),
-            self._root, terrain, self._seed,
-        )
+        configurado = gt_mod.caminho_gt_ativo(self._sim_cfg.get("ground_truth_dir"), self._root, terrain, self._seed)
         candidatos = [Path(self._gt_explicito)] if self._gt_explicito else []
         candidatos += [configurado, self._campanha_dir / gt_mod.nome_arquivo(terrain, self._seed)]
         vistos: list[Path] = []

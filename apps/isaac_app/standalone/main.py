@@ -65,7 +65,7 @@ _GT_SESSION_T0 = time.time()
 def _publicar_sessao(completo: bool) -> None:
     """Publica o marcador da sessao; a falha e FATAL (issue #54, item 1): nao ha GT "antigo aceitavel"."""
     world = (_bootstrap_config.get("world", {}) or {})
-    path = _gt.caminho_sessao(os.environ.get("V2_GROUND_TRUTH_DIR"), world.get("ground_truth_dir"), _bootstrap_root)
+    path = _gt.caminho_sessao_ativa(world.get("ground_truth_dir"), _bootstrap_root)
     _gt.publicar_sessao_obrigatoria(path, _GT_SESSION, completo=completo, iniciado_em=_GT_SESSION_T0)
     print(f"[ground_truth] sessao {_GT_SESSION[:8]} publicada ({'completa' if completo else 'em andamento'}) -> {path}",
           flush=True)
@@ -510,10 +510,7 @@ class OracleVisionApp:
         try:
             # posicao EFETIVA do drone (spawn_on_terrain), calculada no mesmo lugar do spawn (issue #48)
             drone = sp.drone_spawn((self.config.get("drones") or [{}])[0], self._heightmap())
-            path = _gt.caminho_gt(
-                os.environ.get("V2_GROUND_TRUTH_DIR"), world_cfg.get("ground_truth_dir"),
-                self.project_root, world_cfg.get("terrain"), seed,
-            )
+            path = _gt.caminho_gt_ativo(world_cfg.get("ground_truth_dir"), self.project_root, world_cfg.get("terrain"), seed)
             payload = _gt.montar_payload(
                 people_cfg=people_cfg,
                 world_cfg=world_cfg,

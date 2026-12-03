@@ -38,7 +38,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 _LOG = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ def carregar_heightmap(project_root: Path, terrain: str | None) -> dict[str, Any
 
 
 def resolver_dir(env_dir: str | None, cfg_dir: str | None, project_root: Path) -> Path:
-    """Diretorio do ground truth: env V2_GROUND_TRUTH_DIR > world.ground_truth_dir > runs/ground_truth."""
+    """Diretorio do ground truth: env (`ENV_GT_DIR`) > world.ground_truth_dir > runs/ground_truth."""
     root = Path(project_root)
     for valor in (env_dir, cfg_dir):
         v = (valor or "").strip()
@@ -180,15 +180,28 @@ def caminho_sessao(env_dir: str | None, cfg_dir: str | None, project_root: Path)
     return resolver_dir(env_dir, cfg_dir, project_root) / SESSAO_ARQUIVO
 
 
-def caminho_sessao_ativa(cfg_dir: str | None, project_root: Path, env_dir: str | None = None) -> Path:
-    """`sessao_atual.json` CANONICO da sessao ativa (env V2_GROUND_TRUTH_DIR > sim.yaml > runs/ground_truth).
+# Politica "ativa" do GT: env > sim.yaml > runs/ground_truth, em UM lugar. Escritor (`main.py` do Isaac) e leitor
+# (`v2_run_recorder`) chamam estas tres funcoes; ninguem mais le a variavel de ambiente.
+ENV_GT_DIR = "V2_GROUND_TRUTH_DIR"
 
-    Funcao pura usada pelo recorder: um `ground_truth` explicito so escolhe o snapshot candidato e NUNCA entra
-    aqui, senao um par antigo (marcador + snapshot) ao lado dele valeria com o marcador canonico pendente (#54).
-    `env_dir=None` le o ambiente do processo."""
-    if env_dir is None:
-        env_dir = os.environ.get("V2_GROUND_TRUTH_DIR")
-    return caminho_sessao(env_dir, cfg_dir, project_root)
+
+def dir_gt_ativo(cfg_dir: str | None, project_root: Path, *, environ: Mapping[str, str] = os.environ) -> Path:
+    """Diretorio do GT da sessao ativa; le `ENV_GT_DIR` de `environ` (injetavel no teste)."""
+    return resolver_dir(environ.get(ENV_GT_DIR), cfg_dir, project_root)
+
+
+def caminho_sessao_ativa(cfg_dir: str | None, project_root: Path, *, environ: Mapping[str, str] = os.environ) -> Path:
+    """`sessao_atual.json` CANONICO da sessao ativa (`dir_gt_ativo`).
+
+    Um `ground_truth` explicito so escolhe o snapshot candidato e NUNCA entra aqui, senao um par antigo
+    (marcador + snapshot) ao lado dele valeria com o marcador canonico pendente (#54)."""
+    return dir_gt_ativo(cfg_dir, project_root, environ=environ) / SESSAO_ARQUIVO
+
+
+def caminho_gt_ativo(cfg_dir: str | None, project_root: Path, terrain: str | None, seed: int | None, *,
+                     environ: Mapping[str, str] = os.environ) -> Path:
+    """Snapshot do GT da sessao ativa (`dir_gt_ativo` + nome por cenario e seed)."""
+    return dir_gt_ativo(cfg_dir, project_root, environ=environ) / nome_arquivo(terrain, seed)
 
 
 def eh_cenario_b(terrain: str | None) -> bool:
