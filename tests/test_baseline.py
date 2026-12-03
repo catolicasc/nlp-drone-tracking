@@ -294,3 +294,64 @@ def test_baseline_usa_a_espera_em_tempo_simulado_das_tools():
     node, _ = _baseline(tools, settle=2.5, yaw_step=90.0)
     node.run()
     assert esperas == [2.5] * 4                                                # nunca time.sleep de parede
+
+
+# ---------------------------------------------------------------- espera do assinante de /v2/status (issue #53)
+class FakePub:
+    """Publisher cujo get_subscription_count sobe de 0 para 1 apos `k` consultas; registra publish."""
+
+    def __init__(self, k, log):
+        self.k, self.n, self.log = k, 0, log
+
+    def get_subscription_count(self):
+        self.n += 1
+        return 1 if self.n > self.k else 0
+
+    def publish(self, msg):
+        self.log.append(("publish", self.n))
+
+
+class _Log:
+    def __init__(self):
+        self.avisos = []
+
+    def info(self, *_):
+        pass
+
+    def warn(self, m):
+        self.avisos.append(m)
+
+
+def _node_pub(k, espera=15.0):
+    node, mod = _baseline(FakeTools(), espera_assinante_s=espera)
+    log = []
+    node._status_pub = FakePub(k, log)
+    node._log = _Log()
+    node.get_logger = lambda: node._log
+    del node._publish  # usa o _publish real (publica via FakePub)
+    node._mission_id = None
+    return node, mod, log
+
+
+def test_ready_so_sai_depois_do_match_do_assinante():
+    node, _, log = _node_pub(k=3)
+    node._anunciar_ready()
+    assert log == [("publish", 4)] and node._sem_assinante is False  # 3 consultas a 0, publica na 4a (count=1)
+
+
+def test_timeout_sem_assinante_avisa_segue_e_marca_o_started(monkeypatch):
+    node, _, log = _node_pub(k=10**9, espera=0.0)
+    node._anunciar_ready()
+    assert node._sem_assinante is True and len(log) == 1 and "sem assinante" in node._log.avisos[0]
+    node._tools.start_mission = lambda *_a, **_k: None
+    node.eventos = []
+    node._publish = lambda p: node.eventos.append(p)
+    node.run()
+    started = next(e for e in node.eventos if e["event"] == "started")
+    assert started["sem_assinante_status"] is True
+
+
+def test_started_nao_leva_o_campo_quando_ha_assinante():
+    node, _ = _baseline(FakeTools())
+    node.run()
+    assert "sem_assinante_status" not in next(e for e in node.eventos if e["event"] == "started")

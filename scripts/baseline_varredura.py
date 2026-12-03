@@ -91,6 +91,25 @@ class BaselineVarredura(Node):
             perception_mode="yolo_only",
         )
         self._grade = grade_varredura(a.alturas, a.yaw_step, min_alt_m=a.min_alt, max_alt_m=a.max_alt)
+        self._sem_assinante = False
+        self._anunciar_ready()
+
+    def _esperar_assinante_status(self, dormir=time.sleep) -> bool:
+        """Espera o match DDS com o assinante de /v2/status (recorder) antes de publicar. Mensagens
+        publicadas antes do match se perdem (QoS volatil) e a run sai orfa (issue #53). Devolve True se
+        casou; no timeout (--espera-assinante-s) avisa no log e segue (o `started` leva o campo)."""
+        limite = float(getattr(self._a, "espera_assinante_s", 15.0))
+        t0 = time.monotonic()
+        while self._status_pub.get_subscription_count() < 1:
+            if time.monotonic() - t0 >= limite:
+                self.get_logger().warn(
+                    f"sem assinante em /v2/status apos {limite:.1f} s; seguindo (a run pode sair orfa)")
+                return False
+            dormir(0.1)
+        return True
+
+    def _anunciar_ready(self) -> None:
+        self._sem_assinante = not self._esperar_assinante_status()
         self._publish({"event": "ready", "model": "none", "api_base": "", "perception_mode": "yolo_only", "baseline": "varredura_fixa"})
 
     # ------------------------------------------------------------------ util
@@ -160,6 +179,7 @@ class BaselineVarredura(Node):
             "mission_deadline_s": a.deadline_s,
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
+            **({"sem_assinante_status": True} if getattr(self, "_sem_assinante", False) else {}),
         })
         # orcamento de tempo comum com o agente (600 s simulados, base /clock; senao parede), contado
         # a partir do `started` (nao da espera por MAVROS)
@@ -250,6 +270,8 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=None, help="corte de parede da varredura (s); padrao: --wall-cap-s")
     ap.add_argument("--max-falhas-percepcao", type=int, default=3, help="falhas seguidas do detector (ex.: imagem velha) antes de abortar")
     ap.add_argument("--wait-ready", type=float, default=30.0, help="espera MAVROS conectar (s)")
+    ap.add_argument("--espera-assinante-s", type=float, default=15.0,
+                    help="espera o assinante de /v2/status (recorder) casar antes de publicar ready/started (s)")
     ap.add_argument("--deadline-s", type=float, default=600.0, help="orcamento da missao (s, base /clock se houver; protocolo c01: 600)")
     ap.add_argument("--wall-cap-s", type=float, default=3600.0, help="teto de parede de seguranca (clock congelado)")
     ap.add_argument("--no-stop-on-found", dest="stop_on_found", action="store_false")
