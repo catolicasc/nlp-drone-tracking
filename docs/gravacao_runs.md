@@ -464,7 +464,7 @@ python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0 [--s
 | Intrínsecos e montagem | `sensors.camera` do `config/sim.yaml` (`width`, `height`, `focal_length_mm`, aberturas, `position`, `pitch_down_deg`, `orientation_mode`, `clipping_range_m`) | `projecao_alvo.camera_de_sim_cfg` (recebe o dicionário; rejeita `orientation_mode` ≠ `forward_down`; alcance = `clipping_range_m[1]`) |
 | Pose do drone no quadro | `pose` (x, y, z, yaw) e `pose_medida` de `search_evidence/<busca>/target_step_NNN.json` (ou `person_found.json`) | `raio_do_pixel` (pose da câmera = drone + deslocamento girado pelo yaw + pitch; sem rolagem/arfagem) |
 | Associação e pé do alvo | por braço (`projecao_alvo.REGRAS_ASSOCIACAO`): `yolo.best` nos braços YOLO; caixa única sem conflito com a descrição no híbrido; sem caixa no `vlm_only` | `selecionar_caixa`, `conflito_veredito_caixa`, `altura_estimada_m`, `pe_da_caixa` |
-| Terreno | `apps/isaac_app/standalone/assets/terrains/<terrain>/heightmap.json` | `intersecta_heightmap` (raio cortado nas linhas da grade; primeira raiz exata da quadrática de cada célula; lacuna do mapa reinicia a busca; interpolação bilinear copiada de `scenario_people.terrain_z`, com teste de paridade) |
+| Terreno | `apps/isaac_app/standalone/assets/terrains/<terrain>/heightmap.json` | `intersecta_heightmap` (raio cortado nas linhas da grade; primeira raiz exata da quadrática de cada célula; lacuna do mapa reinicia a busca; raiz na aresta só vale se `altura_terreno` tem terreno no ponto — a aresta pertence à célula da direita/de cima (#86); interpolação bilinear copiada de `scenario_people.terrain_z`, com teste de paridade) |
 | Classe | vítimas e `pedestrians_spawn` do `ground_truth.json` da run | `classificar_ponto` |
 
 Saídas, ao lado da campanha (ou em `--saida`): `repontuacao_projecao.csv` (uma linha por confirmação: caixa, bordas
@@ -492,6 +492,17 @@ caminhos, escolhidos por run:
 Em ambos, os caminhos do manifest (de outra montagem) são resolvidos pelo sufixo `search_evidence/<busca>/<arquivo>`
 **restrito** a `--evidencias` (sem `..`, unidade ou caminho absoluto); o mesmo arquivo usado por duas confirmações é
 colisão. Cada divergência torna `sem_projecao` só a confirmação afetada.
+
+Câmera e terreno **aplicados** (#86 item 7): além de `cena_divergente` (manifest × ground truth), cada run é conferida
+contra a linha `Config carregada:` do boot do Isaac da sua seed (`runs/<campanha>/logs/isaac_seed<seed>.log`, `--logs`
+muda o diretório). O script compara **todos** os campos do modelo pinhole aplicado (`fx`, `fy`, `cx`, `cy`, montagem,
+`pitch_down_deg`, `orientation_mode`, alcance) com `sensors.camera` do log, o `world.terrain` do log com o terreno
+aplicado e recomputa o `cena_hash` (bloco `people` do log + heightmap aplicado, a fórmula de `ground_truth.cena_hash`)
+contra o da run: heightmap diferente do da aquisição muda o hash. Qualquer divergência torna `sem_projecao` as
+confirmações da run, com `motivo_sem_projecao=calibracao_divergente` (e o detalhe em `pareamento`). **Sem o log da seed
+a run pontua, mas a lacuna é listada nos avisos** (`calibracao e terreno NAO verificados por run`): o hash de
+`sim.yaml` por run não serve de prova (muda com qualquer edição do arquivo; a c01 tem 12). Para a c02, mantenha
+`logs/isaac_seed<seed>.log` ao lado das runs.
 
 Definição e limites: `.zcode/skills/experimentos/references/metricas.md`; tabela no artigo: `agregar_runs.py --projecao
 <repontuacao_projecao.csv>` (skill `analise-resultados`; recomputa o resumo só das runs filtradas). Testes:

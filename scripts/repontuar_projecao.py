@@ -40,6 +40,13 @@ conferida contra o manifest (tool, backend, confianca, lista de evidencias) e co
 `pareamento_nao_verificavel`; o caminho e restrito a --evidencias; o mesmo arquivo usado por duas confirmacoes =
 `colisao_evidencia` nas duas.
 
+Camera e terreno APLICADOS (#86 item 7): por run, o modelo de camera deste script (todos os campos do pinhole) e o
+terreno/heightmap sao conferidos contra a `Config carregada:` do boot do Isaac da seed da run
+(`runs/<campanha>/logs/isaac_seed<seed>.log`, `--logs`): camera diferente, `world.terrain` diferente ou `cena_hash`
+(bloco `people` do log + heightmap aplicado) diferente do da run = `sem_projecao` com `calibracao_divergente` nas
+confirmacoes da run. Sem o log da seed nao ha como verificar: a run pontua e um aviso lista a lacuna (os hashes de
+`sim.yaml` por run nao servem: mudam com qualquer edicao do arquivo).
+
 Uso (precisa de PyYAML; no WSL: `python3 scripts/repontuar_projecao.py ...`):
     python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0
     python3 scripts/repontuar_projecao.py /dados/runs/c01_deslizamento --saida runs/c01_deslizamento
@@ -50,7 +57,9 @@ As evidencias (`deteccao.evidencias[]`) sao achadas por `search_evidence/<busca>
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
+import dataclasses
 import hashlib
 import json
 import math
@@ -78,6 +87,9 @@ MOTIVO_PAREAMENTO = "pareamento_divergente"
 MOTIVO_NAO_VERIFICAVEL = "pareamento_nao_verificavel"
 MOTIVO_COLISAO = "colisao_evidencia"
 MOTIVO_CENA = "cena_divergente"
+MOTIVO_CALIBRACAO = "calibracao_divergente"
+PREFIXO_CONFIG_ISAAC = "Config carregada: "     # linha do boot do Isaac com a config EFETIVAMENTE aplicada na cena
+ARQ_LOG_ISAAC = "isaac_seed{seed}.log"          # runs/<campanha>/logs/: um boot do Isaac por seed
 CONDICAO_TODAS = "todas"
 CHAVES_PAREAMENTO = ("mission_id", "frame_t_wall", "evidencia")   # `deteccao.confirmacoes[]` de #86 em diante
 TOL_FRAME_S = 1e-6       # `frame_t_wall` da evidencia x do status.log (mesmo float serializado)
@@ -401,9 +413,85 @@ def _problema_de_cena(m: Mapping[str, Any], gt: Mapping[str, Any], terreno: str)
     return "" if terreno else f"{MOTIVO_CENA}: run sem terreno"
 
 
+class LogsIsaac:
+    """`Config carregada:` do boot do Isaac de cada seed: a calibracao e a cena que a run REALMENTE usou."""
+
+    def __init__(self, diretorio: Path) -> None:
+        self.diretorio = diretorio
+        self._cache: dict[Any, dict[str, Any] | None] = {}
+
+    def config(self, seed: Any) -> dict[str, Any] | None:
+        """Config do ultimo boot da seed; `None` = log ausente, sem a linha ou ilegivel (nao verificavel)."""
+        if seed not in self._cache:
+            self._cache[seed] = self._ler(self.diretorio / ARQ_LOG_ISAAC.format(seed=seed))
+        return self._cache[seed]
+
+    @staticmethod
+    def _ler(p: Path) -> dict[str, Any] | None:
+        if not p.is_file():
+            return None
+        achada = None
+        with p.open(encoding="utf-8", errors="replace") as f:
+            for linha in f:
+                if linha.startswith(PREFIXO_CONFIG_ISAAC):
+                    achada = linha[len(PREFIXO_CONFIG_ISAAC):].strip()
+        if achada is None:
+            return None
+        try:
+            cfg = ast.literal_eval(achada)
+        except (ValueError, SyntaxError):
+            return None
+        return cfg if isinstance(cfg, dict) else None
+
+
+def _valor_igual(a: Any, b: Any) -> bool:
+    if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
+        return len(a) == len(b) and all(_valor_igual(x, y) for x, y in zip(a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-12)
+    return a == b
+
+
+def _problema_de_calibracao(cfg_isaac: Mapping[str, Any], cam: pa.CameraPinhole, terreno: str, hm: Mapping[str, Any],
+                            cena_hash: str) -> str:
+    """Camera, terreno e heightmap APLICADOS por este script x os do boot do Isaac da run ("" = confere).
+
+    Camera: todos os campos do modelo pinhole (intrinsecos, montagem, pitch, modo, alcance) a partir de
+    `sensors.camera` do log. Terreno: `world.terrain` do log e o `cena_hash` (bloco `people` do log + heightmap
+    aplicado, mesma formula do Isaac e do recorder) contra o da run; heightmap diferente do da aquisicao muda o hash.
+    """
+    try:
+        cam_log = pa.camera_de_sim_cfg((cfg_isaac.get("sensors") or {}).get("camera") or {})
+    except ValueError as e:
+        return f"{MOTIVO_CALIBRACAO}: camera do log do Isaac invalida ({e})"
+    difere = [f.name for f in dataclasses.fields(cam) if not _valor_igual(getattr(cam, f.name), getattr(cam_log, f.name))]
+    if difere:
+        return f"{MOTIVO_CALIBRACAO}: camera aplicada difere da do Isaac em {', '.join(difere)}"
+    terreno_log = (cfg_isaac.get("world") or {}).get("terrain")
+    if terreno_log != terreno:
+        return f"{MOTIVO_CALIBRACAO}: terreno aplicado ({terreno}) != do Isaac ({terreno_log})"
+    if cena_hash and gtm.cena_hash(cfg_isaac.get("people"), hm) != cena_hash:
+        return f"{MOTIVO_CALIBRACAO}: cena_hash recomputado com o heightmap aplicado != o da run"
+    return ""
+
+
+def _calibracao_da_run(m: Mapping[str, Any], gt: Mapping[str, Any], ctx: ContextoRun, terreno: str,
+                       logs: LogsIsaac | None, avisos: list[str]) -> str:
+    """Valida por run a camera e o terreno aplicados contra o boot do Isaac da seed; sem log, so avisa."""
+    cfg_m, run = m.get("config") or {}, str(m.get("run"))
+    cfg_isaac = logs.config(m.get("seed")) if logs is not None else None
+    if cfg_isaac is None:
+        onde = logs.diretorio if logs is not None else "(sem --logs)"
+        avisos.append(f"{run}: calibracao e terreno NAO verificados por run (sem `{PREFIXO_CONFIG_ISAAC.strip()}` do Isaac "
+                      f"para a seed {m.get('seed')} em {onde})")
+        return ""
+    return _problema_de_calibracao(cfg_isaac, ctx.cam, terreno, ctx.hm, str(cfg_m.get("cena_hash") or gt.get("cena_hash") or ""))
+
+
 def linhas_da_run(run_dir: Path, evidencias_dir: Path, cam: pa.CameraPinhole, yaml_sha: str, cenario: Cenario,
-                  raio_alvo_m: float, raio_pedestre_m: float, campanha: str) -> list[dict[str, Any]]:
-    """Linhas das confirmacoes de uma run (so leitura de manifest/status.log/ground_truth/evidencias)."""
+                  raio_alvo_m: float, raio_pedestre_m: float, campanha: str, logs: LogsIsaac | None = None,
+                  avisos: list[str] | None = None) -> list[dict[str, Any]]:
+    """Linhas das confirmacoes de uma run (so leitura de manifest/status.log/ground_truth/evidencias/logs do Isaac)."""
     m = _ler_json(run_dir / "manifest.json")
     confirmacoes = list((m.get("deteccao") or {}).get("confirmacoes") or [])
     gt = _ler_json(run_dir / "ground_truth.json")
@@ -411,7 +499,7 @@ def linhas_da_run(run_dir: Path, evidencias_dir: Path, cam: pa.CameraPinhole, ya
     ctx = ContextoRun(cam, cenario.heightmap(terreno), gtm.pessoas_alvo(gt), gtm.pedestres_spawn(gt), raio_alvo_m, raio_pedestre_m,
                       _proveniencia(cam, yaml_sha, m, gt, terreno, cenario.sha256(terreno)))
     refs = referencias_da_run(m, _eventos_do_status_log(run_dir))
-    problema_cena = _problema_de_cena(m, gt, terreno)
+    problema_cena = _problema_de_cena(m, gt, terreno) or _calibracao_da_run(m, gt, ctx, terreno, logs, [] if avisos is None else avisos)
     out = []
     for i, (c, ref) in enumerate(zip(confirmacoes, refs)):
         base = _linha_base(campanha, m, i, c)
@@ -452,9 +540,10 @@ def _marcar_colisoes(linhas: list[dict[str, Any]]) -> list[str]:
 
 
 def repontuar(campanha_dir: Path, evidencias_dir: Path, cam: pa.CameraPinhole, raiz: Path, raio_alvo_m: float,
-              raio_pedestre_m: float, yaml_sha: str = "") -> tuple[list[dict[str, Any]], list[str]]:
-    """(linhas, avisos) de todas as runs com `valida=true`."""
+              raio_pedestre_m: float, yaml_sha: str = "", logs_dir: Path | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """(linhas, avisos) de todas as runs com `valida=true`. `logs_dir` (padrao `<campanha>/logs`): logs do Isaac por seed."""
     cenario, linhas, avisos = Cenario(raiz), [], []
+    logs = LogsIsaac(logs_dir or campanha_dir / "logs")
     for d in sorted(p for p in campanha_dir.iterdir() if p.is_dir() and p.name.startswith("run_")):
         mf = d / "manifest.json"
         if not mf.is_file():
@@ -463,7 +552,8 @@ def repontuar(campanha_dir: Path, evidencias_dir: Path, cam: pa.CameraPinhole, r
         if not _ler_json(mf).get("valida", True):
             avisos.append(f"{d.name}: valida=false (ignorada)")
             continue
-        linhas += linhas_da_run(d, evidencias_dir, cam, yaml_sha, cenario, raio_alvo_m, raio_pedestre_m, campanha_dir.name)
+        linhas += linhas_da_run(d, evidencias_dir, cam, yaml_sha, cenario, raio_alvo_m, raio_pedestre_m, campanha_dir.name,
+                                 logs, avisos)
     avisos += _marcar_colisoes(linhas)
     return linhas, avisos
 
@@ -548,6 +638,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--raio-pedestre", type=float, default=pa.RAIO_PEDESTRE_M, help="raio (m) ao spawn de pedestre (padrao 2,0; informativo)")
     ap.add_argument("--saida", type=Path, help="diretorio dos CSV (padrao: a propria campanha)")
     ap.add_argument("--evidencias", type=Path, help="raiz de search_evidence (padrao: <campanha>/../search_evidence)")
+    ap.add_argument("--logs", type=Path, help=f"logs do Isaac ({ARQ_LOG_ISAAC}); padrao: <campanha>/logs")
     ap.add_argument("--sim-yaml", type=Path, default=_RAIZ / "config" / "sim.yaml")
     ap.add_argument("--raiz", type=Path, default=_RAIZ, help="raiz do tracking (heightmaps em apps/isaac_app/standalone/assets/terrains)")
     a = ap.parse_args(argv)
@@ -556,7 +647,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     evid = a.evidencias or campanha.parent / MARCA_EVIDENCIAS
     try:
         cam, sha = carregar_camera(a.sim_yaml)
-        linhas, avisos = repontuar(campanha, evid, cam, a.raiz, a.raio_alvo, a.raio_pedestre, sha)
+        linhas, avisos = repontuar(campanha, evid, cam, a.raiz, a.raio_alvo, a.raio_pedestre, sha, a.logs)
     except (RepontuacaoErro, ValueError) as e:
         print(f"erro: {e}", file=sys.stderr)
         return 2
@@ -575,7 +666,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("  ~", av)
     divergentes = [x for x in linhas if x["pareamento"] not in ("ok", MOTIVO_EVIDENCIA_AUSENTE)]
     if divergentes:
-        print(f"  ! {len(divergentes)} confirmacao(oes) sem pareamento verificado (sem_projecao): "
+        print(f"  ! {len(divergentes)} confirmacao(oes) sem pareamento/cena/calibracao verificados (sem_projecao): "
               f"{sorted({str(x['run']) for x in divergentes})}")
     _imprimir(resumo)
     print(f"gravados: {saida / ARQ_LINHAS}, {saida / ARQ_RESUMO}")

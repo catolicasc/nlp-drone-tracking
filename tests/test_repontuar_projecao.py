@@ -375,7 +375,7 @@ def test_dois_confirmacoes_com_o_mesmo_arquivo_de_evidencia_colidem(cenario):
         p = c / "run_002_1" / nome
         p.write_text(p.read_text(encoding="utf-8").replace("busca_run_002_1", "busca_run_001_1"), encoding="utf-8")
     linhas, avisos = _rodar(cenario)
-    assert {x["motivo_sem_projecao"] for x in linhas} == {rp.MOTIVO_COLISAO} and len(avisos) == 1
+    assert {x["motivo_sem_projecao"] for x in linhas} == {rp.MOTIVO_COLISAO} and len([a for a in avisos if "NAO verificados" not in a]) == 1
     assert {x["classe_projetada"] for x in linhas} == {pa.SEM_PROJECAO}
 
 
@@ -389,7 +389,7 @@ def _duas_confirmacoes_iguais(c: Path, **kw) -> None:
 def test_manifest_novo_pareia_pelas_chaves_da_confirmacao_sem_status_log(cenario):
     _duas_confirmacoes_iguais(cenario[1], campos_novos=True, status_log=False)
     linhas, avisos = _rodar(cenario)
-    assert [x["pareamento"] for x in linhas] == ["ok", "ok"] and avisos == []
+    assert [x["pareamento"] for x in linhas] == ["ok", "ok"] and not [a for a in avisos if "NAO verificados" not in a]
     assert [x["evidencia"] for x in linhas] == ["busca_run_001_1/target_step_000.json", "busca_run_001_1/target_step_001.json"]
     assert {x["classe_projetada"] for x in linhas} == {pa.VERDADEIRA_PROJETADA}
 
@@ -525,6 +525,103 @@ def test_terreno_do_manifest_diferente_do_ground_truth_nao_pontua(cenario):
     j["terrain"] = "outro"
     gt.write_text(json.dumps(j), encoding="utf-8")
     assert _uma(cenario)["motivo_sem_projecao"] == rp.MOTIVO_CENA
+
+
+# ------------- camera e terreno APLICADOS x boot do Isaac da run (#86 item 7)
+PESSOAS_ISAAC = {"count": 4, "seed": 1, "victims": {"count": 2, "seed": 1}}
+
+
+def _log_isaac(campanha: Path, seed=1, *, camera=None, terreno=TERRENO, pessoas=None, com_linha=True) -> None:
+    """`logs/isaac_seed<seed>.log` com a linha `Config carregada:` (repr de dict, como o main.py imprime)."""
+    cfg = {"world": {"terrain": terreno}, "people": PESSOAS_ISAAC if pessoas is None else pessoas,
+           "sensors": {"camera": CAMERA if camera is None else camera}}
+    (campanha / "logs").mkdir(exist_ok=True)
+    corpo = ("[setup] ruido antes\n" + (f"Config carregada: {cfg!r}\n" if com_linha else "") + "[setup] ruido depois\n")
+    (campanha / "logs" / f"isaac_seed{seed}.log").write_text(corpo, encoding="utf-8")
+
+
+def _run_com_cena_do_isaac(cenario, **kw) -> None:
+    """Run cujo `cena_hash` (manifest e GT) e o REAL: people do Isaac + o heightmap em disco; e o log do Isaac."""
+    raiz, c, _ = cenario
+    hm = json.loads((raiz / "apps/isaac_app/standalone/assets/terrains" / TERRENO / "heightmap.json").read_text(encoding="utf-8"))
+    hash_real = rp.gtm.cena_hash(PESSOAS_ISAAC, hm)
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    for nome in ("manifest.json", "ground_truth.json"):
+        p = c / "run_001_1" / nome
+        j = json.loads(p.read_text(encoding="utf-8"))
+        (j["config"] if nome == "manifest.json" else j)["cena_hash"] = hash_real
+        p.write_text(json.dumps(j), encoding="utf-8")
+    _log_isaac(c, **kw)
+
+
+def test_calibracao_e_terreno_aplicados_iguais_aos_do_isaac_pontuam(cenario):
+    _run_com_cena_do_isaac(cenario)
+    linhas, avisos = _rodar(cenario)
+    assert linhas[0]["classe_projetada"] == pa.VERDADEIRA_PROJETADA and linhas[0]["pareamento"] == "ok"
+    assert not any("NAO verificados" in a for a in avisos)
+
+
+def test_camera_aplicada_diferente_da_do_isaac_e_calibracao_divergente(cenario):
+    # o experimento do revisor: 35 graus em vez dos 25 registrados mudaria 1,6 m para 4,8 m e ainda pareava `ok`
+    _run_com_cena_do_isaac(cenario, camera={**CAMERA, "pitch_down_deg": 35.0})
+    linha = _rodar(cenario)[0][0]
+    assert linha["classe_projetada"] == pa.SEM_PROJECAO and linha["motivo_sem_projecao"] == rp.MOTIVO_CALIBRACAO
+    assert "pitch_down_deg" in linha["pareamento"]
+
+
+@pytest.mark.parametrize("campo,valor,nome", [("focal_length_mm", 24.0, "fx"), ("position", [0.30, 0.0, -0.01], "offset_corpo"),
+                                              ("width", 1280, "width")])
+def test_cada_parametro_da_camera_e_conferido(cenario, campo, valor, nome):
+    _run_com_cena_do_isaac(cenario, camera={**CAMERA, campo: valor})
+    assert nome in _rodar(cenario)[0][0]["pareamento"]
+
+
+def test_heightmap_aplicado_diferente_do_da_aquisicao_e_calibracao_divergente(cenario):
+    # o outro experimento do revisor: elevar o heightmap em 1 m trocava a classe com o mesmo `cena_hash` declarado
+    _run_com_cena_do_isaac(cenario)
+    raiz = cenario[0]
+    p = raiz / "apps/isaac_app/standalone/assets/terrains" / TERRENO / "heightmap.json"
+    hm = json.loads(p.read_text(encoding="utf-8"))
+    hm["z"] = [1.0] * len(hm["z"])
+    p.write_text(json.dumps(hm), encoding="utf-8")
+    linha = _rodar(cenario)[0][0]
+    assert linha["motivo_sem_projecao"] == rp.MOTIVO_CALIBRACAO and "cena_hash" in linha["pareamento"]
+
+
+def test_terreno_do_log_do_isaac_diferente_do_aplicado_e_divergente(cenario):
+    _run_com_cena_do_isaac(cenario, terreno="outro_terreno")
+    linha = _rodar(cenario)[0][0]
+    assert linha["motivo_sem_projecao"] == rp.MOTIVO_CALIBRACAO and "outro_terreno" in linha["pareamento"]
+
+
+def test_log_do_isaac_e_o_da_seed_da_run(cenario):
+    _run_com_cena_do_isaac(cenario)
+    _log_isaac(cenario[1], seed=2, camera={**CAMERA, "pitch_down_deg": 35.0})     # outro boot: nao vale para a seed 1
+    assert _rodar(cenario)[0][0]["pareamento"] == "ok"
+
+
+def test_sem_log_do_isaac_a_run_pontua_e_o_aviso_lista_a_lacuna(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    linhas, avisos = _rodar(cenario)
+    assert linhas[0]["classe_projetada"] == pa.VERDADEIRA_PROJETADA
+    assert any("run_001_1" in a and "NAO verificados" in a and "seed 1" in a for a in avisos)
+
+
+def test_log_sem_a_linha_de_config_tambem_nao_e_verificavel(cenario):
+    _run_com_cena_do_isaac(cenario, com_linha=False)
+    linhas, avisos = _rodar(cenario)
+    assert linhas[0]["pareamento"] == "ok" and any("NAO verificados" in a for a in avisos)
+
+
+def test_cli_aceita_logs_em_outro_diretorio(cenario, tmp_path, capsys):
+    pytest.importorskip("yaml")
+    raiz, campanha, _ = cenario
+    _run_com_cena_do_isaac(cenario, camera={**CAMERA, "pitch_down_deg": 35.0})
+    (campanha / "logs").rename(tmp_path / "meus_logs")
+    sim = _sim_yaml(tmp_path)
+    assert rp.main([str(campanha), "--sim-yaml", str(sim), "--raiz", str(raiz), "--logs", str(tmp_path / "meus_logs")]) == 0
+    linhas = list(csv.DictReader((campanha / rp.ARQ_LINHAS).open(encoding="utf-8")))
+    assert linhas[0]["motivo_sem_projecao"] == rp.MOTIVO_CALIBRACAO
 
 
 # -------------------------------------------------------------------- resumo
