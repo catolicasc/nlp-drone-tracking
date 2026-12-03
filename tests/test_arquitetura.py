@@ -53,7 +53,6 @@ ALLOWLIST: dict[str, str] = {
     "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/ros_tools.py R5": "#58",
     "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/run_manifest.py R5": "#58",
     "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/tool_defs.py R5": "#58",
-    "scripts/v2_flight_check.py R5": "#58",
 }
 
 
