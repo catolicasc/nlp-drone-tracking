@@ -127,8 +127,7 @@ def ira_first_asset(folder_url: str, entries: Sequence[tuple[str, bool]]) -> str
     for nome, e_diretorio in entries:
         if e_diretorio:
             continue
-        ponto = nome.rfind(".")
-        if ponto != -1 and nome[ponto + 1:].lower() in ("usd", "usda"):
+        if ira_eligible(nome):
             return f"{base}/{nome}"
     return None
 
