@@ -160,8 +160,7 @@ class V2VlmAgentNode(Node):
             float(self.get_parameter("mission_wall_cap_s").value),
         )
         # o cliente confere o prazo antes/depois de cada backoff e tentativa (#63 item 2)
-        self._vlm.guarda_prazo = self._tools.deadline_exceeded
-        self._vlm.prazo_restante = self._tools.deadline_remaining
+        self._vlm.ligar_prazo(self._tools.prazo_missao)
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt(self._tools.perception_mode)},
@@ -184,6 +183,7 @@ class V2VlmAgentNode(Node):
         except Exception as exc:  # noqa: BLE001
             self._finish({"event": "error", "success": False, "error": str(exc)})
         finally:
+            self._vlm.ligar_prazo(None)
             with self._lock:
                 self._busy = False
 

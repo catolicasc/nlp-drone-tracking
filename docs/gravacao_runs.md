@@ -331,7 +331,7 @@ sucesso=false`, contando como fracasso da condição (viés contra `vlm_only`/`h
   `action="nenhuma: RTL e LAND nao confirmados"`, `ok=false`, `abort_recusado=true` no resultado da tool (nome
   histórico: cobre recusado, exceção do serviço e aceito sem confirmação). O **manifest** distingue os casos em
   `resultado.termino` pelos campos `rtl_aceito`/`land_aceito`: `abort_nao_confirmado` x `abort_recusado`.
-- **Prazo da missão dentro das retentativas** (`VlmClient.guarda_prazo`/`prazo_restante`, ligadas pelo agente):
+- **Prazo da missão dentro das retentativas** (`PrazoMissao` ligado ao cliente por `VlmClient.ligar_prazo` no início da missão e desligado no `finally` de `_run_task`; a conta vive em `relogio_missao.RelogioMissao`, pura e testada sem ROS):
   o cliente confere o orçamento antes de cada tentativa e antes/depois de cada backoff (espera limitada ao
   prazo restante) e levanta `PrazoMissaoExcedido`; o agente também reconfere antes de despachar **cada** tool. O timeout de cada
   requisição HTTP é `min(timeout do backend, prazo restante)` (piso 0,05 s), e a **última** falha de infra, esgotadas as

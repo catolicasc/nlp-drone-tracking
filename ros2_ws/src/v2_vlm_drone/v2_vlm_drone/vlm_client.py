@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +90,14 @@ class VlmEncerraMissao(VlmClientError):
     """Base das falhas do cliente que ENCERRAM a missao (prazo estourado, VLM indisponivel). Quem captura
     `VlmClientError`/`Exception` em volta de uma chamada ao VLM deve fazer `except VlmEncerraMissao: raise` antes,
     para elas nunca virarem "a tool falhou" e o drone seguir voando (#68, guardiao 5)."""
+
+
+class PrazoMissao(Protocol):
+    """Prazo da missao visto pelo cliente: `excedido() -> (estourou, motivo)` e `restante() -> segundos | None`."""
+
+    def excedido(self) -> tuple[bool, str]: ...
+
+    def restante(self) -> float | None: ...
 
 
 class PrazoMissaoExcedido(VlmEncerraMissao):
@@ -190,10 +198,9 @@ class VlmClient:
         self._sleep = sleep
         self._clock = clock
         self.on_event = on_event  # o agente publica os eventos do pool em /v2/status
-        # Guarda do prazo da missao (#63 item 2), ligada pelo agente: `guarda_prazo() -> (estourou, motivo)` e
-        # `prazo_restante() -> segundos|None`. Sem ela (baseline, testes) o cliente nao conhece prazo.
-        self.guarda_prazo: Callable[[], tuple[bool, str]] | None = None
-        self.prazo_restante: Callable[[], float | None] | None = None
+        # Prazo da missao (#63 item 2, #71), ligado pelo agente via `ligar_prazo`. Sem ele (baseline, testes)
+        # o cliente nao conhece prazo.
+        self._prazo: PrazoMissao | None = None
         chaves = [config.api_key, *config.api_keys_extra]
         primario = VlmBackend(
             nome=PRIMARY, api_base=config.api_base,
@@ -249,18 +256,22 @@ class VlmClient:
 
         return redigir_segredos(re.sub(r"[A-Za-z0-9_\-]+", _por_prefixo, texto))
 
+    def ligar_prazo(self, prazo: PrazoMissao | None) -> None:
+        """Liga (ou, com None, desliga) o prazo da missao que limita backoff e timeout das requisicoes."""
+        self._prazo = prazo
+
     def _checar_prazo(self) -> None:
         """Levanta `PrazoMissaoExcedido` se a guarda do prazo (quando ligada) diz que estourou."""
-        if self.guarda_prazo is None:
+        if self._prazo is None:
             return
-        estourou, motivo = self.guarda_prazo()
+        estourou, motivo = self._prazo.excedido()
         if estourou:
             raise PrazoMissaoExcedido(motivo)
 
     def _dormir(self, segundos: float) -> None:
         """Backoff limitado pelo prazo restante da missao; confere o prazo de novo ao acordar."""
         self._checar_prazo()
-        restante = self.prazo_restante() if self.prazo_restante is not None else None
+        restante = self._prazo.restante() if self._prazo is not None else None
         if restante is not None:
             segundos = min(segundos, max(restante, 0.0))
         self._sleep(segundos)
@@ -536,7 +547,7 @@ class VlmClient:
 
     def _timeout_da_requisicao(self, backend: VlmBackend) -> float:
         """`min(timeout do backend, prazo restante da missao)`: a requisicao nunca ultrapassa o orcamento (#68)."""
-        restante = self.prazo_restante() if self.prazo_restante is not None else None
+        restante = self._prazo.restante() if self._prazo is not None else None
         if restante is None:
             return backend.timeout_sec
         return min(backend.timeout_sec, max(float(restante), TIMEOUT_MIN_S))
