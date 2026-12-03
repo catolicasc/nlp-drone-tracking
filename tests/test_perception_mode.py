@@ -277,7 +277,7 @@ def test_orcamento_de_tempo_na_base_simulada_e_teto_de_parede():
     assert t.mission_elapsed()[1] == "parede"
     # /clock publicando um valor congelado (sim avanca 10 s em 4000 s de parede): so o teto de parede pega
     t._sim_now, t._sim_recv_wall = 100.0 + 10.0, _t.monotonic()
-    t._mission_t0_mono = _t.monotonic() - 4000.0
+    t._relogio.t0_mono = _t.monotonic() - 4000.0
     assert t.mission_elapsed() == (pytest.approx(10.0), "simulacao")
     assert "teto de parede" in t.deadline_exceeded()[1]
     ok, motivo = t._safety_check(_t.monotonic())
@@ -976,8 +976,31 @@ def test_prazo_restante_considera_o_teto_de_parede_como_deadline_exceeded():
     assert t.deadline_remaining() is None  # antes de start_mission
     t.start_mission(600.0, 3600.0)
     assert 590.0 < t.deadline_remaining() <= 600.0
-    t._mission_t0_mono = _t.monotonic() - 3590.0  # 3590 s de parede; o orcamento (parede, /clock ausente) ja estourou
-    t._mission_deadline_s = 4000.0
+    t._relogio.t0_mono = _t.monotonic() - 3590.0  # 3590 s de parede; o orcamento (parede, /clock ausente) ja estourou
+    t._relogio.deadline_s = 4000.0
     assert t.deadline_remaining() <= 10.0  # manda o teto de parede, nao o orcamento folgado
     t.start_mission(None, 120.0)
     assert 0.0 < t.deadline_remaining() <= 120.0  # sem orcamento: so o teto
+
+
+def test_prazo_missao_excedido_e_restante_concordam_nos_tres_regimes():
+    import time as _t
+
+    t = make_tools("hybrid", yolo_found=False, vlm_found=False)
+    prazo = t.prazo_missao
+    # sim vivo: o orcamento corre no /clock
+    t._sim_now, t._sim_recv_wall = 100.0, _t.monotonic()
+    t.start_mission(600.0, 3600.0)
+    t._sim_now, t._sim_recv_wall = 100.0 + 610.0, _t.monotonic()
+    assert prazo.excedido()[0] is True and prazo.restante() <= -9.0
+    t._sim_now = 100.0 + 500.0
+    assert prazo.excedido()[0] is False and 99.0 <= prazo.restante() <= 100.0
+    # sim parado (/clock sem chegar): cai para a parede
+    t._sim_recv_wall = _t.monotonic() - 60.0
+    t._relogio.t0_mono = _t.monotonic() - 700.0
+    assert prazo.excedido()[0] is True and prazo.restante() < 0.0
+    # sem orcamento: so o teto de parede
+    t.start_mission(None, 120.0)
+    assert prazo.excedido()[0] is False and 0.0 < prazo.restante() <= 120.0
+    t._relogio.t0_mono = _t.monotonic() - 130.0
+    assert prazo.excedido()[0] is True and prazo.restante() < 0.0

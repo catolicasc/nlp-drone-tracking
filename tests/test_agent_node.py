@@ -40,6 +40,10 @@ class VlmFalso:
         self.reset_stats()
 
     on_event = None
+    prazo = "nao ligado"
+
+    def ligar_prazo(self, prazo):
+        self.prazo = prazo
 
     def describe(self):
         return [{"nome": "primary", "api_base": "http://x", "model": "m", "chaves": 1}]
@@ -89,6 +93,12 @@ class ToolsFalsas:
 
     def deadline_remaining(self):
         return 1.0
+
+    @property
+    def prazo_missao(self):
+        return self
+    excedido = lambda self: self.deadline_exceeded()  # noqa: E731
+    restante = lambda self: self.deadline_remaining()  # noqa: E731
 
     def mission_elapsed(self):
         return 12.0, "simulacao" if self.estourou else "parede"
@@ -159,6 +169,7 @@ def test_orcamento_de_tempo_encerra_o_laco_com_timeout_tempo():
     assert len({e.get("mission_id") for e in ev}) == 1
     assert vlm.calls == 2  # o 3o passo nem chegou a consultar o VLM
     assert _manifest(ev)["resultado"]["termino"] == "timeout_tempo"
+    assert vlm.prazo is None  # desligado no finally de _run_task
 
 
 def test_missoes_seguidas_tem_mission_id_diferente():

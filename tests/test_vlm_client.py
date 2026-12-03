@@ -488,12 +488,19 @@ def test_from_env_le_retentativas_de_infra(env):
 
 # ---------------------------------------------------------------- #63: prazo, malformadas sem chave, transporte
 
+class PrazoFalso:
+    """Implementa `PrazoMissao` com callbacks de teste."""
+
+    def __init__(self, excedido, restante):
+        self.excedido, self.restante = excedido, restante
+
+
 def test_prazo_estoura_durante_o_backoff_e_nenhuma_nova_tentativa_sai(fake):
     srv = fake([(503, {"error": "high demand"}, 0), (200, OK_BODY, 0)])
     c, rel = pool_infra(srv.url, ["KEY-A"])
     agora = {"sim": 599.0}
-    c.guarda_prazo = lambda: (agora["sim"] > 600.0, f"orcamento de tempo excedido ({agora['sim']:.0f}s simulacao > 600s)")
-    c.prazo_restante = lambda: 600.0 - agora["sim"]
+    c.ligar_prazo(PrazoFalso(lambda: (agora["sim"] > 600.0, f"orcamento de tempo excedido ({agora['sim']:.0f}s simulacao > 600s)"),
+                             lambda: 600.0 - agora["sim"]))
     dormiu = []
 
     def dorme(s):
@@ -510,7 +517,7 @@ def test_prazo_estoura_durante_o_backoff_e_nenhuma_nova_tentativa_sai(fake):
 def test_prazo_ja_estourado_nem_tenta_a_chamada(fake):
     srv = fake([])
     c = cliente(srv.url)
-    c.guarda_prazo = lambda: (True, "orcamento de tempo excedido")
+    c.ligar_prazo(PrazoFalso(lambda: (True, "orcamento de tempo excedido"), lambda: None))
     with pytest.raises(PrazoMissaoExcedido):
         c.chat(MSG)
     assert srv.requisicoes == [] and c.calls == 0
@@ -601,11 +608,11 @@ def test_timeout_da_requisicao_e_o_menor_entre_o_do_backend_e_o_prazo_restante(m
     _patch_urlopen(monkeypatch, abre)
     c, _ = pool_infra("http://x/v1", ["KEY-A"], timeout=120.0)
     c.chat(MSG)  # sem prazo ligado: o do backend
-    c.prazo_restante = lambda: 1.0
+    c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 1.0))
     c.chat(MSG)  # 1 s restante: a requisicao nao passa disso
-    c.prazo_restante = lambda: 500.0
+    c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 500.0))
     c.chat(MSG)  # prazo folgado: o do backend
-    c.prazo_restante = lambda: 0.0
+    c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 0.0))
     c.chat(MSG)  # (a guarda e quem recusa; aqui so o piso: urlopen nunca recebe 0)
     assert vistos[0] == 120.0 and vistos[1] == 1.0 and vistos[2] == 120.0 and 0 < vistos[3] <= 0.05
 
@@ -623,8 +630,8 @@ def test_ultima_falha_que_cruza_o_prazo_vira_prazo_excedido_e_nao_indisponivel(m
 
     _patch_urlopen(monkeypatch, abre)
     c, _ = pool_infra("http://x/v1", ["KEY-A"], retentativas=0)
-    c.guarda_prazo = lambda: (agora["sim"] > 600.0, f"orcamento de tempo excedido ({agora['sim']:.0f}s simulacao > 600s)")
-    c.prazo_restante = lambda: 600.0 - agora["sim"]
+    c.ligar_prazo(PrazoFalso(lambda: (agora["sim"] > 600.0, f"orcamento de tempo excedido ({agora['sim']:.0f}s simulacao > 600s)"),
+                             lambda: 600.0 - agora["sim"]))
     with pytest.raises(PrazoMissaoExcedido, match="601s"):
         c.chat(MSG)
     assert [a["outcome"] for a in c.attempts] == ["http_503"]
@@ -639,8 +646,7 @@ def test_ultima_falha_dentro_do_prazo_continua_indisponivel(monkeypatch):
 
     _patch_urlopen(monkeypatch, abre)
     c, _ = pool_infra("http://x/v1", ["KEY-A"], retentativas=0)
-    c.guarda_prazo = lambda: (False, "")
-    c.prazo_restante = lambda: 300.0
+    c.ligar_prazo(PrazoFalso(lambda: (False, ""), lambda: 300.0))
     with pytest.raises(VlmIndisponivelError):
         c.chat(MSG)
 

@@ -25,6 +25,7 @@ from .evidence import save_search_evidence
 from .frame_pose import FrameRegistro, PoseBuffer
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
+from .relogio_missao import RelogioMissao
 from .tool_defs import (
     ERRO_DETECTOR_INDISPONIVEL,
     ERRO_IMAGEM_DESATUALIZADA,
@@ -70,16 +71,26 @@ ABORT_ACAO_NENHUMA = "nenhuma: RTL e LAND nao confirmados"
 
 
 
+class _PrazoDaMissao:
+    """Adaptador de `V2RosTools` para o protocolo `PrazoMissao` do cliente VLM (mesma base de `deadline_*`)."""
+
+    def __init__(self, tools: "V2RosTools") -> None:
+        self._tools = tools
+
+    def excedido(self) -> tuple[bool, str]:
+        return self._tools.deadline_exceeded()
+
+    def restante(self) -> float | None:
+        return self._tools.deadline_remaining()
+
+
 class V2RosTools:
     # Defaults de classe: estado de tempo/frame que doubles de teste (via __new__) nao inicializam.
     _sim_now: float | None = None
     _sim_recv_wall: float = 0.0
     _pose_recv_wall: float = 0.0
     _frame_reg: FrameRegistro | None = None   # ultimo frame recebido (registro unico, #55 C5)
-    _mission_t0_mono: float | None = None
-    _mission_t0_sim: float | None = None
-    _mission_deadline_s: float | None = None
-    _mission_wall_cap_s: float = 3600.0
+    _relogio_missao: RelogioMissao | None = None  # criado sob demanda (doubles via __new__ nao rodam __init__)
     # (t0 monotonico, t0 de simulacao ou None) da busca em curso; ver `_mark_search`
     _search_mark: tuple[float, float | None] | None = None
     _have_pose = False
@@ -207,46 +218,39 @@ class V2RosTools:
 
     # ---- relogio da missao (orcamento de 600 s SIMULADOS, protocolo c01) -----
 
+    @property
+    def _relogio(self) -> RelogioMissao:
+        if self._relogio_missao is None:
+            self._relogio_missao = RelogioMissao()
+        return self._relogio_missao
+
     def start_mission(self, deadline_s: float | None = None, wall_cap_s: float = 3600.0) -> None:
         """Marca o inicio da missao: intervalos de parede em tempo monotonico; sim via /clock."""
-        self._mission_t0_mono = time.monotonic()
-        self._mission_t0_sim = self._sim_now
-        self._mission_deadline_s = float(deadline_s) if deadline_s else None
-        self._mission_wall_cap_s = float(wall_cap_s)
+        self._relogio.iniciar(time.monotonic(), self._sim_now, deadline_s, wall_cap_s)
 
     def _sim_clock_live(self) -> bool:
         return self._sim_now is not None and (time.monotonic() - self._sim_recv_wall) < 5.0
 
+    def _leitura_relogio(self) -> tuple[float, float | None, bool]:
+        return time.monotonic(), self._sim_now, self._sim_clock_live()
+
+    @property
+    def prazo_missao(self) -> _PrazoDaMissao:
+        """Prazo da missao para `VlmClient.ligar_prazo`."""
+        return _PrazoDaMissao(self)
+
     def mission_elapsed(self) -> tuple[float, str]:
         """(segundos desde start_mission, base). Base `simulacao` se /clock esta vivo, senao `parede`."""
-        if self._mission_t0_mono is None:
-            return 0.0, "parede"
-        if self._mission_t0_sim is not None and self._sim_clock_live():
-            return float(self._sim_now) - float(self._mission_t0_sim), "simulacao"
-        return time.monotonic() - self._mission_t0_mono, "parede"
+        return self._relogio.decorrido(*self._leitura_relogio())
 
     def deadline_exceeded(self) -> tuple[bool, str]:
         """(estourou, motivo): orcamento na base do relogio da missao OU teto de parede (clock congelado)."""
-        if self._mission_t0_mono is None:
-            return False, ""
-        elapsed, base = self.mission_elapsed()
-        if self._mission_deadline_s is not None and elapsed > self._mission_deadline_s:
-            return True, f"orcamento de tempo excedido ({elapsed:.0f}s {base} > {self._mission_deadline_s:.0f}s)"
-        wall = time.monotonic() - self._mission_t0_mono
-        if wall > self._mission_wall_cap_s:
-            return True, f"teto de parede excedido ({wall:.0f}s > {self._mission_wall_cap_s:.0f}s; clock de simulacao parado?)"
-        return False, ""
+        return self._relogio.excedido(*self._leitura_relogio())
 
     def deadline_remaining(self) -> float | None:
         """Segundos que restam: o MENOR entre o orcamento (base do relogio da missao) e o teto de parede; None antes
         de `start_mission`."""
-        if self._mission_t0_mono is None:
-            return None
-        # o mesmo orcamento de `deadline_exceeded`: o menor entre o que resta do orcamento e o do teto de parede
-        restos = [self._mission_wall_cap_s - (time.monotonic() - self._mission_t0_mono)]
-        if self._mission_deadline_s is not None:
-            restos.append(self._mission_deadline_s - self.mission_elapsed()[0])
-        return min(restos)
+        return self._relogio.restante(*self._leitura_relogio())
 
     def _mark_search(self) -> float:
         """Inicio de uma busca/varredura: devolve o t0 monotonico (o que `_safety_status` recebe) e guarda
