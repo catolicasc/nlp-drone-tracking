@@ -16,7 +16,7 @@ from std_msgs.msg import String
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
-from .vlm_client import VlmClient, VlmClientError
+from .vlm_client import ERRO_TIPO_INFRA_VLM, VlmClient, VlmClientError, VlmIndisponivelError
 
 
 class V2VlmAgentNode(Node):
@@ -225,11 +225,28 @@ class V2VlmAgentNode(Node):
                         "summary": "Missão terminou sem complete_task do VLM.",
                     }
                 )
+        except VlmIndisponivelError as exc:
+            self._finish_infra_vlm(exc)
         except Exception as exc:  # noqa: BLE001
             self._finish({"event": "error", "success": False, "error": str(exc)})
         finally:
             with self._lock:
                 self._busy = False
+
+    def _finish_infra_vlm(self, exc: VlmIndisponivelError) -> None:
+        """VLM fora do ar apos retentativas e rotacao (#62): tenta pousar com seguranca e encerra com `erro_tipo`.
+
+        O manifest invalida a run (`infra: vlm indisponivel`) em vez de contar fracasso da condicao.
+        """
+        self.get_logger().error(f"VLM indisponivel ({exc.tipo}): {exc}")
+        try:
+            abort = self._tools.execute("safe_abort", {"reason": f"VLM indisponivel ({exc.tipo})"})
+        except Exception as abort_exc:  # noqa: BLE001 - o encerramento da missao nao pode depender do aborto
+            self.get_logger().warning(f"safe_abort apos falha do VLM falhou: {abort_exc}")
+            abort = json.dumps({"ok": False, "error": str(abort_exc)}, ensure_ascii=False)
+        self._publish_status({"event": "tool_result", "tool": "safe_abort", "result": abort})
+        self._finish({"event": "error", "success": False, "error": str(exc),
+                      "erro_tipo": ERRO_TIPO_INFRA_VLM, "vlm_tipo": exc.tipo})
 
     def _finish(self, payload: dict[str, Any]) -> None:
         """Publica as estatisticas da missao (consumidas pelo v2_run_recorder) e o evento final."""

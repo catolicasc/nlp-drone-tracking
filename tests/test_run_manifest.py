@@ -521,3 +521,60 @@ def test_frame_t_sim_presente_preserva_o_carimbo_do_frame():
     m = _build(_com_deteccao_ts(obs(3, True, 4.0, 3.0, t_sim=19.0), 19.8))
     assert m["resultado"]["t_primeira_deteccao_sim_s"] == pytest.approx(19.0)
     assert m["resultado"]["t_primeira_deteccao_sim_motivo_nulo"] is None
+
+# ---------------------------------------------------------------- VLM indisponivel = infraestrutura (issue #62)
+
+def _stats_com(tentativas: list[str]) -> dict:
+    return {"event": "mission_stats", "vlm_calls": len(tentativas), "vlm_latencies_ms": [1.0] * len(tentativas),
+            "vlm_calls_planning": len(tentativas), "vlm_calls_vision": 0, "vlm_latencies_planning_ms": [1.0] * len(tentativas),
+            "vlm_latencies_vision_ms": [], "setpoints_clamped": 0, "_t": T0 + 20,
+            "vlm_errors": {o: tentativas.count(o) for o in set(tentativas) if o != "ok"},
+            "vlm_attempts": [{"kind": "planejamento", "outcome": o, "ms": 1.0, "backend": "primary", "key": 0, "model": "m"}
+                             for o in tentativas]}
+
+
+def _erro(tentativas: list[str], **terminal) -> list[dict]:
+    base = eventos_sucesso()[:3]
+    return base + [_stats_com(tentativas),
+                   {"event": "error", "success": False, "error": "VLM HTTP 503: UNAVAILABLE", "_t": T0 + 21, **terminal}]
+
+
+def test_erro_infra_vlm_marcado_pelo_agente_invalida_a_run_com_o_motivo():
+    m = _build(_erro(["ok", "http_503", "http_503"], erro_tipo=rm.ERRO_TIPO_INFRA_VLM, vlm_tipo="http_503"))
+    assert m["valida"] is False and m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (http_503)"
+    assert m["motivo_invalida"].startswith("infra: vlm indisponivel")
+    assert m["resultado"]["termino"] == "erro" and m["resultado"]["sucesso"] is False
+    assert m["vlm"]["erros"] == {"http_503": 2}
+
+
+def test_erro_infra_vlm_sem_vlm_tipo_usa_o_ultimo_desfecho_das_tentativas():
+    m = _build(_erro(["ok", "timeout"], erro_tipo=rm.ERRO_TIPO_INFRA_VLM))
+    assert m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (timeout)"
+
+
+def test_erro_legado_sem_erro_tipo_cuja_ultima_tentativa_foi_5xx_tambem_invalida():
+    """Runs gravadas antes do #62 (c01 run_011_3): `error` sem `erro_tipo`, ultima tentativa http_503."""
+    m = _build(_erro(["ok", "ok", "http_503"]))
+    assert m["valida"] is False and m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (http_503)"
+
+
+@pytest.mark.parametrize("tentativas", [["ok", "http_429"], ["ok", "http_400"], ["http_503", "ok"], ["ok", "resposta_nao_json"]])
+def test_erro_que_nao_e_indisponibilidade_do_vlm_continua_valido(tentativas):
+    m = _build(_erro(tentativas))
+    assert m["valida"] is True and m["motivo_invalida"] == ""
+
+
+def test_infra_vlm_so_vale_para_termino_em_erro():
+    ev = eventos_sucesso()
+    ev.insert(-1, _stats_com(["ok", "http_503", "ok"]))  # 503 absorvido por retentativa e a missao terminou bem
+    m = _build(ev)
+    assert "infra: vlm" not in m["motivo_invalida"]
+
+
+def test_manifest_infra_vlm_valida_no_agregar_runs(tmp_path):
+    camp = tmp_path / "c00_piloto"
+    (camp / "run_001_7").mkdir(parents=True)
+    m = _build(_erro(["ok", "http_503"], erro_tipo=rm.ERRO_TIPO_INFRA_VLM, vlm_tipo="http_503"))
+    (camp / "run_001_7" / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    assert out.returncode == 0, out.stdout + out.stderr

@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "campanha": "c01_deslizamento",
+  "run": "run_011_3",
+  "mission_id": "690a7b37384f",
+  "seed": 3,
+  "valida": true,
+  "motivo_invalida": "",
+  "inicio": "2026-12-03T09:42:00-03:00",
+  "fim": "2026-12-03T09:43:03-03:00",
+  "commit_tracking": "8527991",
+  "config": {
+    "sim_yaml_sha256": "46fc06163f56abd877c9cc598282c65263d038f18be3e923d8724639ae25cf21",
+    "terrain": "cenario_deslizamento",
+    "ground_truth_dir": "",
+    "people_count": 10,
+    "people_animated": true,
+    "victims_count": 4,
+    "victims_seed": 3,
+    "cena_hash": "d1f4cc01bb5bc3f8359312e48c556327d4467ac7e74bb8549aa653e57aaabc35",
+    "vlm_model": "gemini-2.5-flash",
+    "yolo_model": "yolov8n.pt",
+    "ground_truth": {
+      "arquivo": "/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/ground_truth/ground_truth_cenario_deslizamento_3.json",
+      "session_id": "a1311da71a4845be8dc28a36f7e610c5",
+      "seed": 3,
+      "seed_origem": "victims.seed",
+      "seeds": {
+        "vitimas": 3,
+        "pedestres_plano": 3,
+        "ira": 3,
+        "estaticas": null,
+        "people_seed_configurada": 3
+      },
+      "cena_hash": "d1f4cc01bb5bc3f8359312e48c556327d4467ac7e74bb8549aa653e57aaabc35",
+      "terrain": "cenario_deslizamento",
+      "gerado_em": "2026-12-03T09:38:14-03:00"
+    },
+    "yolo_conf": 0.5,
+    "vlm_pool": [
+      {
+        "nome": "primary",
+        "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-2.5-flash",
+        "chaves": 1
+      },
+      {
+        "nome": "fallback_0",
+        "api_base": "https://api.openai.com/v1",
+        "model": "gpt-5-mini",
+        "chaves": 1
+      }
+    ],
+    "yolo_confirm_vlm": true,
+    "limites": {
+      "min_alt_m": 0.5,
+      "max_alt_m": 10.0,
+      "max_radius_m": 15.0
+    },
+    "max_steps": 25,
+    "perception_mode": "vlm_only",
+    "orcamento_s": 600.0,
+    "sim_rate": 0.619,
+    "relogio": "sim",
+    "tempo_base": "simulacao(/clock)",
+    "clock": {
+      "mensagens": 1216,
+      "regressoes": 0,
+      "congelado_s": 0.04811335099657299,
+      "pausa_max_s": 0.21716377600387204,
+      "problema": ""
+    }
+  },
+  "tarefa": "Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse.",
+  "condicao": "vlm_only",
+  "resultado": {
+    "sucesso": false,
+    "sucesso_agente": false,
+    "criterio_tempo": "ok",
+    "sucesso_sem_tempo": false,
+    "criterio": "confirmacao_elegivel_a_<=15m_de_pessoa_estatica_e_complete_task_ok_em_25_passos_e_600s_simulacao|cenario_com_pedestres(nao_verificavel)",
+    "passos": 5,
+    "t_primeira_deteccao_s": 32.22,
+    "t_primeira_verdadeira_s": 32.22,
+    "t_primeira_deteccao_sim_s": 32.22,
+    "t_primeira_deteccao_sim_motivo_nulo": null,
+    "t_primeira_deteccao_parede_s": 52.78,
+    "t_missao_s": 38.91,
+    "t_missao_sim_s": 38.91,
+    "t_missao_parede_s": 62.88,
+    "termino": "erro",
+    "resumo_agente": "VLM HTTP 503: [{\n  \"error\": {\n    \"code\": 503,\n    \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",\n    \"status\": \"UNAVAILABLE\"\n  }\n}\n]"
+  },
+  "tools": {
+    "contagem": {
+      "get_drone_status": 1,
+      "takeoff": 1,
+      "search_for_target": 1,
+      "land": 1
+    }
+  },
+  "vlm": {
+    "chamadas": 10,
+    "latencias_ms": [
+      1027.4,
+      703.9,
+      2384.4,
+      3999.1,
+      22228.1,
+      2473.3,
+      3206.6,
+      2726.9,
+      2804.9,
+      1647.8
+    ],
+    "chamadas_planejamento": 5,
+    "chamadas_visao": 5,
+    "latencias_planejamento_ms": [
+      1027.4,
+      703.9,
+      2384.4,
+      2804.9,
+      1647.8
+    ],
+    "latencias_visao_ms": [
+      3999.1,
+      22228.1,
+      2473.3,
+      3206.6,
+      2726.9
+    ],
+    "erros": {
+      "http_503": 1
+    },
+    "telemetria_ausente": false,
+    "backend_trocado": false,
+    "backend_usado": "primary",
+    "modelos_usados": [
+      "gemini-2.5-flash"
+    ],
+    "trocas_chave": 0,
+    "trocas_backend": 0,
+    "chaves_usadas": [
+      0
+    ],
+    "erros_por_chave": {
+      "primary:0": {
+        "http_503": 1
+      }
+    },
+    "eventos_pool": []
+  },
+  "trajetoria": {
+    "distancia_m": 7.1,
+    "arquivo": "pose.csv",
+    "amostras": 271
+  },
+  "seguranca": {
+    "agl_min_m": 0.31,
+    "obst_min_m": null,
+    "colisoes": null,
+    "setpoints_recusados": 0,
+    "setpoints_clampados": 0
+  },
+  "deteccao": {
+    "confirmadas": 1,
+    "verdadeiras": 1,
+    "falsos_positivos": 0,
+    "nao_verificaveis": 0,
+    "sem_ground_truth": 0,
+    "sem_pose_medida": 0,
+    "candidatos_nao_pontuados": 0,
+    "raio_fp_m": 15.0,
+    "evidencias": [
+      "/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/search_evidence/search_20261203_094256/target_step_005.json"
+    ],
+    "erro_pos_m": [
+      8.68
+    ],
+    "pessoas_reais": 4,
+    "pessoas_animadas": 10,
+    "confirmacoes": [
+      {
+        "t_s": 52.78,
+        "tool": "search_for_target",
+        "classe": "verdadeira",
+        "dist_m": 8.68,
+        "backend": "vlm",
+        "conf_yolo": null
+      }
+    ],
+    "candidatos": []
+  },
+  "arquivos": [
+    "pose.csv",
+    "range_down.csv",
+    "status.log",
+    "ground_truth.json"
+  ]
+}

@@ -54,3 +54,6 @@ ros2_ws/.../
 
 # Ground truth por seed (deterministico a partir de sim.yaml; regenerado a cada run)
 runs/ground_truth/
+
+# Fixtures de teste (runs reais copiadas): status.log nao e lixo aqui
+!tests/fixtures/**/*.log

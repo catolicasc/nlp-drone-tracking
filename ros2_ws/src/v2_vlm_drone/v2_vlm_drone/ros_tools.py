@@ -26,7 +26,7 @@ from .frame_pose import FrameRegistro, PoseBuffer
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
 from .tool_defs import VISUAL_VLM_TOOLS
-from .vlm_client import VlmClient
+from .vlm_client import VlmClient, VlmIndisponivelError
 from .waits import esperar
 from .yolo_detector import DetectorIndisponivel, YoloPersonDetector
 
@@ -262,6 +262,8 @@ class V2RosTools:
             result = handler(args)
             self._memory.add_action(f"{name}({args}) -> {result[:220]}")
             return result
+        except VlmIndisponivelError:
+            raise  # VLM fora do ar nao vira "tool falhou": o agente encerra a missao como infra_vlm (#62)
         except Exception as exc:  # noqa: BLE001
             erro: dict[str, Any] = {"ok": False, "error": str(exc)}
             if name in DETECTION_TOOLS:  # excecao tambem segue o contrato estavel das tools de deteccao

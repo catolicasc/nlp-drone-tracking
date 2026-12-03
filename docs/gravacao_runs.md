@@ -150,9 +150,20 @@ explícito. Configuração no `.env` (as chaves ficam só lá; ver `.env.example
 
 **Rotação.** HTTP 429 ou 401 → a chamada é refeita com a próxima chave (começa pela última que
 funcionou); a chave rejeitada fica em quarentena por `LVLM_KEY_QUARANTINE_S` (ou `Retry-After`,
-se maior) e a quarentena vale entre missões. Outros erros (400, 403, 5xx, timeout) **não** trocam
+se maior) e a quarentena vale entre missões. Outros erros 4xx (400, 403...) **não** trocam
 de chave: sobem como antes (inclusive o 400 de "não suporta tools" que alterna o agente para o
 protocolo JSON). Com todas as chaves em quarentena e sem fallback a chamada falha com erro claro.
+
+**Falha de infraestrutura do VLM (issue #62).** HTTP 5xx (ex.: 503 "high demand"), timeout de rede e
+erro de conexão (`outcome` ∈ `http_5xx`, `timeout`, `url_error`; `vlm_client.eh_desfecho_infra`) não
+dizem nada sobre a chave: a chamada é **retentada na mesma chave** com backoff exponencial
+(`infra_retentativas=3` extras, 2 → 4 → 8 s; `LVLM_INFRA_RETRIES`, `LVLM_INFRA_BACKOFF_S`). Persistindo,
+**rotaciona** a chave e depois o backend como em 429, porém **sem quarentena** (o serviço pode
+voltar). Cada tentativa fica em `vlm_attempts`/`vlm_errors` (`http_503: N`); retentativas viram
+`vlm_failover` com `tipo=retentativa` (`motivo`, `tentativa`, `de`, `espera_s`) e as trocas seguem em
+`vlm_trocas_chave`/`vlm_trocas_backend`. O backoff gasta tempo da missão (base `/clock`). Esgotado tudo,
+o cliente levanta `VlmIndisponivelError` (`tipo` = desfecho da última tentativa), que nem as tools de
+visão engolem: o agente encerra a missão (ver "Falha de infraestrutura do VLM" em "O que o manifest decide").
 
 **Fallback, nunca silencioso.** Só quando todas as chaves do pool falharam. O modelo do
 fallback **não é o do protocolo** (`LVLM_MODEL` é fixo no c01), então a troca é registrada de
@@ -170,7 +181,8 @@ três formas: evento `vlm_failover` em `/v2/status` (`chave_trocada` / `backend_
   erro (o detalhe devolvido pelo provedor é redigido antes de virar log).
 
 Testes: `tests/test_vlm_client.py` (servidor HTTP local fake: 429/401 → próxima chave, todas 429 →
-fallback registrado, quarentena, backoff, chaves fora dos logs).
+fallback registrado, quarentena, backoff, chaves fora dos logs; 503 → retentativa 2/4/8 s → rotação →
+fallback → `VlmIndisponivelError`; timeout e conexão recusada; 400 não retenta).
 
 ## Correlação de eventos por missão (issue #35)
 
@@ -223,6 +235,7 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   `yolo_conf` efetivo ou piso **não finito** (NaN/inf);
   `finished.infra` (perda de infraestrutura com motivo explícito: MAVROS/estado/pose
   desatualizados, saída de OFFBOARD, movimentação ou pouso recusados, imagem velha);
+  **VLM indisponível** (#62): `infra: vlm indisponivel (<desfecho>)` (ver abaixo);
   sequência de eventos incompleta ou misturada (ver acima);
   ground truth ausente/de outra seed-terreno-sessão (inclusive de outro boot do Isaac)/incompleto
   /degradado em B (#32, #47); `/clock` visto mas
@@ -270,6 +283,35 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   emite, o agente não; o recorder não o consome, é diagnóstico em `status.log`).
 - **YOLO**: `YOLO_CONF` padrão passou a **0,5** (protocolo c01); o limiar efetivo vai em
   `started.yolo_conf` e `manifest.config.yolo_conf`.
+
+### Falha de infraestrutura do VLM (issue #62)
+
+Antes: um HTTP 503 do provedor encerrava a missão como `event=error` e a run saía `valida=true,
+sucesso=false`, contando como fracasso da condição (viés contra `vlm_only`/`hibrido`). Agora:
+
+- **Agente** (`v2_vlm_agent_node`): se o `VlmIndisponivelError` sobe (retentativa e rotação esgotadas), tenta
+  `safe_abort` (RTL/LAND; o `tool_result` aparece em `/v2/status`; falha do aborto é registrada e não
+  impede o encerramento) e publica `mission_stats` + `error` com
+  `erro_tipo="infra_vlm"` (`vlm_client.ERRO_TIPO_INFRA_VLM`), `vlm_tipo` (`http_503`, `timeout`, `url_error`),
+  `error` (mensagem sem chaves) e `success=false`. Erros comuns do laço continuam `error` **sem** `erro_tipo`.
+- **Manifest** (`run_manifest.infra_vlm_tipo`): `termino=erro` com `erro_tipo=infra_vlm` → `valida=false`,
+  `motivo_invalida="infra: vlm indisponivel (http_503)"` (`MOTIVO_INFRA_VLM` + desfecho). Runs **legadas**
+  (sem `erro_tipo`) valem a mesma regra quando terminam em `error` e a **última** tentativa de
+  `vlm_attempts` foi 5xx/timeout/conexão (sem retentativa, foi ela que levantou a exceção). 429/401/400,
+  resposta inválida ou 5xx seguido de tentativa `ok` **não** invalidam. O agregador filtra pelo prefixo
+  `infra: vlm indisponivel` para o grupo "re-executar".
+- `termino` continua `erro` e `resumo_agente` guarda a mensagem do provedor.
+
+**Reconstrução do manifest** (`scripts/reconstruir_manifest.py <run_dir>... [--dry-run] [--saida arq]`):
+reaplica `run_manifest.build_manifest` (a mesma função do recorder) sobre `status.log` (carimbos
+`_t`/`_m`/`_ts` → tempos de parede, monotônico e simulação), `ground_truth.json`, `pose.csv` e
+`range_down.csv`. Do `manifest.json` anterior só reaproveita o que o `status.log` não guarda: `config`,
+`commit_tracking`, `condicao`, `arquivos` e a qualidade do `/clock`. O manifest anterior é guardado uma vez
+em `manifest.anterior.json` e `config.reconstrucao` registra script, instante e origem do clock
+(`manifest_anterior` ou `sem_telemetria`). Nada é editado à mão e `status.log`/`pose.csv`/GT não são tocados.
+Uso típico: após mudar uma regra de validade, reaplicá-la às runs já gravadas (ex.: c01 `run_011_3` → `valida=false,
+motivo_invalida="infra: vlm indisponivel (http_503)"`). Teste: `tests/test_reconstruir_manifest.py` com a
+run real em `tests/fixtures/c01_run_011_3/` (copiada para `tmp_path`).
 
 ## Relógio de simulação (issue #45)
 
