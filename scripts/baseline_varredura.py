@@ -38,6 +38,8 @@ from v2_vlm_drone.memory import V2Memory
 from v2_vlm_drone.ros_tools import V2RosTools
 from v2_vlm_drone.vlm_client import VlmClientError
 
+ESPERA_ASSINANTE_S_PADRAO = 15.0  # --espera-assinante-s: fonte unica do default (argparse e espera)
+
 
 class SemVlm:
     """Substituto do VlmClient: o baseline nunca pode chamar o VLM."""
@@ -69,6 +71,8 @@ class SemVlm:
 
 
 class BaselineVarredura(Node):
+    _sem_assinante: bool = False  # True se a espera pelo assinante de /v2/status estourou (vai no `started`)
+
     def __init__(self, a: argparse.Namespace) -> None:
         super().__init__("v2_baseline_varredura")
         self._a = a
@@ -98,7 +102,7 @@ class BaselineVarredura(Node):
         """Espera o match DDS com o assinante de /v2/status (recorder) antes de publicar. Mensagens
         publicadas antes do match se perdem (QoS volatil) e a run sai orfa (issue #53). Devolve True se
         casou; no timeout (--espera-assinante-s) avisa no log e segue (o `started` leva o campo)."""
-        limite = float(getattr(self._a, "espera_assinante_s", 15.0))
+        limite = float(self._a.espera_assinante_s)
         t0 = time.monotonic()
         while self._status_pub.get_subscription_count() < 1:
             if time.monotonic() - t0 >= limite:
@@ -179,7 +183,7 @@ class BaselineVarredura(Node):
             "mission_deadline_s": a.deadline_s,
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
-            **({"sem_assinante_status": True} if getattr(self, "_sem_assinante", False) else {}),
+            **({"sem_assinante_status": True} if self._sem_assinante else {}),
         })
         # orcamento de tempo comum com o agente (600 s simulados, base /clock; senao parede), contado
         # a partir do `started` (nao da espera por MAVROS)
@@ -270,7 +274,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=None, help="corte de parede da varredura (s); padrao: --wall-cap-s")
     ap.add_argument("--max-falhas-percepcao", type=int, default=3, help="falhas seguidas do detector (ex.: imagem velha) antes de abortar")
     ap.add_argument("--wait-ready", type=float, default=30.0, help="espera MAVROS conectar (s)")
-    ap.add_argument("--espera-assinante-s", type=float, default=15.0,
+    ap.add_argument("--espera-assinante-s", type=float, default=ESPERA_ASSINANTE_S_PADRAO,
                     help="espera o assinante de /v2/status (recorder) casar antes de publicar ready/started (s)")
     ap.add_argument("--deadline-s", type=float, default=600.0, help="orcamento da missao (s, base /clock se houver; protocolo c01: 600)")
     ap.add_argument("--wall-cap-s", type=float, default=3600.0, help="teto de parede de seguranca (clock congelado)")
