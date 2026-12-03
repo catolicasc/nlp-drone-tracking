@@ -52,6 +52,7 @@ _V2_PKG_DIR = Path(_bootstrap_root) / "ros2_ws" / "src" / "v2_vlm_drone"
 if str(_V2_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_V2_PKG_DIR))
 from v2_vlm_drone import ground_truth as _gt  # noqa: E402
+from boot_markers import fatal as _fatal_boot, pronto as _boot_pronto  # noqa: E402  (contrato com o driver)
 
 # Sessao corrente do ground truth (issue #47, achado 1 do Codex na #41): o identificador e publicado em
 # `sessao_atual.json` (completo=false) AQUI, no primeiro instante do processo, ANTES do bootstrap do IRA
@@ -73,15 +74,13 @@ def _publicar_sessao(completo: bool) -> None:
 try:
     _publicar_sessao(False)
 except _gt.SessaoGtErro as _exc:
-    print(f"[ground_truth] ERRO FATAL: {_exc}", flush=True)
-    raise SystemExit(2)
+    _fatal_boot(f"[ground_truth] {_exc}")
 
 # Erro de configuracao ANTES de subir o Isaac (issue #49): no cenario B `people.seed` e obrigatoria (sem ela o
 # IRA sorteia a seed pelo relogio e a cena nao e reproduzivel numa campanha). A sessao fica `completo=false`.
 _cfg_err = _gt.erro_de_configuracao(_bootstrap_config.get("people"), _bootstrap_config.get("world"))
 if _cfg_err:
-    print(f"[config] ERRO DE CONFIGURACAO: {_cfg_err}", flush=True)
-    raise SystemExit(2)
+    _fatal_boot(f"[config] {_cfg_err}")
 
 # Só é True se o setup do IRA de fato concluiu (ver _setup_ira_people); o
 # _setup_people usa isso para decidir entre pessoas IRA e spawn estático.
@@ -1055,32 +1054,30 @@ def _checar_colisao_de_exclusao(nomes) -> None:
         import omni.client
 
         raiz = f"{get_assets_root_path()}/Isaac/People/Characters"
-        urls: list[str] = []
-        _r, pastas = omni.client.list(raiz)
-        for pasta in pastas or []:
-            nome = pasta.relative_path.strip("/")
-            _r2, arquivos = omni.client.list(f"{raiz}/{nome}")
-            # So o PRIMEIRO .usd/.usda por subpasta, ignorando diretorios: a selecao do loader do IRA 1.7.10
-            # (base_loader.py ~208-302); ver sp.ira_first_asset.
-            escolhido = sp.ira_first_asset(
-                f"{raiz}/{nome}",
-                [(a.relative_path, bool(a.flags & omni.client.ItemFlags.CAN_HAVE_CHILDREN)) for a in arquivos or []])
-            if escolhido:
-                urls.append(escolhido)
+
+        def listar(url: str) -> list[tuple[str, bool]]:
+            _r, itens = omni.client.list(url)
+            return [(a.relative_path, bool(a.flags & omni.client.ItemFlags.CAN_HAVE_CHILDREN)) for a in itens or []]
+
+        # Mesma selecao do IRA 1.7.10 (base_loader.py ~208-302): subpastas da raiz sem as ocultas (`_get_subdirectories`)
+        # e o PRIMEIRO .usd/.usda de cada uma; ver sp.ira_selected_assets (pura, testada).
+        urls = sp.ira_selected_assets(raiz, listar)
     except Exception as exc:  # noqa: BLE001
         print(f"[ira] AVISO: nao consegui listar os personagens para conferir colisao de asset_exclude ({exc!r})")
         return
     colisoes = sp.needle_collisions(urls, nomes)
     if colisoes:
-        raise ValueError("people.asset_exclude: o filtro do IRA (substring) excluiria tambem " + ", ".join(colisoes)
-                         + "; liste esses nomes tambem em asset_exclude (ou remova-os do catalogo)")
+        _fatal_boot("people.asset_exclude: o filtro do IRA (substring) excluiria tambem " + ", ".join(colisoes)
+                    + "; liste esses nomes tambem em asset_exclude (ou remova-os do catalogo)")
 
 
 def main() -> None:
     if _PEOPLE_ANIMATED:
         # Ordem obrigatória: IRA primeiro (abre o stage raiz); drone/câmera depois.
         _setup_ira_people(_bootstrap_config, _bootstrap_root)
-    OracleVisionApp().run()
+    app = OracleVisionApp()
+    _boot_pronto()  # ponto unico de "pronto" (boot_markers.py): cena montada, antes do PLAY
+    app.run()
 
 
 if __name__ == "__main__":

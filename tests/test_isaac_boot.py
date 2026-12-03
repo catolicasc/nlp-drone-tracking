@@ -1,4 +1,7 @@
-"""Espera do boot do Isaac no driver de campanha (scripts/lib/isaac_boot.sh; issue #59 do repo pai).
+"""Espera do boot do Isaac no driver de campanha (scripts/lib/isaac_boot.sh; issues #59 e #66 do repo pai).
+
+Os marcadores vem de `apps/isaac_app/standalone/boot_markers.py` (`MARCADOR_PRONTO`, `MARCADOR_FATAL`, `fatal()`):
+o log sintetico e montado com as constantes do app, nunca com texto copiado.
 
 Sem Isaac: o "app" e um processo bash curto que grava um log sintetico e sai. O driver real nao e executado
 (ele derruba kit.exe e a pilha do WSL); so a funcao `esperar_boot_isaac`, que ele usa em `subir_isaac`.
@@ -8,13 +11,19 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
+APP = Path(__file__).resolve().parents[1] / "apps" / "isaac_app" / "standalone"
+sys.path.insert(0, str(APP))
+import boot_markers as bm  # noqa: E402  (fonte do contrato app<->driver, issue #66)
+
 LIB = Path(__file__).resolve().parents[1] / "scripts" / "lib" / "isaac_boot.sh"
 BASH = shutil.which("bash")
+PRONTO = bm.MARCADOR_PRONTO
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash indisponivel")
 
@@ -33,34 +42,58 @@ def _rodar(tmp_path: Path, app: str, tentativas: int = 20, gap: float = 0.2) -> 
     return int(out[0]), (out[1] if len(out) > 1 else ""), time.monotonic() - t0
 
 
+def test_marcadores_do_shell_sao_os_do_app():
+    """A copia shell do contrato nao pode divergir de boot_markers.py (o driver so conhece o texto por ela)."""
+    script = f'source "{LIB.as_posix()}"; printf "%s\\n%s\\n" "$ISAAC_BOOT_MARCADOR_PRONTO" "$ISAAC_BOOT_MARCADOR_FATAL"'
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30, check=True)
+    assert out.stdout.splitlines() == [bm.MARCADOR_PRONTO, bm.MARCADOR_FATAL]
+
+
 def test_boot_pronto_retorna_sucesso(tmp_path):
-    rc, motivo, _ = _rodar(tmp_path, 'echo "[sim] carregando"; echo "[px4] aguardando PX4 externo"; sleep 3')
+    rc, motivo, _ = _rodar(tmp_path, f'echo "[sim] carregando"; echo "{PRONTO}"; sleep 3')
     assert rc == 0 and motivo == ""
 
 
+def test_mensagens_de_px4_ja_nao_sinalizam_pronto(tmp_path):
+    """O texto do Pegasus/PX4 deixou de ser o contrato: so o marcador declarado vale."""
+    rc, motivo, _ = _rodar(tmp_path, 'echo "[px4] autolaunch desativado: aguardando PX4 externo em udp"; sleep 3',
+                           tentativas=3, gap=0.1)
+    assert rc == 1 and "tempo esgotado" in motivo
+
+
 def test_saida_fatal_do_app_falha_rapido_com_motivo(tmp_path):
-    """Log sintetico do diretorio de GT somente leitura: o app imprime ERRO FATAL e sai com codigo 2."""
-    app = 'echo "[ground_truth] ERRO FATAL: nao consegui gravar sessao_atual.json (somente leitura)"; sleep 30'
+    """Log sintetico do diretorio de GT somente leitura: o app declara o marcador fatal e sai com codigo 2."""
+    app = f'echo "{bm.MARCADOR_FATAL}: [ground_truth] nao consegui gravar sessao_atual.json (somente leitura)"; sleep 30'
     rc, motivo, dt = _rodar(tmp_path, app, tentativas=100, gap=0.2)
-    assert rc == 1 and "saida fatal" in motivo and "ERRO FATAL" in motivo
+    assert rc == 1 and "saida fatal" in motivo and bm.MARCADOR_FATAL in motivo and "somente leitura" in motivo
     assert dt < 5                                                    # nao espera as 100 tentativas (20 s) nem o app (30 s)
 
 
-def test_valueerror_de_asset_exclude_e_erro_de_configuracao_sao_fatais(tmp_path):
-    rc, motivo, _ = _rodar(tmp_path, 'echo "ValueError: people.asset_exclude: o filtro do IRA excluiria"; sleep 30')
-    assert rc == 1 and "asset_exclude" in motivo
-    rc, motivo, _ = _rodar(tmp_path, 'echo "[config] ERRO DE CONFIGURACAO: people.seed ausente"; sleep 30')
-    assert rc == 1 and "ERRO DE CONFIGURACAO" in motivo
+def test_fatal_real_do_modulo_e_reconhecido_pelo_driver(tmp_path):
+    """Ponta a ponta: `boot_markers.fatal()` (chamado por main.py nos tres caminhos) em processo Python real, lido
+    por `esperar_boot_isaac`."""
+    py = (f"import sys; sys.path.insert(0, {APP.as_posix()!r}); import boot_markers as b; "
+          "b.fatal('people.asset_exclude: colisao')")
+    rc, motivo, dt = _rodar(tmp_path, f'"{Path(sys.executable).as_posix()}" -c "{py}"; sleep 30', tentativas=100, gap=0.2)
+    assert rc == 1 and "asset_exclude" in motivo and dt < 10
+
+
+def test_fatal_e_pronto_imprimem_o_marcador(capsys):
+    with pytest.raises(SystemExit) as ei:
+        bm.fatal("motivo x", codigo=3)
+    assert ei.value.code == 3 and capsys.readouterr().out == f"{bm.MARCADOR_FATAL}: motivo x\n"
+    bm.pronto()
+    assert capsys.readouterr().out == f"{bm.MARCADOR_PRONTO}\n"
 
 
 def test_fim_do_processo_sem_linha_fatal_falha_com_o_codigo_de_saida(tmp_path):
     rc, motivo, dt = _rodar(tmp_path, 'echo "[kit] carregando extensoes"; exit 3', tentativas=100, gap=0.2)
-    assert rc == 1 and "terminou antes do PLAY" in motivo and "codigo 3" in motivo and "carregando extensoes" in motivo
-    assert dt < 5
+    assert rc == 1 and "terminou antes do marcador de pronto" in motivo and "codigo 3" in motivo
+    assert "carregando extensoes" in motivo and dt < 5
 
 
 def test_processo_pronto_e_encerrado_nao_conta_como_aborto(tmp_path):
-    rc, _, _ = _rodar(tmp_path, 'echo "aguardando PX4 externo"; exit 0')
+    rc, _, _ = _rodar(tmp_path, f'echo "{PRONTO}"; exit 0')
     assert rc == 0
 
 
@@ -84,13 +117,13 @@ def _rodar_retomada(tmp_path: Path, log_antigo: str, filho: str, abrir_em_s: flo
     return int(out[0]), (out[1] if len(out) > 1 else "")
 
 
-FATAL_ANTIGO = "[ground_truth] ERRO FATAL: tentativa anterior\n"
-PRONTO_ANTIGO = "[px4] aguardando PX4 externo\n"
+FATAL_ANTIGO = f"{bm.MARCADOR_FATAL}: tentativa anterior\n"
+PRONTO_ANTIGO = f"{PRONTO}\n"
 
 
 def test_retomada_ignora_erro_fatal_da_tentativa_anterior(tmp_path):
     """Corrida (#64): filho atrasa a abertura do log; log antigo tem erro fatal; boot novo nominal -> sucesso."""
-    rc, motivo = _rodar_retomada(tmp_path, FATAL_ANTIGO, 'echo "[px4] aguardando PX4 externo"; sleep 3')
+    rc, motivo = _rodar_retomada(tmp_path, FATAL_ANTIGO, f'echo "{PRONTO}"; sleep 3')
     assert rc == 0 and motivo == ""
 
 
@@ -102,7 +135,7 @@ def test_retomada_nao_aceita_prontidao_antiga_se_o_filho_sai_com_codigo_2(tmp_pa
 
 def test_sem_truncar_no_pai_a_corrida_reaparece(tmp_path):
     """Controle negativo: sem `preparar_log_isaac` o erro fatal antigo derruba o boot nominal (comportamento de c7d9ef9)."""
-    rc, motivo = _rodar_retomada(tmp_path, FATAL_ANTIGO, 'echo "[px4] aguardando PX4 externo"; sleep 3', preparar=False)
+    rc, motivo = _rodar_retomada(tmp_path, FATAL_ANTIGO, f'echo "{PRONTO}"; sleep 3', preparar=False)
     assert rc == 1 and "saida fatal" in motivo
 
 

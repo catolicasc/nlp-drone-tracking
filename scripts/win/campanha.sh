@@ -69,7 +69,7 @@ subir_isaac() {  # $1 = seed; falha rapido se o app aborta (saida fatal no log) 
       exec powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400 >> "$L" 2>&1 ) &
   pid=$!
   esperar_boot_isaac "$L" "$pid" 120 3 && return 0
-  log "ERRO: Isaac nao chegou ao PLAY (seed $1): $ISAAC_BOOT_MOTIVO; ver $L"; return 1
+  log "ERRO: Isaac nao ficou pronto (seed $1): $ISAAC_BOOT_MOTIVO; ver $L"; return 1
 }
 
 subir_px4_mavros() {
