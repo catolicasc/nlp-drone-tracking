@@ -297,8 +297,8 @@ def main() -> int:
     th.start()
     try:
         executor.spin()
-    except Exception:  # noqa: BLE001 - shutdown pelo thread da missao
-        pass
+    except Exception as exc:  # noqa: BLE001 - shutdown pelo thread da missao encerra o spin
+        node.get_logger().debug(f"executor.spin encerrado: {exc}")
     finally:
         th.join(timeout=5.0)
         node.destroy_node()

@@ -231,10 +231,8 @@ class PersonFoundListener:
             from rclpy.node import Node
             from std_msgs.msg import Bool
 
-            try:
+            if not rclpy.ok():  # contexto global ja iniciado por outro componente do app = reutilizar
                 rclpy.init(args=None)
-            except Exception:
-                pass
 
             class _Node(Node):
                 def __init__(self, outer: PersonFoundListener):
@@ -747,8 +745,8 @@ class OracleVisionApp:
 
         try:
             self._light.GetIntensityAttr().Set(float(intensity))
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - luz de sinalizacao e cosmetica; nao derruba o loop
+            print(f"[beacon] nao consegui ajustar a intensidade da luz: {exc}")
 
     def _on_sim_stopped(self, *args) -> None:
         self.stop_sim = True

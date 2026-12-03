@@ -155,7 +155,7 @@ def main(args: list[str] | None = None) -> None:
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
-        pass
+        node.get_logger().info("Interrompido pelo usuario (Ctrl+C); finalizando.")
     finally:
         node.shutdown()
         node.destroy_node()

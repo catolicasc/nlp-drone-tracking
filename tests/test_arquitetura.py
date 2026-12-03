@@ -50,18 +50,11 @@ CASCA_ROS = {"v2_vlm_agent_node.py", "v2_run_recorder.py", "v2_experiment_record
 
 # Violações conhecidas: "arquivo regra" -> issue que resolve. Encolher, nunca crescer sem issue.
 ALLOWLIST: dict[str, str] = {
-    "apps/isaac_app/standalone/main.py R5": "#58",
-    "apps/isaac_app/standalone/main.py R6": "#58",
     "apps/isaac_app/standalone/sensors.py R5": "#58",
     "apps/isaac_app/standalone/sensors.py R6": "#58",
-    "apps/isaac_app/standalone/sensors_obstacle.py R6": "#58",
-    "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/ground_truth.py R6": "#58",
     "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/ros_tools.py R5": "#58",
     "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/run_manifest.py R5": "#58",
     "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/tool_defs.py R5": "#58",
-    "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/v2_experiment_recorder.py R6": "#58",
-    "ros2_ws/src/v2_vlm_drone/v2_vlm_drone/v2_run_recorder.py R6": "#58",
-    "scripts/baseline_varredura.py R6": "#58",
     "scripts/v2_flight_check.py R5": "#58",
 }
 

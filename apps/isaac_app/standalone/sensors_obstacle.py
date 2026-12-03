@@ -159,10 +159,8 @@ class RangeDownPublisher:
             from sensor_msgs.msg import Range
             from isaacsim.sensors.experimental.physics import RaycastSensor
 
-            try:
+            if not rclpy.ok():  # contexto global ja iniciado por outro componente do app = reutilizar
                 rclpy.init(args=None)
-            except Exception:
-                pass
             self._node = Node("isaac_range_down")
             self._pub = self._node.create_publisher(Range, self._topic, 10)
             self._sensor = RaycastSensor(self._prim_path)
