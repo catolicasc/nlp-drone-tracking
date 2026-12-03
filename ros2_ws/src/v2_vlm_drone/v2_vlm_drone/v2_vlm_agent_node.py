@@ -16,8 +16,11 @@ from std_msgs.msg import String
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
-from .status_events import CAMPOS_IDENTIFICACAO, ERRO_TIPO_INFRA_VLM
+from .status_events import CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, TOOL_DESCONHECIDA
 from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmClientError, VlmEncerraMissao, VlmIndisponivelError, VlmRequisicaoError
+
+# vocabulario de tools conhecido (independe do perception_mode: `inspect_camera` e conhecida, so bloqueada em yolo_only)
+_NOMES_TOOLS = frozenset(t["function"]["name"] for t in tool_schemas("hybrid"))
 
 
 class V2VlmAgentNode(Node):
@@ -105,7 +108,7 @@ class V2VlmAgentNode(Node):
             elif campo == "result" and payload.get("event") == "tool_result" and isinstance(valor, str):
                 saida[campo] = self._redigir_resultado_json(valor)
             else:
-                saida[campo] = self._vlm.redigir_valores(valor)
+                saida[campo] = self._vlm.redigir_valores({campo: valor}, CAMPOS_VOCABULARIO_LOCAL)[campo]
         return saida
 
     def _redigir_resultado_json(self, texto: str) -> str:
@@ -115,7 +118,7 @@ class V2VlmAgentNode(Node):
             estrutura = json.loads(texto)
         except ValueError:
             return self._vlm.redigir(texto)
-        return json.dumps(self._vlm.redigir_valores(estrutura), ensure_ascii=False)
+        return json.dumps(self._vlm.redigir_valores(estrutura, CAMPOS_VOCABULARIO_LOCAL), ensure_ascii=False)
 
     @staticmethod
     def _is_emergency_land(text: str) -> bool:
@@ -274,7 +277,16 @@ class V2VlmAgentNode(Node):
         return False
 
     def _publicar_tool_result(self, name: str, result: str) -> None:
-        self._publish_status({"event": "tool_result", "tool": name, "result": result})
+        self._publish_status({"event": "tool_result", "tool": self._nome_publicavel(name), "result": result})
+
+    def _nome_publicavel(self, name: str) -> str:
+        """Nome de tool devolvido pelo VLM so sai em /v2/status e no log se pertence ao vocabulario de `tool_defs`;
+        senao vira `TOOL_DESCONHECIDA` e o original fica so na memoria local, redigido (#78). `tool` e campo de
+        identificacao (nao passa pelo redator), entao esta validacao e a unica guarda."""
+        if name in _NOMES_TOOLS:
+            return name
+        self._memory.add_action(f"{self._vlm.redigir(name)}() -> tool desconhecida (rejeitada)")
+        return TOOL_DESCONHECIDA
 
     def _executar_tool(self, name: str, args: dict[str, Any]) -> str:
         """Executa a tool e publica o `tool_result` (caminho unico do laco e do encerramento por infra)."""

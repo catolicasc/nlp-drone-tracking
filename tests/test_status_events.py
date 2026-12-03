@@ -31,3 +31,9 @@ def test_desfechos_do_cliente_sao_constantes_do_vocabulario_de_attempts():
 def test_campos_de_identificacao_cobrem_os_identificadores_do_protocolo():
     assert {"event", "tool", "mission_id", "step"} <= se.CAMPOS_IDENTIFICACAO
     assert "error" not in se.CAMPOS_IDENTIFICACAO and "result" not in se.CAMPOS_IDENTIFICACAO  # texto livre segue redigido
+
+
+def test_vocabulario_local_e_fechado_disjunto_do_texto_livre_e_com_tool_desconhecida_constante():
+    assert {"perception_mode", "outcome", "backend", "erro_percepcao", "termino", "base", "classe", "modo"} <= se.CAMPOS_VOCABULARIO_LOCAL
+    assert not ({"error", "summary", "result", "task", "reason", "content"} & se.CAMPOS_VOCABULARIO_LOCAL)  # texto livre segue redigido
+    assert se.TOOL_DESCONHECIDA and "[chave]" not in se.TOOL_DESCONHECIDA

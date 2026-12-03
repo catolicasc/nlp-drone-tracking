@@ -771,3 +771,12 @@ def test_400_com_recusa_de_tools_continua_reconhecivel_sem_citar_o_corpo(fake):
     with pytest.raises(VlmRequisicaoError) as ei:
         c.chat(MSG, tools=[{"type": "function"}])
     assert "does not support tools" in str(ei.value).lower() and "Model" not in str(ei.value)
+
+
+def test_redigir_valores_preserva_o_vocabulario_local_em_qualquer_profundidade_e_redige_o_resto():
+    from v2_vlm_drone.status_events import CAMPOS_VOCABULARIO_LOCAL
+    c = VlmClient(VlmConfig(api_base="http://x/v1", api_key="ok", model="m"))
+    payload = {"perception_mode": "ok", "summary": "ok", "vlm_attempts": [{"outcome": "ok", "x": "ok"}], "n": {"backend": "ok"}}
+    assert c.redigir_valores(payload, CAMPOS_VOCABULARIO_LOCAL) == {
+        "perception_mode": "ok", "summary": "[chave]", "vlm_attempts": [{"outcome": "ok", "x": "[chave]"}], "n": {"backend": "ok"}}
+    assert c.redigir_valores({"outcome": "ok"}) == {"outcome": "[chave]"}   # sem `preservar` o comportamento antigo vale

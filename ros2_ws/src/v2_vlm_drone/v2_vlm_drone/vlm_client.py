@@ -269,15 +269,19 @@ class VlmClient:
 
         return redigir_segredos(_TOKEN.sub(_por_prefixo, texto))
 
-    def redigir_valores(self, valor: Any) -> Any:
+    def redigir_valores(self, valor: Any, preservar: frozenset[str] = frozenset()) -> Any:
         """Copia de `valor` (dict/list aninhados) com `redigir` so nos VALORES string; chaves (e portanto
-        `event` e nomes de campo) ficam intactas."""
+        `event` e nomes de campo) ficam intactas, e o valor string de um campo em `preservar` (vocabulario fechado
+        local, `CAMPOS_VOCABULARIO_LOCAL`) tambem, em qualquer profundidade (#78)."""
         if isinstance(valor, str):
             return self.redigir(valor)
         if isinstance(valor, dict):
-            return {k: self.redigir_valores(v) for k, v in valor.items()}
+            return {
+                k: v if k in preservar and isinstance(v, str) else self.redigir_valores(v, preservar)
+                for k, v in valor.items()
+            }
         if isinstance(valor, (list, tuple)):
-            return [self.redigir_valores(v) for v in valor]
+            return [self.redigir_valores(v, preservar) for v in valor]
         return valor
 
     def ligar_prazo(self, prazo: PrazoMissao | None) -> None:
