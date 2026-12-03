@@ -516,6 +516,16 @@ class OracleVisionApp:
                 drone_pos = (float(pos[0]), float(pos[1]), float(pos[2]))
             except Exception:
                 pass
+            # spawn_on_terrain: z = altura do terreno (heightmap) + folga, para o
+            # drone nao cair ~1 m no boot do PX4 (nasce "em voo", entra em
+            # AUTO.LAND por failsafe e depois recusa armar em OFFBOARD).
+            if bool(drones_cfg[0].get("spawn_on_terrain", True)):
+                hm = _terrain_heightmap(self.config)
+                if hm is not None:
+                    ground = _terrain_z(hm, drone_pos[0], drone_pos[1], 0.0)
+                    clearance = float(drones_cfg[0].get("spawn_clearance_m", 0.12))
+                    drone_pos = (drone_pos[0], drone_pos[1], ground + clearance)
+                    print(f"[drone] spawn sobre o terreno: z={drone_pos[2]:.2f} m (solo {ground:.2f} + {clearance:g})")
 
         spec = PegasusQuadrotorSpec.from_config(self.config, drone_pos)
         px4_path = os.getenv("PX4_PATH")
@@ -533,9 +543,27 @@ class OracleVisionApp:
         setup_lidar(self.config, "/World/quadrotor")
         self._range_down = setup_range_down(self.config, "/World/quadrotor")
         self._light = self._ensure_drone_light("/World/quadrotor")
+        self._apply_timesteps()
         self._frame_viewport()
         self._person_found_listener = PersonFoundListener("/person_found")
         self._person_found_listener.start()
+
+    def _apply_timesteps(self) -> None:
+        """world.render_hz / render_hz_gui: quanto tempo de simulacao cada frame
+        renderizado avanca (a fisica continua a 250 Hz, em substeps). O loop e
+        simulation_app.update(): com rendering_dt = 1/60 e RTX a ~10 fps o tempo
+        de simulacao anda a 0,17x do real e o PX4 (lockstep) junto; com 1/10 e
+        ~0,9x. Sem a chave, fica o padrao do Isaac (1/60)."""
+        world = self.config.get("world", {}) or {}
+        key = "render_hz" if _HEADLESS else "render_hz_gui"
+        hz = float(world.get(key, 0) or 0)
+        if hz <= 0:
+            return
+        try:
+            RenderingManager.set_dt(1.0 / hz)
+            print(f"[timesteps] rendering_dt=1/{hz:g} s ({key}); physics_dt mantido pelo Pegasus (250 Hz)")
+        except Exception as e:  # noqa: BLE001
+            print(f"[timesteps] nao consegui ajustar rendering_dt ({e})")
 
     def _frame_viewport(self) -> None:
         """world.viewport {eye, target} (m): enquadra o viewport da GUI ao abrir

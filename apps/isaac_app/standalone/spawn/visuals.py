@@ -79,6 +79,7 @@ def attach_visual(
             ref.GetReferences().AddReference(resolved, Sdf.Path(prim_in_usd))
         else:
             ref.GetReferences().AddReference(resolved)
+    _strip_physics(prim)
     xf = UsdGeom.Xformable(prim)
     if translation is not None or rotate_xyz_deg is not None or scale is not None:
         xf.ClearXformOpOrder()
@@ -91,6 +92,26 @@ def attach_visual(
     tail = resolved.replace("\\", "/").rsplit("/", 1)[-1]
     print(f"[visual] {tail}{(' ' + prim_in_usd) if prim_in_usd else ''} em {prim_path}")
     return prim_path
+
+
+def _strip_physics(root_prim) -> int:
+    """Remove APIs/atributos de fisica do visual referenciado: a D455 do
+    catalogo traz PhysicsMassAPI com massa 0 e inercia (0,0,0) nas malhas, o
+    que corrompe a massa do corpo do Iris (o drone arma mas nao sobe)."""
+    from pxr import Usd, UsdPhysics
+
+    n = 0
+    for prim in Usd.PrimRange(root_prim):
+        for api in (UsdPhysics.MassAPI, UsdPhysics.RigidBodyAPI, UsdPhysics.CollisionAPI, UsdPhysics.MeshCollisionAPI):
+            if prim.HasAPI(api):
+                prim.RemoveAPI(api)
+                n += 1
+        for attr in prim.GetAttributes():
+            if attr.GetName().startswith("physics:") and attr.HasAuthoredValue():
+                attr.Block()
+    if n:
+        print(f"[visual] {n} APIs de fisica removidas sob {root_prim.GetPath()}")
+    return n
 
 
 def hide_meshes_under(prim_path: str, skip_prefix: str | None = None) -> int:

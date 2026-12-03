@@ -10,6 +10,12 @@ world:
   # Área menor (±20 m) para as pessoas ficarem visíveis da posição do drone
   # (era 80 m — pessoas viravam pontinhos). Ajustar conforme o experimento.
   spawn_area_half_extent_m: 20.0
+  # Tempo de simulação que cada frame renderizado avança (física fica a 250 Hz
+  # em substeps). O RTX rende ~10 fps com o cenário completo: a 1/60 por frame o
+  # PX4 (lockstep) anda a 0,17x do tempo real e o drone "não sobe" nos testes;
+  # a 1/10 anda ~0,9x. A câmera não publica acima disso. 0 = padrão do Isaac.
+  render_hz: 0
+  render_hz_gui: 20
   # Enquadramento inicial do viewport da GUI (m, frame do mundo); o drone
   # nasce na origem. Vazio/ausente = câmera padrão do Isaac.
   viewport:
@@ -23,6 +29,10 @@ drones:
     model: iris
     namespace: /drone_1
     position: [0.0, 0.0, 1.0]
+    # z é substituído pela altura do terreno + spawn_clearance_m (heightmap);
+    # false = usa o z acima e o drone cai até o chão no boot do PX4.
+    spawn_on_terrain: true
+    spawn_clearance_m: 0.12
     # Visual opcional (so aparencia) no lugar do Iris; vazio = Iris original.
     # Disponivel: apps/isaac_app/standalone/assets/drones/sar_quad/sar_quad.usd
     visual_usd: ""
