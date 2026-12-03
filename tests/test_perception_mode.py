@@ -714,3 +714,36 @@ def test_imagem_invalida_no_yolo_only_nao_atribui_yolo():
     t._run_yolo_detection = lambda image=None: {"ok": False, "error": "falha ao converter imagem: x", "erro_percepcao": "imagem_invalida"}
     r = t._perceive_person("x")
     assert r["ok"] is False and r["backend"] is None and r["erro_percepcao"] == "imagem_invalida"
+
+
+# ---------------------------------------------------------------- #56 C12: falha na inicializacao do detector
+@pytest.mark.parametrize("mode", ["hybrid", "yolo_only"])
+@pytest.mark.parametrize("tool,args", [
+    ("detect_person_in_frame", {}),
+    ("scan_for_people", {"sweeps": 1, "step_deg": 120}),
+    ("search_for_target", {"target_description": "x", "sweeps": 1, "step_deg": 120}),
+])
+def test_execute_com_detector_indisponivel_nao_atribui_yolo(monkeypatch, mode, tool, args):
+    monkeypatch.setitem(sys.modules, "ultralytics", None)  # construtor REAL: `from ultralytics import YOLO` -> ImportError
+    t = make_real_tools(mode)
+    del t._run_yolo_detection  # volta ao caminho real: _get_yolo() -> construtor que falha
+    t._yolo = None
+    t._yolo_model, t._yolo_conf = "yolov8n.pt", 0.5
+    r = json.loads(t.execute(tool, args))
+    itens = [r] if tool == "detect_person_in_frame" else r["observations"]
+    assert itens and all(o["ok"] is False and o["backend"] is None and o["found"] is False for o in itens)
+    assert all(o["erro_percepcao"] == "detector_indisponivel" and "ultralytics" in o["error"] for o in itens)
+    assert t._vlm.chamadas == []  # hibrido: sem YOLO nao ha candidato para confirmar
+
+
+def test_falha_apos_iniciar_a_inferencia_mantem_backend_yolo():
+    t = make_real_tools("yolo_only")
+    del t._run_yolo_detection
+
+    class _Quebra:
+        def detect(self, image):
+            raise RuntimeError("falha na inferencia")
+
+    t._yolo = _Quebra()
+    r = t._perceive_person("x")
+    assert r["ok"] is False and r["backend"] == "yolo" and "erro_percepcao" not in r

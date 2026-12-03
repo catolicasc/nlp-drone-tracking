@@ -28,7 +28,7 @@ from .memory import V2Memory
 from .tool_defs import VISUAL_VLM_TOOLS
 from .vlm_client import VlmClient
 from .waits import esperar
-from .yolo_detector import YoloPersonDetector
+from .yolo_detector import DetectorIndisponivel, YoloPersonDetector
 
 
 def yaw_to_quaternion(yaw: float) -> Quaternion:
@@ -525,7 +525,12 @@ class V2RosTools:
         if image is None:
             return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": "sem_imagem"}
         try:
-            return self._get_yolo().detect(image)
+            detector = self._get_yolo()
+        except DetectorIndisponivel as exc:
+            # falha na INICIALIZACAO: a inferencia nao comecou -> nenhum detector executou (C12)
+            return {"ok": False, "error": str(exc), "erro_percepcao": "detector_indisponivel"}
+        try:
+            return detector.detect(image)
         except RuntimeError as exc:
             return {"ok": False, "error": str(exc)}
 
