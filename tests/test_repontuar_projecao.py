@@ -1,4 +1,4 @@
-"""scripts/repontuar_projecao.py (issue #84): re-pontuacao suplementar por projecao do alvo, sobre runs sinteticas."""
+"""scripts/repontuar_projecao.py (issues #84 e #85): re-pontuacao suplementar por projecao do alvo, sobre runs sinteticas."""
 
 from __future__ import annotations
 
@@ -24,6 +24,27 @@ CAMERA = {"width": 960, "height": 540, "focal_length_mm": 18.0, "horizontal_aper
           "vertical_aperture_mm": 11.785, "position": [0.18, 0.0, -0.01], "pitch_down_deg": 25.0}
 PE_CENTRO = [440.0, 100.0, 520.0, 270.0]        # pe = centro do quadro -> ~7,0 m a frente do drone a 3 m de altura
 X_CENTRO = 0.18 + 2.99 / math.tan(math.radians(25.0))
+MODO = {"yolo": "yolo_only", "yolo+vlm": "hybrid", "vlm": "vlm_only"}
+CAM = pa.camera_de_sim_cfg(CAMERA)
+
+
+def _pixel(ponto, z_drone=3.0):
+    """Projeta um ponto do mundo no quadro (drone em (0, 0, z_drone), yaw 0) - o inverso do raio do modulo."""
+    rx, ry, rz = ponto[0] - 0.18, ponto[1], ponto[2] - (z_drone - 0.01)
+    p = math.radians(25.0)
+    frente, baixo = rx * math.cos(p) - rz * math.sin(p), -rx * math.sin(p) - rz * math.cos(p)
+    return CAM.cx + CAM.fx * (-ry) / frente, CAM.cy + CAM.fy * baixo / frente
+
+
+def _caixa(x, y, altura, meia_largura=20.0):
+    """Caixa de uma pessoa com o pe em (x, y, 0) e `altura` m (1,7 = em pe; 0,4 = deitada)."""
+    u, v_pe = _pixel((x, y, 0.0))
+    _, v_topo = _pixel((x, y, altura))
+    return [u - meia_largura, v_topo, u + meia_largura, v_pe]
+
+
+EM_PE = _caixa(X_CENTRO, 0.0, 1.7)
+DEITADA = _caixa(X_CENTRO, 0.0, 0.4, meia_largura=45.0)
 
 
 def _escrever(p: Path, obj) -> None:
@@ -31,25 +52,51 @@ def _escrever(p: Path, obj) -> None:
     p.write_text(json.dumps(obj), encoding="utf-8")
 
 
-def _evidencia(caixas, pose_medida=True, descricao="", z=3.0) -> dict:
-    return {"found": True, "pose_medida": pose_medida, "description": descricao,
-            "pose": {"x": 0.0, "y": 0.0, "z": z, "yaw_deg": 0.0},
-            "yolo": {"detections": [{"class_name": "person", "confidence": c, "bbox_xyxy": b} for c, b in caixas]}}
+def _evidencia(caixas, pose_medida=True, descricao="", z=3.0, t=1000.0) -> dict:
+    dets = [{"class_name": "person", "confidence": c, "bbox_xyxy": b} for c, b in caixas]
+    best = max(dets, key=lambda d: d["confidence"]) if dets else None
+    return {"found": True, "pose_medida": pose_medida, "description": descricao, "frame_t_wall": t,
+            "pose": {"x": 0.0, "y": 0.0, "z": z, "yaw_deg": 0.0}, "yolo": {"detections": dets, "best": best}}
 
 
-def _run(campanha: Path, nome: str, condicao: str, backend: str, ev: dict | None, *, valida=True,
-         vitimas=((X_CENTRO + 0.5, 0.5),), pedestres=((-10.0, -10.0),)) -> None:
+def _evento_tool(ev_path: str, ev: dict, backend: str, mission: str) -> dict:
+    obs = {"ok": True, "found": True, "vlm_confirmed": backend != "yolo", "backend": backend, "frame_t_wall": ev["frame_t_wall"],
+           "pose": ev["pose"], "pose_medida": ev["pose_medida"], "yolo": ev["yolo"], "evidence": {"meta_path": ev_path}}
+    return {"event": "tool_result", "tool": "search_for_target", "mission_id": mission,
+            "result": json.dumps({"ok": True, "found": True, "observations": [obs]}), "_t": ev["frame_t_wall"] + 1.0}
+
+
+def _run_multi(campanha: Path, nome: str, condicao: str, itens, *, valida=True, vitimas=((X_CENTRO + 0.5, 0.5),),
+               pedestres=((-10.0, -10.0),), status_log=True, mission="mis_1") -> None:
+    """Run com uma confirmacao por item `(backend, evidencia | None)`; escreve evidencias, status.log, manifest, GT."""
     d = campanha / nome
-    ev_path = campanha.parent / "search_evidence" / f"busca_{nome}" / "target_step_001.json"
-    if ev is not None:
-        _escrever(ev_path, ev)
+    eventos = [{"event": "started", "perception_mode": MODO[itens[0][0]], "mission_id": mission}]
+    confirmacoes, evidencias = [], []
+    for i, (backend, ev) in enumerate(itens):
+        ev = None if ev is None else {**ev, "frame_t_wall": ev["frame_t_wall"] + i}
+        caminho = f"/mnt/outra/maquina/runs/search_evidence/busca_{nome}/target_step_{i:03d}.json"
+        if ev is not None:
+            _escrever(campanha.parent / "search_evidence" / f"busca_{nome}" / f"target_step_{i:03d}.json", ev)
+        base = ev or _evidencia([(0.9, PE_CENTRO)], t=1000.0 + i)
+        eventos.append(_evento_tool(caminho, base, backend, mission))
+        best = (base["yolo"]["best"] or {}).get("confidence")
+        confirmacoes.append({"tool": "search_for_target", "classe": "verdadeira", "backend": backend, "dist_m": 7.0, "conf_yolo": best})
+        evidencias.append(caminho)
+    if status_log:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "status.log").write_text("\n".join(json.dumps(e) for e in eventos) + "\n", encoding="utf-8")
     _escrever(d / "manifest.json", {
-        "run": nome, "seed": 1, "valida": valida, "condicao": condicao, "config": {"terrain": TERRENO},
-        "deteccao": {"confirmacoes": [{"classe": "verdadeira", "backend": backend, "dist_m": 7.0}],
-                     "evidencias": [f"/mnt/outra/maquina/runs/search_evidence/busca_{nome}/target_step_001.json"]}})
+        "run": nome, "seed": 1, "valida": valida, "condicao": condicao, "mission_id": mission,
+        "config": {"terrain": TERRENO, "perception_mode": MODO[itens[0][0]], "yolo_conf": 0.5, "sim_yaml_sha256": "ab" * 32,
+                   "cena_hash": "cc" * 32},
+        "deteccao": {"confirmacoes": confirmacoes, "evidencias": evidencias}})
     _escrever(d / "ground_truth.json", {
-        "terrain": TERRENO, "victims": [{"x": x, "y": y, "z": 0.0} for x, y in vitimas],
+        "terrain": TERRENO, "cena_hash": "cc" * 32, "victims": [{"x": x, "y": y, "z": 0.0} for x, y in vitimas],
         "pedestrians_spawn": [{"x": x, "y": y, "z": 0.0} for x, y in pedestres]})
+
+
+def _run(campanha: Path, nome: str, condicao: str, backend: str, ev: dict | None, **kw) -> None:
+    _run_multi(campanha, nome, condicao, [(backend, ev)], **kw)
 
 
 @pytest.fixture()
@@ -59,28 +106,34 @@ def cenario(tmp_path):
     _escrever(raiz / "apps" / "isaac_app" / "standalone" / "assets" / "terrains" / TERRENO / "heightmap.json", hm)
     campanha = tmp_path / "runs" / "c_teste"
     campanha.mkdir(parents=True)
-    return raiz, campanha, pa.camera_de_sim_cfg(CAMERA)
+    return raiz, campanha, CAM
 
 
 def _rodar(cenario, raio=3.0):
     raiz, campanha, cam = cenario
-    return rp.repontuar(campanha, campanha.parent / "search_evidence", cam, raiz, raio, 2.0)
+    return rp.repontuar(campanha, campanha.parent / "search_evidence", cam, raiz, raio, 2.0, "yy" * 32)
 
 
+def _uma(cenario, **kw):
+    (linha,), avisos = _rodar(cenario, **kw)
+    return linha
+
+
+# ----------------------------------------------------- braco YOLO: alvo = yolo.best
 def test_confirmacao_perto_da_vitima_e_verdadeira_projetada(cenario):
     _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
-    (linha,), _ = _rodar(cenario)
-    assert linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA and linha["ambiguo"] == ""
+    linha = _uma(cenario)
+    assert linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA and linha["ambiguo"] == "" and linha["pareamento"] == "ok"
     assert linha["x_proj"] == pytest.approx(X_CENTRO, abs=5e-3) and linha["y_proj"] == pytest.approx(0.0, abs=5e-3)
     assert linha["dist_vitima_m"] == pytest.approx(math.hypot(0.5, 0.5), abs=5e-3)
-    assert linha["evidencia"] == "busca_run_001_1/target_step_001.json"      # achada sob --evidencias, nao pelo caminho do manifest
-    assert linha["pe_truncado"] is False and linha["dist_camera_m"] > X_CENTRO
+    assert linha["evidencia"] == "busca_run_001_1/target_step_000.json"      # achada sob --evidencias, nao pelo caminho do manifest
+    assert linha["pe_truncado"] is False and linha["dist_camera_m"] > X_CENTRO and linha["alvo"] == pa.ALVO_YOLO_BEST
 
 
 def test_drone_perto_da_vitima_mas_alvo_longe_e_falso_positivo_projetado(cenario):
     # a regra antiga (distancia do DRONE <= 15 m) daria verdadeira; a projecao nao
     _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), vitimas=((0.0, 6.0),))
-    (linha,), _ = _rodar(cenario)
+    linha = _uma(cenario)
     assert linha["classe_original"] == "verdadeira"
     assert linha["classe_projetada"] == pa.FALSO_POSITIVO_PROJETADO and linha["dist_vitima_m"] > 3.0
 
@@ -88,7 +141,7 @@ def test_drone_perto_da_vitima_mas_alvo_longe_e_falso_positivo_projetado(cenario
 def test_alvo_no_spawn_de_pedestre_e_pedestre_provavel(cenario):
     _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]),
          vitimas=((0.0, 30.0),), pedestres=((X_CENTRO + 1.0, 0.0),))
-    (linha,), _ = _rodar(cenario)
+    linha = _uma(cenario)
     assert linha["classe_projetada"] == pa.PEDESTRE_PROVAVEL and linha["dist_pedestre_spawn_m"] == pytest.approx(1.0, abs=5e-3)
 
 
@@ -98,25 +151,74 @@ def test_raio_alvo_e_parametro(cenario):
     assert _rodar(cenario, raio=5.0)[0][0]["classe_projetada"] == pa.VERDADEIRA_PROJETADA
 
 
-def test_varias_caixas_sao_ambiguas_mas_guardam_a_classe_da_melhor(cenario):
+def test_yolo_com_varias_caixas_pontua_a_melhor_e_mantem_o_indicador(cenario):
     outra = [100.0, 100.0, 150.0, 300.0]
-    _run(cenario[1], "run_002_1", "hibrido", "yolo+vlm", _evidencia([(0.6, outra), (0.9, PE_CENTRO)], descricao="pessoa deitada"))
-    (linha,), _ = _rodar(cenario)
+    _run(cenario[1], "run_001_1", "varredura_fixa", "yolo", _evidencia([(0.6, outra), (0.9, PE_CENTRO)]))
+    linha = _uma(cenario)
+    assert linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA and linha["ambiguo"] == ""      # nao e ambiguo nos bracos YOLO
+    assert linha["n_caixas"] == 2 and linha["caixas_multiplas"] is True and linha["conf_caixa"] == pytest.approx(0.9)
+
+
+def test_yolo_best_manda_mesmo_que_nao_seja_a_de_maior_confianca(cenario):
+    outra = [100.0, 100.0, 150.0, 300.0]
+    ev = _evidencia([(0.6, outra), (0.9, PE_CENTRO)])
+    ev["yolo"]["best"] = {"class_name": "person", "confidence": 0.6, "bbox_xyxy": outra}
+    _run(cenario[1], "run_001_1", "varredura_fixa", "yolo", ev)
+    linha = _uma(cenario)
+    assert linha["conf_caixa"] == pytest.approx(0.6) and linha["classe_projetada"] != pa.AMBIGUO
+
+
+# ------------------------------------------------------------- braco hibrido: associacao
+def test_hibrido_varias_caixas_sao_ambiguas_mas_guardam_a_classe_da_escolhida(cenario):
+    outra = [100.0, 100.0, 150.0, 300.0]
+    _run(cenario[1], "run_002_1", "hibrido", "yolo+vlm", _evidencia([(0.6, outra), (0.9, PE_CENTRO)], descricao="pessoa"))
+    linha = _uma(cenario)
     assert linha["classe_projetada"] == pa.AMBIGUO and linha["ambiguo"] == pa.AMBIGUO_CAIXAS_MULTIPLAS
-    assert linha["n_caixas"] == 2 and linha["conf_caixa"] == pytest.approx(0.9)
+    assert linha["n_caixas"] == 2 and linha["conf_caixa"] == pytest.approx(0.9) and linha["alvo"] == pa.ALVO_HIPOTESE
     assert linha["classe_melhor_caixa"] == pa.VERDADEIRA_PROJETADA            # sensibilidade: a de maior confianca
+
+
+def test_hibrido_caixa_unica_baixa_com_descricao_deitada_pontua(cenario):
+    _run(cenario[1], "run_002_1", "hibrido", "yolo+vlm", _evidencia([(0.9, DEITADA)], descricao="Pessoa deitada no chão."))
+    linha = _uma(cenario)
+    assert linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA and linha["altura_est_m"] < pa.ALTURA_EM_PE_MIN_M
+    assert linha["menciona_deitada"] is True and linha["motivo_associacao"] == ""
+
+
+def test_hibrido_caixa_unica_sobre_pessoa_em_pe_com_descricao_deitada_e_associacao_desconhecida(cenario):
+    # a regra da run_045_12/run_015_4 (#85 item 1): o VLM descreve alguem deitado, a caixa envolve um pedestre em pe
+    _run(cenario[1], "run_002_1", "hibrido", "yolo+vlm", _evidencia([(0.9, EM_PE)], descricao="Pessoa deitada no chão."))
+    linha = _uma(cenario)
+    assert linha["altura_est_m"] == pytest.approx(1.7, abs=0.05)
+    assert linha["classe_projetada"] == pa.AMBIGUO and linha["ambiguo"] == pa.AMBIGUO_ASSOCIACAO
+    assert linha["motivo_associacao"] == "descricao_deitada_caixa_em_pe"
+    assert linha["classe_melhor_caixa"] == pa.VERDADEIRA_PROJETADA            # a caixa estaria a <= 3 m: fica como sensibilidade
+
+
+def test_hibrido_mais_pessoas_descritas_que_caixas_e_associacao_desconhecida(cenario):
+    _run(cenario[1], "run_002_1", "hibrido", "yolo+vlm",
+         _evidencia([(0.9, DEITADA)], descricao="Pessoa na lama e outra pessoa ao fundo."))
+    linha = _uma(cenario)
+    assert linha["ambiguo"] == pa.AMBIGUO_ASSOCIACAO and linha["motivo_associacao"] == "mais_pessoas_descritas_que_caixas"
+    assert linha["n_pessoas_descritas"] == 2
+
+
+def test_hibrido_caixa_em_pe_sem_citar_deitada_continua_pontuavel(cenario):
+    _run(cenario[1], "run_002_1", "hibrido", "yolo+vlm", _evidencia([(0.9, EM_PE)], descricao="Pessoa de camisa clara."))
+    assert _uma(cenario)["classe_projetada"] == pa.VERDADEIRA_PROJETADA
 
 
 def test_vlm_only_nao_tem_caixa_mesmo_que_o_json_traga_deteccoes(cenario):
     _run(cenario[1], "run_003_1", "vlm_only", "vlm", _evidencia([(0.9, PE_CENTRO)]))
-    (linha,), _ = _rodar(cenario)
+    linha = _uma(cenario)
     assert linha["classe_projetada"] == pa.AMBIGUO and linha["ambiguo"] == pa.AMBIGUO_SEM_CAIXA and linha["x_proj"] == ""
 
 
+# ---------------------------------------------------------- sem projecao / truncamento
 def test_raio_sem_interseccao_e_sem_projecao(cenario):
     # a 30 m de altura a borda superior do quadro toca o solo a ~248 m, alem do alcance da camera (200 m)
     _run(cenario[1], "run_004_1", "yolo_only", "yolo", _evidencia([(0.9, [400.0, 0.0, 500.0, 0.0])], z=30.0))
-    (linha,), _ = _rodar(cenario)
+    linha = _uma(cenario)
     assert linha["classe_projetada"] == pa.SEM_PROJECAO and linha["motivo_sem_projecao"] == rp.MOTIVO_SEM_INTERSECCAO
 
 
@@ -128,26 +230,28 @@ def test_pose_nao_medida_e_evidencia_ausente_sao_sem_projecao(cenario):
     assert {x["classe_projetada"] for x in linhas} == {pa.SEM_PROJECAO}
 
 
-def test_pe_truncado_na_borda_inferior_e_marcado(cenario):
-    _run(cenario[1], "run_007_1", "yolo_only", "yolo", _evidencia([(0.9, [440.0, 300.0, 520.0, 539.5])]))
-    (linha,), _ = _rodar(cenario)
-    assert linha["pe_truncado"] is True
+def test_pe_truncado_por_tolerancia_e_borda_da_caixa_ficam_na_linha(cenario):
+    # y2 = 536,2 (caso real da run_001_1): a regra antiga de 2 px nao pegava; 0,99 * 540 = 534,6 pega
+    _run(cenario[1], "run_007_1", "yolo_only", "yolo", _evidencia([(0.9, [440.0, 300.0, 520.0, 536.2])]))
+    linha = _uma(cenario)
+    assert linha["pe_truncado"] is True and linha["bordas_caixa"] == "inferior"
+
+
+def test_caixa_cortada_em_cima_registra_a_borda_sem_marcar_pe_truncado(cenario):
+    _run(cenario[1], "run_007_1", "yolo_only", "yolo", _evidencia([(0.9, [440.0, 1.4, 520.0, 270.0])]))
+    linha = _uma(cenario)
+    assert linha["pe_truncado"] is False and linha["bordas_caixa"] == "superior"
+
+
+def test_vies_do_pe_vai_para_a_linha(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    assert _uma(cenario)["desloc_pe_040_m"] == pytest.approx(0.40 / math.tan(math.radians(25.0)), abs=5e-3)
 
 
 def test_run_invalida_e_ignorada_com_aviso(cenario):
     _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), valida=False)
     linhas, avisos = _rodar(cenario)
     assert linhas == [] and any("valida=false" in a for a in avisos)
-
-
-def test_pareamento_confirmacao_evidencia_inconsistente_falha_explicita(cenario):
-    _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
-    mf = cenario[1] / "run_001_1" / "manifest.json"
-    m = json.loads(mf.read_text(encoding="utf-8"))
-    m["deteccao"]["evidencias"] = []
-    mf.write_text(json.dumps(m), encoding="utf-8")
-    with pytest.raises(rp.RepontuacaoErro, match="pareamento"):
-        _rodar(cenario)
 
 
 def test_heightmap_ausente_falha_explicita(cenario):
@@ -158,30 +262,184 @@ def test_heightmap_ausente_falha_explicita(cenario):
         _rodar(cenario)
 
 
+# ----------------------------------------------- pareamento por confirmacao (#85 item 2)
+def _manifest_de(campanha: Path, nome: str) -> tuple[Path, dict]:
+    mf = campanha / nome / "manifest.json"
+    return mf, json.loads(mf.read_text(encoding="utf-8"))
+
+
+def test_referencia_trocada_por_outra_run_e_detectada_mesmo_com_mesma_cardinalidade(cenario):
+    # o experimento do revisor: o manifest de A passa a apontar a evidencia de B (1 confirmacao cada)
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), vitimas=((50.0, 50.0),))
+    _run(c, "run_015_4", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    mf, m = _manifest_de(c, "run_015_4")
+    m["deteccao"]["evidencias"] = ["/outra/maquina/search_evidence/busca_run_001_1/target_step_000.json"]
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linhas, _ = _rodar(cenario)
+    trocada = next(x for x in linhas if x["run"] == "run_015_4")
+    assert trocada["classe_projetada"] == pa.SEM_PROJECAO and trocada["motivo_sem_projecao"] == rp.MOTIVO_PAREAMENTO
+    assert "lista de evidencias" in trocada["pareamento"]
+    assert next(x for x in linhas if x["run"] == "run_001_1")["pareamento"] == "ok"      # a outra run segue intacta
+
+
+def test_frame_t_wall_da_evidencia_diferente_do_status_log_e_divergencia(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    p = cenario[1].parent / "search_evidence" / "busca_run_001_1" / "target_step_000.json"
+    ev = json.loads(p.read_text(encoding="utf-8"))
+    ev["frame_t_wall"] += 3.0
+    p.write_text(json.dumps(ev), encoding="utf-8")
+    linha = _uma(cenario)
+    assert linha["motivo_sem_projecao"] == rp.MOTIVO_PAREAMENTO and "frame_t_wall" in linha["pareamento"]
+
+
+def test_mission_id_da_evidencia_diferente_da_run_e_divergencia(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", {**_evidencia([(0.9, PE_CENTRO)]), "mission_id": "outra_missao"})
+    assert "mission_id da evidencia" in _uma(cenario)["pareamento"]
+
+
+def test_mission_id_do_status_log_diferente_do_manifest_e_divergencia(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    mf, m = _manifest_de(c, "run_001_1")
+    m["mission_id"] = "mis_de_outra_run"
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    assert "mission_id do status.log" in _uma(cenario)["pareamento"]
+
+
+def test_confirmacao_do_manifest_diferente_da_do_status_log_e_divergencia(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    mf, m = _manifest_de(c, "run_001_1")
+    m["deteccao"]["confirmacoes"][0]["conf_yolo"] = 0.51
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    assert "tool/backend/confianca" in _uma(cenario)["pareamento"]
+
+
+def test_quantidade_de_confirmacoes_diferente_e_por_run_mas_nao_aborta_a_campanha(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    _run(c, "run_002_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    mf, m = _manifest_de(c, "run_001_1")
+    m["deteccao"]["confirmacoes"].append(dict(m["deteccao"]["confirmacoes"][0]))
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linhas, _ = _rodar(cenario)
+    assert [x["pareamento"][:21] for x in linhas] == ["pareamento_divergente"] * 2 + ["ok"]
+    assert linhas[-1]["classe_projetada"] == pa.VERDADEIRA_PROJETADA
+
+
+def test_sem_status_log_nao_ha_como_verificar_o_pareamento(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), status_log=False)
+    linha = _uma(cenario)
+    assert linha["motivo_sem_projecao"] == rp.MOTIVO_NAO_VERIFICAVEL and linha["classe_projetada"] == pa.SEM_PROJECAO
+
+
+def test_falta_de_evidencia_e_por_confirmacao_nao_por_run(cenario):
+    c = cenario[1]
+    _run_multi(c, "run_001_1", "yolo_only", [("yolo", _evidencia([(0.9, PE_CENTRO)])), ("yolo", None), ("yolo", _evidencia([(0.9, PE_CENTRO)]))])
+    linhas, _ = _rodar(cenario)
+    assert [x["pareamento"] for x in linhas] == ["ok", rp.MOTIVO_EVIDENCIA_AUSENTE, "ok"]
+    assert [x["classe_projetada"] for x in linhas] == [pa.VERDADEIRA_PROJETADA, pa.SEM_PROJECAO, pa.VERDADEIRA_PROJETADA]
+
+
+@pytest.mark.parametrize("caminho", ["/x/search_evidence/../../segredo.json", "/x/search_evidence/", "/x/outro_lugar/a.json",
+                                     "/x/search_evidence/C:/a.json", "/x/search_evidence/b//a.json"])
+def test_caminho_fora_do_diretorio_de_evidencias_e_recusado(tmp_path, caminho):
+    assert rp.caminho_evidencia(tmp_path / "search_evidence", caminho) is None
+
+
+def test_caminho_valido_resolve_sob_o_diretorio_escolhido(tmp_path):
+    base = tmp_path / "search_evidence"
+    assert rp.caminho_evidencia(base, "C:\\runs\\search_evidence\\busca_1\\a.json") == base / "busca_1" / "a.json"
+
+
+def test_evidencia_apontando_para_fora_do_diretorio_nao_e_lida(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    for nome in ("manifest.json", "status.log"):
+        p = c / "run_001_1" / nome
+        p.write_text(p.read_text(encoding="utf-8").replace("search_evidence/busca_run_001_1", "search_evidence/../../busca"), encoding="utf-8")
+    assert "fora de search_evidence" in _uma(cenario)["pareamento"]
+
+
+def test_dois_confirmacoes_com_o_mesmo_arquivo_de_evidencia_colidem(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    _run(c, "run_002_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    for nome in ("manifest.json", "status.log"):       # a run_002_1 passa a referenciar o arquivo da run_001_1 (mesmo frame)
+        p = c / "run_002_1" / nome
+        p.write_text(p.read_text(encoding="utf-8").replace("busca_run_002_1", "busca_run_001_1"), encoding="utf-8")
+    linhas, avisos = _rodar(cenario)
+    assert {x["motivo_sem_projecao"] for x in linhas} == {rp.MOTIVO_COLISAO} and len(avisos) == 1
+    assert {x["classe_projetada"] for x in linhas} == {pa.SEM_PROJECAO}
+
+
+# ----------------------------------------------- proveniencia: calibracao e cena (#85 item 7)
+def test_linha_registra_calibracao_hashes_e_terreno(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    linha = _uma(cenario)
+    assert linha["yaml_aplicado_sha256"] == "yy" * 32 and linha["yaml_run_sha256"] == "ab" * 32
+    assert (linha["fx"], linha["fy"]) == (CAM.fx, CAM.fy) and (linha["cx"], linha["cy"]) == (480.0, 270.0)
+    assert linha["orientation_mode"] == "forward_down" and linha["pitch_down_deg"] == 25.0 and linha["alcance_m"] == 200.0
+    assert linha["cena_hash"] == "cc" * 32 and linha["terreno"] == TERRENO and len(linha["heightmap_sha256"]) == 64
+
+
+def test_cena_do_manifest_diferente_da_do_ground_truth_nao_pontua(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    mf, m = _manifest_de(c, "run_001_1")
+    m["config"]["cena_hash"] = "dd" * 32
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linha = _uma(cenario)
+    assert linha["motivo_sem_projecao"] == rp.MOTIVO_CENA and linha["classe_projetada"] == pa.SEM_PROJECAO
+
+
+def test_terreno_do_manifest_diferente_do_ground_truth_nao_pontua(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    gt = c / "run_001_1" / "ground_truth.json"
+    j = json.loads(gt.read_text(encoding="utf-8"))
+    j["terrain"] = "outro"
+    gt.write_text(json.dumps(j), encoding="utf-8")
+    assert _uma(cenario)["motivo_sem_projecao"] == rp.MOTIVO_CENA
+
+
 # -------------------------------------------------------------------- resumo
 def _linhas_resumo(cenario):
     c = cenario[1]
-    _run(c, "run_001_1", "hibrido", "yolo+vlm", _evidencia([(0.9, PE_CENTRO)]))                              # verdadeira
-    _run(c, "run_002_1", "hibrido", "yolo+vlm", _evidencia([(0.9, PE_CENTRO)]), vitimas=((0.0, 20.0),))       # fp (erro grande)
-    _run(c, "run_003_1", "hibrido", "yolo+vlm", _evidencia([(0.9, PE_CENTRO), (0.8, [100, 100, 150, 300])]))  # ambigua
-    _run(c, "run_004_1", "vlm_only", "vlm", _evidencia([]))                                                   # sem caixa
+    _run(c, "run_001_1", "hibrido", "yolo+vlm", _evidencia([(0.9, DEITADA)], descricao="Pessoa deitada."))      # verdadeira
+    _run(c, "run_002_1", "hibrido", "yolo+vlm", _evidencia([(0.9, DEITADA)], descricao="Pessoa deitada."), vitimas=((0.0, 20.0),))   # fp
+    _run(c, "run_003_1", "hibrido", "yolo+vlm", _evidencia([(0.9, PE_CENTRO), (0.8, [100, 100, 150, 300])]))  # varias caixas
+    _run(c, "run_004_1", "hibrido", "yolo+vlm", _evidencia([(0.9, EM_PE)], descricao="Pessoa deitada."))      # associacao desconhecida
+    _run(c, "run_005_1", "vlm_only", "vlm", _evidencia([]))                                                   # sem caixa
+    _run(c, "run_006_1", "yolo_only", "yolo", _evidencia([(0.9, [440.0, 300.0, 520.0, 538.0])]))              # verdadeira? (pe truncado)
     return _rodar(cenario)[0]
 
 
-def test_resumo_por_condicao_cobertura_sr_e_erro(cenario):
+def test_resumo_por_condicao_cobertura_fracao_e_sensibilidades(cenario):
     resumo = {r["condicao"]: r for r in rp.resumir(_linhas_resumo(cenario), 3.0, 2.0)}
     h = resumo["hibrido"]
-    assert (h["n_confirmacoes"], h["verdadeira_projetada"], h["falso_positivo_projetado"], h["ambiguo_caixas_multiplas"]) == (3, 1, 1, 1)
-    assert h["pontuaveis"] == 2 and h["cobertura"] == pytest.approx(2 / 3)
-    assert h["sr_projetada"] == pytest.approx(0.5) and h["sr_pior_caso"] == pytest.approx(1 / 3)
-    assert h["n_original_verdadeira"] == 3                       # o critério antigo contava as 3
+    assert (h["n_confirmacoes"], h["verdadeira_projetada"], h["falso_positivo_projetado"]) == (4, 1, 1)
+    assert (h["ambiguo_caixas_multiplas"], h["ambiguo_associacao_desconhecida"], h["ambiguo_sem_caixa"]) == (1, 1, 0)
+    assert h["pontuaveis"] == 2 and h["cobertura"] == pytest.approx(2 / 4)
+    assert h["frac_proxima"] == pytest.approx(0.5) and h["frac_pior_caso"] == pytest.approx(1 / 4)
+    assert h["n_original_verdadeira"] == 4                       # o criterio antigo contava as 4
     d_verd, d_fp = math.hypot(0.5, 0.5), math.hypot(X_CENTRO, 20.0)
     assert h["erro_medio_pos_m"] == pytest.approx((d_verd + d_fp) / 2, abs=0.02)
-    assert (h["n_melhor_caixa"], h["verdadeira_melhor_caixa"]) == (3, 2)           # sensibilidade: a ambigua entra pela melhor caixa
-    assert h["sr_melhor_caixa"] == pytest.approx(2 / 3)
+    assert (h["n_melhor_caixa"], h["proximas_melhor_caixa"]) == (4, 3)           # sensibilidade: ambiguos entram pela caixa escolhida
+    assert h["frac_melhor_caixa"] == pytest.approx(3 / 4)
     v = resumo["vlm_only"]
-    assert v["ambiguo_sem_caixa"] == 1 and v["pontuaveis"] == 0 and v["cobertura"] == 0.0 and math.isnan(v["sr_projetada"])
-    assert resumo[rp.CONDICAO_TODAS]["n_confirmacoes"] == 4
+    assert v["ambiguo_sem_caixa"] == 1 and v["pontuaveis"] == 0 and v["cobertura"] == 0.0 and math.isnan(v["frac_proxima"])
+    assert resumo[rp.CONDICAO_TODAS]["n_confirmacoes"] == 6
+    assert list(h) == rp.COLUNAS_RESUMO
+
+
+def test_resumo_sensibilidade_sem_caixas_truncadas(cenario):
+    y = {r["condicao"]: r for r in rp.resumir(_linhas_resumo(cenario), 3.0, 2.0)}["yolo_only"]
+    assert (y["pe_truncado"], y["pontuaveis"], y["pontuaveis_sem_truncados"], y["proximas_sem_truncados"]) == (1, 1, 0, 0)
+    assert math.isnan(y["frac_sem_truncados"])
+    h = {r["condicao"]: r for r in rp.resumir(_linhas_resumo(cenario), 3.0, 2.0)}["hibrido"]
+    assert (h["pe_truncado"], h["pontuaveis_sem_truncados"], h["frac_sem_truncados"]) == (0, 2, pytest.approx(0.5))
 
 
 def test_wilson_igual_ao_do_agregador():
@@ -197,21 +455,49 @@ def test_wilson_igual_ao_do_agregador():
     assert all(math.isnan(v) for v in rp.wilson(0, 0))
 
 
+def test_resumo_igual_ao_do_agregador_sobre_o_csv_por_confirmacao(cenario, tmp_path):
+    """O agregador recomputa o resumo a partir do CSV por confirmacao: mesma conta que `resumir` (uma fonte de verdade por teste)."""
+    p = ROOT.parent / ".zcode" / "skills" / "analise-resultados" / "scripts" / "agregar_runs.py"
+    if not p.is_file():
+        pytest.skip("agregar_runs.py fora do checkout (submodulo isolado)")
+    spec = importlib.util.spec_from_file_location("agregar_runs_ref2", p)
+    ag = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = ag
+    spec.loader.exec_module(ag)
+    linhas = _linhas_resumo(cenario)
+    rp._escrever(tmp_path / "l.csv", rp.COLUNAS, linhas)
+    lidas = list(csv.DictReader((tmp_path / "l.csv").open(encoding="utf-8")))
+    ref = {r["condicao"]: r for r in rp.resumir(linhas, 3.0, 2.0)}
+    for cond, r in ag.resumir_projecao(lidas).items():
+        for col in ("n_confirmacoes", "pontuaveis", "verdadeira_projetada", "ambiguo_sem_caixa", "ambiguo_caixas_multiplas",
+                    "ambiguo_associacao_desconhecida", "pe_truncado", "pontuaveis_sem_truncados", "proximas_sem_truncados"):
+            assert r[col] == ref[cond][col], (cond, col)
+        for col in ("cobertura", "frac_proxima", "frac_ic_lo", "frac_ic_hi", "erro_medio_pos_m"):
+            assert r[col] == pytest.approx(ref[cond][col], abs=2e-4, nan_ok=True), (cond, col)
+
+
 # ---------------------------------------------------------------------- CLI
+def _sim_yaml(tmp_path: Path, extra: str = "") -> Path:
+    sim = tmp_path / "sim.yaml"
+    sim.write_text("sensors:\n  camera:\n" + "".join(f"    {k}: {v}\n" for k, v in CAMERA.items()) + extra, encoding="utf-8")
+    return sim
+
+
 def test_cli_grava_csv_ao_lado_e_nunca_toca_no_manifest(cenario, tmp_path, capsys):
     pytest.importorskip("yaml")
     raiz, campanha, _ = cenario
     _run(campanha, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
-    sim = tmp_path / "sim.yaml"
-    sim.write_text("sensors:\n  camera:\n" + "".join(f"    {k}: {v}\n" for k, v in CAMERA.items()), encoding="utf-8")
+    sim = _sim_yaml(tmp_path)
     antes = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in campanha.rglob("*") if p.is_file()}
     assert rp.main([str(campanha), "--sim-yaml", str(sim), "--raiz", str(raiz), "--raio-alvo", "3.0"]) == 0
     assert {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in antes} == antes      # nada pre-existente mudou
     linhas = list(csv.DictReader((campanha / rp.ARQ_LINHAS).open(encoding="utf-8")))
     resumo = list(csv.DictReader((campanha / rp.ARQ_RESUMO).open(encoding="utf-8")))
     assert list(linhas[0]) == rp.COLUNAS and linhas[0]["classe_projetada"] == pa.VERDADEIRA_PROJETADA
-    assert [r["condicao"] for r in resumo] == ["yolo_only", rp.CONDICAO_TODAS] and resumo[0]["sr_projetada"] == "1"
-    assert "yolo_only" in capsys.readouterr().out
+    assert linhas[0]["yaml_aplicado_sha256"] == hashlib.sha256(sim.read_bytes()).hexdigest()
+    assert [r["condicao"] for r in resumo] == ["yolo_only", rp.CONDICAO_TODAS] and resumo[0]["frac_proxima"] == "1"
+    saida = capsys.readouterr().out
+    assert "yolo_only" in saida and "NAO e identificacao" in saida
 
 
 def test_cli_sem_camera_no_sim_yaml_falha(cenario, tmp_path, capsys):
@@ -222,3 +508,12 @@ def test_cli_sem_camera_no_sim_yaml_falha(cenario, tmp_path, capsys):
     sim.write_text("sensors:\n  lidar: {}\n", encoding="utf-8")
     assert rp.main([str(campanha), "--sim-yaml", str(sim), "--raiz", str(raiz)]) == 2
     assert "sensors.camera" in capsys.readouterr().err
+
+
+def test_cli_rejeita_orientacao_de_camera_nao_suportada(cenario, tmp_path, capsys):
+    pytest.importorskip("yaml")
+    raiz, campanha, _ = cenario
+    _run(campanha, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    sim = _sim_yaml(tmp_path, extra="    orientation_mode: look_at_target\n")
+    assert rp.main([str(campanha), "--sim-yaml", str(sim), "--raiz", str(raiz)]) == 2
+    assert "orientation_mode" in capsys.readouterr().err
