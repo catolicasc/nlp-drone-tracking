@@ -406,6 +406,12 @@ def test_alvos_so_vitimas_em_b_e_vitimas_mais_estaticas_em_a():
     assert gt.eh_cenario_b(TERRENO_B) and not gt.eh_cenario_b("") and not gt.eh_cenario_b(None)
 
 
+def test_pedestres_spawn_le_so_posicoes_validas():
+    j = {"pedestrians_spawn": [{"x": 1, "y": 2, "z": 3}, {"x": 4, "y": 5}, {"x": "nan?"}, {"y": 1}, "lixo"]}
+    assert gt.pedestres_spawn(j) == [(1.0, 2.0, 3.0), (4.0, 5.0, 0.0)]
+    assert gt.pedestres_spawn({}) == [] and gt.pedestres_spawn(None) == []
+
+
 def test_ira_carregado_ou_animated_false_nao_e_degradado():
     for animated, ira in ((True, True), (False, False)):
         p = gt.montar_payload(people_cfg={"count": 3, "seed": 3, "animated": animated}, world_cfg={}, drone_spawn=None,

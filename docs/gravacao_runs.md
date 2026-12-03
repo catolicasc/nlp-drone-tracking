@@ -447,11 +447,39 @@ Run com `relogio=parede` é válida (o fallback é legítimo), mas **não compar
 `config.relogio: "sim"`, `t_missao_sim_s` ≈ `sim_rate × t_missao_parede_s` e que o app e o
 `[rate]` do log concordam com `sim_rate`. Testes puros: `tests/test_clock_sim.py`.
 
+## Re-pontuação por projeção (issue #84, decisão do pesquisador em #46)
+
+O critério do manifest mede a distância do **drone** à vítima (≤ 15 m); perto da origem, qualquer confirmação
+conta como verdadeira. A re-pontuação suplementar mede a do **alvo**, offline, sem repetir missões:
+
+```bash
+# WSL (PyYAML); lê runs/<campanha>/run_*/manifest.json, ground_truth.json e search_evidence/; NUNCA escreve no manifest
+python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0 [--saida <dir>] [--evidencias <search_evidence>]
+```
+
+| Etapa | Fonte | Núcleo |
+| --- | --- | --- |
+| Intrínsecos e montagem | `sensors.camera` do `config/sim.yaml` (`width`, `height`, `focal_length_mm`, aberturas, `position`, `pitch_down_deg`) | `projecao_alvo.camera_de_sim_cfg` (recebe o dicionário) |
+| Pose do drone no quadro | `pose` (x, y, z, yaw) e `pose_medida` de `search_evidence/<busca>/target_step_NNN.json` (ou `person_found.json`) | `raio_do_pixel` (pose da câmera = drone + deslocamento girado pelo yaw + pitch; sem rolagem/arfagem) |
+| Pé do alvo | caixa do YOLO de maior confiança, pixel centro-inferior | `pe_da_caixa`, `selecionar_caixa` |
+| Terreno | `apps/isaac_app/standalone/assets/terrains/<terrain>/heightmap.json` | `intersecta_heightmap` (marcha de 0,25 m até 200 m + bisseção; interpolação bilinear copiada de `scenario_people.terrain_z`, com teste de paridade) |
+| Classe | vítimas e `pedestrians_spawn` do `ground_truth.json` da run | `classificar_ponto` |
+
+Saídas, ao lado da campanha (ou em `--saida`): `repontuacao_projecao.csv` (uma linha por confirmação: caixa, pose,
+ponto projetado, distância à câmera, à vítima e ao spawn, `classe_projetada`, `ambiguo`, `classe_melhor_caixa`,
+`pe_truncado`) e `resumo_projecao.csv` (por condição e `todas`: n, cobertura, SR projetada com IC de Wilson,
+`sr_pior_caso`, erro médio/mediano/máximo de posição, ambíguos por tipo). O pareamento confirmação ↔ evidência é por
+índice (`deteccao.confirmacoes[i]` ↔ `deteccao.evidencias[i]`); os caminhos do manifest (de outra montagem) são
+resolvidos pelo sufixo `search_evidence/<busca>/<arquivo>`. Definição e limites: `.zcode/skills/experimentos/references/metricas.md`;
+tabela no artigo: `agregar_runs.py --projecao` (skill `analise-resultados`). Testes: `tests/test_projecao_alvo.py`,
+`tests/test_repontuar_projecao.py`.
+
 ## Limitações conhecidas
 
-- A posição usada no erro é a **do drone** no momento da confirmação, não a
+- A posição usada no erro do manifest é a **do drone** no momento da confirmação, não a
   da pessoa na imagem (sem estimativa de profundidade na tool). O raio de
-  15 m cobre o alcance útil da câmera a 25° de pitch.
+  15 m cobre o alcance útil da câmera a 25° de pitch. A posição do **alvo** só existe
+  na re-pontuação offline acima (#84).
 - Uma execução por missão: um segundo `started` sem `finished` fecha o
   anterior como `erro`.
 - O recorder encerrado (Ctrl-C) com run aberto grava manifest parcial com
