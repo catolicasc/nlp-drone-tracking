@@ -36,7 +36,8 @@ _RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone.run_manifest import (  # noqa: E402
-    CLOCK_CHAVE_SEM_TELEMETRIA, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, seed_do_run,
+    CLOCK_RECONSTRUIDO_SEM_TELEMETRIA, CONF_MIN_C01, ORCAMENTO_S_C01, PREFIXO_MOTIVO_GT, SEPARADOR_MOTIVOS, build_manifest,
+    gt_motivo_recalculavel, seed_do_run,
 )
 from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run tem UM parser, ao lado do escritor)
     CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, CLOCK_CAMPOS, CLOCK_SEM_MENSAGENS, FormatoRunErro,
@@ -44,7 +45,6 @@ from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run te
 )
 
 BACKUP = "manifest.anterior.json"
-PREFIXO_MOTIVO_GT = "ground_truth: "  # motivo que o recorder decide ANTES do builder (sessao do GT) e que o disco nao guarda
 
 
 class ReconstrucaoErro(RuntimeError):
@@ -82,16 +82,30 @@ def _carimbos(eventos: list[dict[str, Any]]) -> dict[str, Any]:
 DO_MANIFEST: Any = object()  # `yolo_conf_min` nao informado: vem do manifest anterior (ou do padrao do protocolo)
 
 
+ORIGEM_GT_CONFIG = "manifest_anterior"
+ORIGEM_GT_MOTIVO = "motivo_invalida"
+
+
 def _problema_do_gt(antigo: dict[str, Any]) -> tuple[str, str]:
     """(texto, origem) da validade do GT decidida pelo recorder antes do builder. Manifest da #66 em diante:
-    `config.ground_truth.problema`. Anterior: prefixo `ground_truth: ` de `motivo_invalida` (a validade do GT
-    nao pode se perder na reescrita)."""
+    `config.ground_truth.problema` (origem `manifest_anterior`). Anterior: os motivos `ground_truth: ...` de
+    `motivo_invalida` (origem `motivo_invalida`); ai o texto e so um CANDIDATO (ver `_gt_problema_legado`)."""
     gt_cfg = (antigo.get("config") or {}).get("ground_truth")
     if isinstance(gt_cfg, dict) and "problema" in gt_cfg:
-        return str(gt_cfg["problema"] or ""), "manifest_anterior"
-    legado = next((m[len(PREFIXO_MOTIVO_GT):] for m in str(antigo.get("motivo_invalida") or "").split("; ")
-                   if m.startswith(PREFIXO_MOTIVO_GT)), "")
-    return legado, "motivo_invalida"
+        return str(gt_cfg["problema"] or ""), ORIGEM_GT_CONFIG
+    return "", ORIGEM_GT_MOTIVO
+
+
+def _gt_problema_legado(antigo: dict[str, Any]) -> str:
+    """Manifest anterior a #66: dos motivos `ground_truth: ...` do manifest anterior, so repassa o que o builder NAO
+    recalcula (`gt_problema` do recorder, ex. `sessao desatualizada`; guardiao 3 da #68). `ausente`, spawn e sem pessoas
+    (`rm.gt_motivo_recalculavel`) sao refeitos do GT lido: com o GT agora presente a run deixa de invalidar por eles.
+    A decisao e pelo prefixo, nao por "nao reaparece no manifest novo": `ausente` some do novo exatamente quando o GT
+    esta presente, e e nesse caso que ele NAO pode ser repassado."""
+    for motivo in str(antigo.get("motivo_invalida") or "").split(SEPARADOR_MOTIVOS):
+        if motivo.startswith(PREFIXO_MOTIVO_GT) and not gt_motivo_recalculavel(motivo[len(PREFIXO_MOTIVO_GT):]):
+            return motivo[len(PREFIXO_MOTIVO_GT):]
+    return ""
 
 
 def _piso_yolo(antigo: dict[str, Any], argumento: Any) -> tuple[float | None, str]:
@@ -127,12 +141,15 @@ def reconstruir(
     config = dict(antigo.get("config") or {})
     clock = config.get("clock") if isinstance(config.get("clock"), dict) else None
     origem_clock = "manifest_anterior" if clock else "sem_telemetria"
-    if clock:
+    if clock and not clock.get(CLOCK_RECONSTRUIDO_SEM_TELEMETRIA):
         clock = {k: clock.get(k) for k in CLOCK_CAMPOS}
-    else:  # sem a telemetria original nao da para verificar o /clock: o scorer o declara indeterminado
-        clock = {**CLOCK_SEM_MENSAGENS, CLOCK_CHAVE_SEM_TELEMETRIA: True}
+    else:  # sem a telemetria original (ou manifest ja reconstruido sem ela: #68) o /clock fica indeterminado
+        origem_clock = "sem_telemetria"
+        clock = {**CLOCK_SEM_MENSAGENS, CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True}
     config.pop("clock", None)  # o builder recompoe `config.clock` a partir de `clock` + problema
     gt_problema, gt_problema_de = _problema_do_gt(antigo)
+    if gt_problema_de == ORIGEM_GT_MOTIVO:  # sem o campo da #66: so o motivo que o builder nao recalcula
+        gt_problema = _gt_problema_legado(antigo)
     piso, piso_de = _piso_yolo(antigo, yolo_conf_min)
     config["reconstrucao"] = {
         "script": "scripts/reconstruir_manifest.py",

@@ -32,10 +32,48 @@ CLOCK_CONGELADO_S = 10.0
 # Falha de infraestrutura do VLM (issue #62): prefixo do `motivo_invalida`; o agregador lista essas runs
 # em "re-executar". O sufixo e o desfecho da ultima tentativa (`http_503`, `timeout`, `url_error`).
 MOTIVO_INFRA_VLM = "infra: vlm indisponivel"
-# Reconstrucao sem a telemetria original do /clock (#63 item 6): havia /clock, mas regressoes/congelamento/pausa nao
-# podem ser verificados -> relogio `indeterminado`, problema `sem_telemetria`. A chave marca o dict `clock` do builder.
-CLOCK_CHAVE_SEM_TELEMETRIA = "telemetria_ausente"
+# Reconstrucao sem a telemetria original do /clock (#63 item 6, #68): havia /clock, mas regressoes/congelamento/pausa nao
+# podem ser verificados -> relogio `indeterminado`, problema `sem_telemetria`. A chave (bool, `config.clock.<chave>`) marca
+# o dict `clock` do builder e e PRESERVADA ao reconstruir um manifest ja reconstruido. Nao confundir com
+# `vlm.telemetria_ausente` (sem `mission_stats`).
+CLOCK_RECONSTRUIDO_SEM_TELEMETRIA = "reconstruido_sem_telemetria"
 PROBLEMA_CLOCK_SEM_TELEMETRIA = "sem_telemetria"
+# Vocabulario de `config.clock.problema` (`""` = /clock confiavel ou ausente); o agregador espelha (teste cruzado).
+PROBLEMA_CLOCK_REGRESSIVO = "regressivo"
+PROBLEMA_CLOCK_SEM_AVANCO = "sem_avanco"
+PROBLEMA_CLOCK_CONGELADO = "congelado"
+PROBLEMA_CLOCK_PAUSA = "pausa_no_meio"
+PROBLEMAS_CLOCK = frozenset({
+    "", PROBLEMA_CLOCK_REGRESSIVO, PROBLEMA_CLOCK_SEM_AVANCO, PROBLEMA_CLOCK_CONGELADO, PROBLEMA_CLOCK_PAUSA,
+    PROBLEMA_CLOCK_SEM_TELEMETRIA,
+})
+# `motivo_invalida` e uma lista de motivos unidos por este separador (o agregador e a reconstrucao espelham). Os motivos
+# `ground_truth: ...` (prefixo abaixo) vem do GT: `gt_problema` (decidido pelo recorder) ou recalculados pelo builder.
+SEPARADOR_MOTIVOS = "; "
+PREFIXO_MOTIVO_GT = "ground_truth: "
+# Motivos `ground_truth: ...` que o BUILDER recalcula a partir do GT lido (a reconstrucao nao os repassa do manifest
+# anterior): GT ausente, spawn incompleto/degradado (`ground_truth.problema_de_spawn`) e sem pessoas pontuaveis. Os demais
+# (ex. `sessao desatualizada`) vem do recorder, que decide ANTES do builder (`gt_problema`), e o disco nao os guarda.
+GT_MOTIVO_AUSENTE = "ausente"
+GT_MOTIVO_SEM_PESSOAS = "sem pessoas pontuaveis"
+GT_PREFIXO_SPAWN = "spawn "
+GT_MOTIVOS_RECALCULAVEIS = (GT_MOTIVO_AUSENTE, GT_MOTIVO_SEM_PESSOAS, GT_PREFIXO_SPAWN)
+
+
+def gt_motivo_recalculavel(texto: str) -> bool:
+    """True se `texto` (o que vem depois de `PREFIXO_MOTIVO_GT`) e um motivo que o builder recalcula."""
+    return str(texto).startswith(GT_MOTIVOS_RECALCULAVEIS)
+
+# Vocabulario de `resultado.termino` para o aborto (`safe_abort`; contrato em docs/gravacao_runs.md e manifest-schema.md).
+TERMINO_LAND_SEGURANCA = "land_seguranca"          # RTL ou LAND CONFIRMADO em /mavros/state (ok=true)
+TERMINO_ABORT_NAO_CONFIRMADO = "abort_nao_confirmado"  # pelo menos um comando ACEITO pelo servico, nenhum modo confirmado
+TERMINO_ABORT_RECUSADO = "abort_recusado"          # nenhum aceito (recusado ou excecao do servico) ou resultado ilegivel
+# Vocabulario completo de `resultado.termino` (o agregador espelha; teste cruzado). `land_seguranca` passou de "aceito" a
+# "confirmado" na #63 (2026-12-03); `abort_nao_confirmado` nasceu na #68.
+TERMINOS = frozenset({
+    "complete_task", TERMINO_LAND_SEGURANCA, TERMINO_ABORT_NAO_CONFIRMADO, TERMINO_ABORT_RECUSADO, "falha_decolagem",
+    "timeout_passos", "timeout_tempo", "sem_tool_call", "erro",
+})
 
 
 # ---------------------------------------------------------------- utilitarios
@@ -255,24 +293,25 @@ def avaliar_clock(
     """(tempo_base, problema). `parede` se nunca houve /clock; `simulacao(/clock)` se avancou sem
     regressao nem congelamento; `indeterminado` (+ problema) se houve /clock mas nao e confiavel."""
     clock = clock or {}
-    visto = int(clock.get("mensagens", 0) or 0) > 0 or t0_sim is not None
+    # `t1_sim` conta como evidencia: /clock iniciado DEPOIS de `started` (t0_sim ausente) nao e "nunca houve /clock" (#68)
+    visto = int(clock.get("mensagens", 0) or 0) > 0 or t0_sim is not None or t1_sim is not None
     if not visto:
         return "parede", ""
-    if clock.get(CLOCK_CHAVE_SEM_TELEMETRIA):
+    if clock.get(CLOCK_RECONSTRUIDO_SEM_TELEMETRIA):
         return "indeterminado", PROBLEMA_CLOCK_SEM_TELEMETRIA
     if int(clock.get("regressoes", 0) or 0) > 0:
-        return "indeterminado", "regressivo"
+        return "indeterminado", PROBLEMA_CLOCK_REGRESSIVO
     if t0_sim is None or t1_sim is None or t1_sim <= t0_sim:
-        return "indeterminado", "sem_avanco"
+        return "indeterminado", PROBLEMA_CLOCK_SEM_AVANCO
     # limite INCLUSIVO e em valores brutos (#50/#55 C10): 10,000 s e 10,004 s invalidam, 9,996 s nao
     congelado = clock.get("congelado_s")
     if isinstance(congelado, (int, float)) and congelado >= CLOCK_CONGELADO_S:
-        return "indeterminado", "congelado"
+        return "indeterminado", PROBLEMA_CLOCK_CONGELADO
     # pausa NO MEIO da run (issue #50, C10): o /clock parou por mais que o limite e depois voltou; o tempo simulado
     # da missao nao e confiavel mesmo que o fim esteja vivo
     pausa = clock.get("pausa_max_s")
     if isinstance(pausa, (int, float)) and pausa >= CLOCK_CONGELADO_S:
-        return "indeterminado", "pausa_no_meio"
+        return "indeterminado", PROBLEMA_CLOCK_PAUSA
     return "simulacao(/clock)", ""
 
 
@@ -331,6 +370,18 @@ def infra_vlm_tipo(finished: dict[str, Any], stats: dict[str, Any] | None) -> st
     return ultimo if eh_desfecho_infra(ultimo) else ""
 
 
+def _abort_aceito(resultados: list[dict[str, Any]]) -> bool:
+    """True se algum `safe_abort` registrou um comando ACEITO pelo servico (`rtl_aceito`/`land_aceito`/
+    `aceito_pelo_servico` verdadeiros), mesmo sem o PX4 confirmar o modo. Resultado ilegivel/sem campos = nao."""
+    for e in resultados:
+        if e.get("tool") != "safe_abort":
+            continue
+        r = _json_result(e)
+        if any(r.get(k) is True for k in ("rtl_aceito", "land_aceito", "aceito_pelo_servico")):
+            return True
+    return False
+
+
 def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: int, max_steps: int) -> str:
     """Como a missao terminou, olhando o RESULTADO das tools (ok), nao so o nome delas."""
     resultados = [e for e in eventos if e.get("event") == "tool_result"]
@@ -342,9 +393,10 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
     if finished.get("event") == "error":
         return "erro"
     if abort_ok:
-        return "land_seguranca"
+        return TERMINO_LAND_SEGURANCA
     if finished.get("aborted") or finished.get("abort_recusado") or any(e.get("tool") == "safe_abort" for e in resultados):
-        return "abort_recusado"  # safe_abort chamado/declarado, mas RTL e LAND nao foram aceitos
+        # safe_abort chamado/declarado, mas nenhum modo confirmado: aceito sem confirmacao x recusado (#68)
+        return TERMINO_ABORT_NAO_CONFIRMADO if _abort_aceito(resultados) else TERMINO_ABORT_RECUSADO
     if takeoffs and not decolou:
         return "falha_decolagem"
     if complete_ok:
@@ -458,15 +510,15 @@ def build_manifest(
     if invalida_motivo:
         motivos_invalida.append(invalida_motivo)
     if gt_problema:
-        motivos_invalida.append(f"ground_truth: {gt_problema}")
+        motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{gt_problema}")
     elif ground_truth is None:
-        motivos_invalida.append("ground_truth: ausente")
+        motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{GT_MOTIVO_AUSENTE}")
     else:
         problema_spawn = problema_de_spawn(ground_truth)  # defesa em profundidade (leitor ja recusa)
         if problema_spawn:
-            motivos_invalida.append(f"ground_truth: {problema_spawn}")
+            motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{problema_spawn}")
         elif not pessoas:
-            motivos_invalida.append("ground_truth: sem pessoas pontuaveis (vitimas; no cenario plano tambem people_static)")
+            motivos_invalida.append(f"{PREFIXO_MOTIVO_GT}{GT_MOTIVO_SEM_PESSOAS} (vitimas; no cenario plano tambem people_static)")
     motivos_invalida.extend(validar_sequencia(eventos))
     if finished.get("infra"):
         motivos_invalida.append(f"infra: {finished['infra']}")
@@ -549,7 +601,7 @@ def build_manifest(
         "mission_id": started.get("mission_id"),
         "seed": int(seed),
         "valida": not motivos_invalida,
-        "motivo_invalida": "; ".join(motivos_invalida),
+        "motivo_invalida": SEPARADOR_MOTIVOS.join(motivos_invalida),
         "inicio": iso_local(t0_wall),
         "fim": iso_local(t1_wall),
         "commit_tracking": commit_tracking,

@@ -18,6 +18,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import reconstruir_manifest as rec  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
+from v2_vlm_drone import run_manifest as rm  # noqa: E402
+
 FIXTURE = ROOT / "tests" / "fixtures" / "c01_run_011_3"
 
 
@@ -104,3 +107,68 @@ def test_status_log_truncado_falha_com_erro_claro(run, capsys):
     (run / "status.log").write_text("\n".join(linhas[:-1]) + "\n", encoding="utf-8")  # sem o terminal
     assert rec.main([str(run)]) == 1
     assert "sem `started` ou sem evento terminal" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- #68: reconstrucao idempotente, t1_sim, motivos de GT recalculaveis
+def test_reconstruir_duas_vezes_preserva_o_clock_sem_telemetria(run):
+    (run / "manifest.json").unlink()
+    m1 = rec.reconstruir(run, condicao="vlm_only")
+    c1 = m1["config"]["clock"]
+    assert c1[rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA] is True and c1["problema"] == rm.PROBLEMA_CLOCK_SEM_TELEMETRIA
+    assert m1["config"]["tempo_base"] == "indeterminado" and m1["config"]["relogio"] == "indeterminado"
+    rec.gravar(run, m1)
+    m2 = rec.reconstruir(run)  # 2a vez, agora COM manifest anterior (o do passo 1)
+    c2 = m2["config"]["clock"]
+    assert c2[rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA] is True and c2["problema"] == rm.PROBLEMA_CLOCK_SEM_TELEMETRIA
+    assert m2["config"]["tempo_base"] == "indeterminado" and m2["config"]["relogio"] == "indeterminado"
+    assert m2["config"]["reconstrucao"]["clock_de"] == "sem_telemetria"
+    assert "clock_sim: sem_telemetria" in m2["motivo_invalida"] and m2["valida"] is False
+
+
+def test_clock_iniciado_depois_de_started_nao_vira_base_de_parede_valida(run):
+    """So o terminal tem `_ts` (t1_sim): havia /clock, mas sem t0_sim a missao nao tem base simulada confiavel."""
+    (run / "manifest.json").unlink()
+    linhas = (run / "status.log").read_text(encoding="utf-8").splitlines()
+    saida = []
+    for ln in linhas:
+        ev = json.loads(ln)
+        if ev.get("event") == "started":
+            ev.pop(rec.CARIMBO_SIM, None)
+        saida.append(json.dumps(ev, ensure_ascii=False))
+    (run / "status.log").write_text(chr(10).join(saida) + chr(10), encoding="utf-8")
+    t = rec._carimbos(rec.ler_eventos(run / "status.log"))
+    if t["t1_sim"] is None:
+        pytest.skip("a fixture nao tem `_ts` no evento terminal")
+    assert t["t0_sim"] is None
+    m = rec.reconstruir(run, condicao="vlm_only")
+    assert m["config"]["tempo_base"] == "indeterminado" and m["config"]["relogio"] != "parede"
+
+
+def _legado_sem_campos_da_66(run, motivo, valida=False):
+    antes = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    antes["config"].get("ground_truth", {}).pop("problema", None)  # manifest anterior a #66
+    antes["motivo_invalida"], antes["valida"] = motivo, valida
+    (run / "manifest.json").write_text(json.dumps(antes), encoding="utf-8")
+
+
+def test_legado_gt_ausente_com_gt_presente_deixa_de_invalidar_por_gt(run):
+    """O builder RECALCULA `ground_truth: ausente`: o repasse do motivo antigo o congelaria (guardiao 3)."""
+    _legado_sem_campos_da_66(run, f"{rm.PREFIXO_MOTIVO_GT}ausente")
+    m = rec.reconstruir(run)
+    assert rm.PREFIXO_MOTIVO_GT not in m["motivo_invalida"], m["motivo_invalida"]
+    assert m["config"]["ground_truth"]["problema"] == ""
+
+
+@pytest.mark.parametrize("recalculavel", ["ausente", "sem pessoas pontuaveis (vitimas; no cenario plano tambem people_static)"])
+def test_legado_motivos_recalculaveis_de_gt_nao_sao_repassados(run, recalculavel):
+    _legado_sem_campos_da_66(run, f"{rm.PREFIXO_MOTIVO_GT}{recalculavel}{rm.SEPARADOR_MOTIVOS}{rm.MOTIVO_INFRA_VLM} (http_503)")
+    m = rec.reconstruir(run)
+    assert m["config"]["ground_truth"]["problema"] == "" and rm.PREFIXO_MOTIVO_GT not in m["motivo_invalida"]
+    assert m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (http_503)"
+
+
+def test_legado_sessao_desatualizada_continua_invalidando(run):
+    _legado_sem_campos_da_66(run, f"{rm.PREFIXO_MOTIVO_GT}sessao desatualizada (session_id diferente)")
+    m = rec.reconstruir(run)
+    assert m["valida"] is False and f"{rm.PREFIXO_MOTIVO_GT}sessao desatualizada (session_id diferente)" in m["motivo_invalida"]
+    assert m["config"]["ground_truth"]["problema"] == "sessao desatualizada (session_id diferente)"
