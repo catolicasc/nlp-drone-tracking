@@ -16,9 +16,9 @@ from typing import Any
 ERRO_TIPO_INFRA_VLM = "infra_vlm"
 ERROS_TIPO = frozenset({ERRO_TIPO_INFRA_VLM})
 
-# GT POR FRAME (contrato da #92; quem GRAVA e a issue #93, o Isaac/anotador): o resultado da tool de percepcao (cada
-# observacao positiva de `scan_for_people`/`search_for_target`, ou o resultado de `detect_person_in_frame`) pode trazer
-# `instancias` = lista de {prim, classe, bbox}: as instancias de PESSOA visiveis NO MESMO QUADRO da confirmacao.
+# GT POR FRAME (contrato da #92; quem GRAVA e a issue #93, o Isaac/anotador; quem PAREIA com o quadro e o gravador, #104):
+# cada confirmacao lida pelo `run_manifest` tem `instancias` = lista de {prim, classe, bbox}: as instancias de PESSOA
+# visiveis NO MESMO QUADRO da confirmacao (casadas por `instancias_chave_ns`; a tool de percepcao nao as traz mais).
 # `prim` = caminho USD da pessoa (`/World/Victims/...`, `/World/People/...`), `classe` ao vocabulario abaixo e `bbox` =
 # caixa 2D justa do anotador em PIXELS [x1, y1, x2, y2] do quadro. O `run_manifest` classifica a confirmacao pela
 # instancia de maior IoU com a caixa escolhida (IoU >= `IOU_INSTANCIA_MIN`, pre-registrado). Sem o campo (e COM
@@ -32,7 +32,24 @@ INSTANCIA_CLASSE_VITIMA = "vitima"
 INSTANCIA_CLASSE_PEDESTRE = "pedestre"
 INSTANCIAS_CLASSES = frozenset({INSTANCIA_CLASSE_VITIMA, INSTANCIA_CLASSE_PEDESTRE})
 IOU_INSTANCIA_MIN = 0.5
-INSTANCIAS_CHAVE_NS_CAMPO = "instancias_chave_ns"        # carimbo (ns) do quadro a que o GT foi pareado (#93)
+INSTANCIAS_CHAVE_NS_CAMPO = "instancias_chave_ns"        # carimbo (ns) do quadro analisado: a UNICA coisa do GT que o agente publica (#104)
+
+# PAREAMENTO QUADRO <-> INSTANCIAS NO GRAVADOR (#104): o agente so carimba o quadro (`instancias_chave_ns`); quem junta a
+# imagem analisada com as `instancias` do mesmo carimbo e o gravador (`pareamento_gt.PareadorGt`), com espera limitada, de
+# modo que a ordem de chegada pela ponte DDS nao muda o criterio de pontuacao do quadro. Estado de cada quadro analisado:
+GT_ESTADO_CASADO = "casado"        # as `instancias` do carimbo chegaram dentro da espera (lista vazia = GT valido)
+GT_ESTADO_PERDIDO = "perdido"      # sem par possivel: carimbo mais antigo que a retencao do gravador, ou quadro sem carimbo
+GT_ESTADO_EXPIRADO = "expirado"    # a espera (tempo de SIMULACAO do proprio fluxo de GT) esgotou sem as instancias do carimbo
+GT_ESTADOS = frozenset({GT_ESTADO_CASADO, GT_ESTADO_PERDIDO, GT_ESTADO_EXPIRADO})
+# `deteccao.gt_por_frame` do manifest: cobertura do GT nos quadros REALMENTE analisados (analisados = casados + perdidos +
+# expirados). Quadro sem GT casado e pontuado pela projecao (`sem_gt_por_frame`), portanto a cobertura e o que diz qual
+# criterio valeu em cada confirmacao.
+GT_POR_FRAME_CAMPO = "gt_por_frame"
+GT_FRAMES_ANALISADOS = "analisados"
+GT_FRAMES_CASADOS = "casados"
+GT_FRAMES_PERDIDOS = "perdidos"
+GT_FRAMES_EXPIRADOS = "expirados"
+GT_POR_FRAME_CAMPOS = (GT_FRAMES_ANALISADOS, GT_FRAMES_CASADOS, GT_FRAMES_PERDIDOS, GT_FRAMES_EXPIRADOS)
 
 # ISOLAMENTO DO GROUND TRUTH (#101): campos que existem so para o GRAVADOR/manifest e NUNCA podem chegar ao VLM (nem no
 # historico de mensagens, nem na memoria que vira prompt). `/v2/status` carrega o resultado COMPLETO da tool (o recorder

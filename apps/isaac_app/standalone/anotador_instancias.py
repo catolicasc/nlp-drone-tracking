@@ -180,7 +180,6 @@ def setup_instancias(config: dict, camera_prim: str, *,
     cfg = cam.get("instances") or {}
     if not bool(cam.get("enabled", False)) or not bool(cfg.get("enabled", False)):
         return None
-    ns = str(cam.get("namespace", "drone/camera")).strip("/")
-    topic = f"/{ns}/{str(cfg.get('topic', 'instances')).strip('/')}"
+    topic = cd.topico_instancias(config)    # a MESMA regra que o gravador e o verificador usam para assinar (#104)
     return AnotadorInstancias(camera_prim, frame_id=str(cam.get("frame_id", "drone_camera")), topic=topic,
                               hz=float(cfg.get("hz", cd.INSTANCIAS_HZ_PADRAO)), raiz_pedestres=raiz_pedestres)

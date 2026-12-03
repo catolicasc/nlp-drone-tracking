@@ -14,8 +14,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .ground_truth import proveniencia
+from .pareamento_gt import ESPERA_S_PADRAO, PareadorGt, QuadroGt, chaves_dos_resultados, contagem_gt_por_frame
 from .projecao_alvo import ContextoProjecao
-from .run_manifest import CLOCK_CAMPOS, CONF_MIN_C01, ORCAMENTO_S_C01, build_manifest, proximo_run
+from .run_manifest import (
+    CLOCK_CAMPOS, CONF_MIN_C01, ORCAMENTO_S_C01, TOOLS_DETECCAO, build_manifest, decodificar_resultado, proximo_run,
+)
+from .status_events import GT_ESTADO_CASADO, GT_ESTADOS, GT_POR_FRAME_CAMPO
 
 CarregarGt = Callable[[], "tuple[dict[str, Any] | None, Path | None, str]"]
 
@@ -28,6 +32,12 @@ RANGE_CSV_CAMPOS = ("t_s", "range_m")                          # cabecalho de ra
 # `started`; `t_s` = parede na recepcao menos a do `started`. Arquivo criado na 1a amostra (run sem o topico nao o tem).
 PEDESTRES_CSV_CAMPOS = ("t_s", "t_sim_s", "prim", "x", "y", "z")
 PEDESTRES_CSV_ARQUIVO = "pedestres.csv"
+# gt_frames.jsonl (issue #104): desfecho do pareamento quadro analisado <-> instancias do GT (`pareamento_gt`), UM JSON por
+# linha {"chave_ns": int|null, "estado": casado|perdido|expirado, "instancias": [...]|null}. Escrito no fechamento do run
+# (todo run do recorder o tem, mesmo vazio) e lido por `ler_gt_frames`, o parser unico: o `build_manifest` e a reconstrucao
+# dependem dele para `instancias` por confirmacao e `deteccao.gt_por_frame` (o `tool_result` so leva a chave do quadro).
+GT_FRAMES_ARQUIVO = "gt_frames.jsonl"
+GT_FRAMES_CAMPOS = ("chave_ns", "estado", "instancias")
 CARIMBO_PAREDE = "_t"          # carimbos que `on_status` acrescenta a cada evento do status.log
 CARIMBO_MONOTONICO = "_m"
 CARIMBO_SIM = "_ts"
@@ -93,6 +103,33 @@ def ler_pedestres_csv(path: Path) -> list[dict[str, Any]]:
     ]
 
 
+def ler_gt_frames(path: Path) -> list[dict[str, Any]] | None:
+    """`gt_frames.jsonl` -> as linhas escritas por `RunRecorderCore` (`GT_FRAMES_CAMPOS`); `None` se o arquivo nao existe
+    (run anterior a #104: o manifest cai no `instancias` do proprio `tool_result`, e sem `deteccao.gt_por_frame`).
+    Linha fora do formato (JSON, estado fora de `GT_ESTADOS`, `casado` sem chave ou sem lista) = FormatoRunErro."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    quadros: list[dict[str, Any]] = []
+    for n, linha in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not linha.strip():
+            continue
+        try:
+            q = json.loads(linha)
+        except json.JSONDecodeError as exc:
+            raise FormatoRunErro(f"{path.name}:{n}: JSON invalido ({exc})") from exc
+        faltam = [c for c in GT_FRAMES_CAMPOS if not isinstance(q, dict) or c not in q]
+        if faltam:
+            raise FormatoRunErro(f"{path.name}:{n}: faltam os campos {faltam}")
+        chave, inst = q["chave_ns"], q["instancias"]
+        if q["estado"] not in GT_ESTADOS or not (chave is None or (isinstance(chave, int) and not isinstance(chave, bool))):
+            raise FormatoRunErro(f"{path.name}:{n}: estado/chave invalidos ({q['estado']!r}, {chave!r})")
+        if q["estado"] == GT_ESTADO_CASADO and (chave is None or not isinstance(inst, list)):
+            raise FormatoRunErro(f"{path.name}:{n}: quadro casado exige `chave_ns` e lista `instancias`")
+        quadros.append({c: q[c] for c in GT_FRAMES_CAMPOS})
+    return quadros
+
+
 def ler_status_log(path: Path) -> list[dict[str, Any]]:
     """`status.log` (um JSON por linha, com `_t`/`_m`/`_ts`) -> os mesmos eventos de `RunRecorderCore.eventos`."""
     path = Path(path)
@@ -107,6 +144,10 @@ def ler_status_log(path: Path) -> list[dict[str, Any]]:
         if isinstance(ev, dict):
             eventos.append(ev)
     return eventos
+
+
+def _linha_gt_frame(q: QuadroGt) -> dict[str, Any]:
+    return {"chave_ns": q.chave_ns, "estado": q.estado, "instancias": q.instancias}
 
 
 class RunRecorderCore:
@@ -126,6 +167,7 @@ class RunRecorderCore:
         yolo_conf_min: float | None = CONF_MIN_C01,
         log: Callable[[str], None] | None = None,
         projecao: ContextoProjecao | None = None,
+        espera_gt_s: float = ESPERA_S_PADRAO,
     ) -> None:
         self.campanha_dir = Path(campanha_dir)
         self.campanha = campanha
@@ -140,6 +182,9 @@ class RunRecorderCore:
         self._carregar_gt = carregar_gt
         self._log = log or (lambda _msg: None)
         self.projecao = projecao    # camera + heightmap para projetar o pe da caixa no manifest (#96); None = indisponivel
+        # casa cada quadro analisado (`instancias_chave_ns` do tool_result) com o GT do mesmo carimbo, com espera limitada
+        # (`espera_gt_s` de tempo de SIMULACAO medido no proprio fluxo de GT, #104)
+        self.pareador = PareadorGt(espera_gt_s)
 
         self.run_dir: Path | None = None
         self.eventos: list[dict[str, Any]] = []
@@ -228,6 +273,11 @@ class RunRecorderCore:
             self.pedestres_rows.append(row)
             self._pedestres_csv.writerow([row[campo] for campo in PEDESTRES_CSV_CAMPOS])
 
+    def on_instancias(self, chave_ns: int, instancias: list[dict[str, Any]]) -> None:
+        """Uma mensagem de `/drone/camera/instances` (`cena_dinamica.instancias_da_mensagem`, chave = `chave_quadro` do
+        `header.stamp`): vai ao pareador mesmo fora de um run (um quadro analisado logo apos o `started` pode ser anterior)."""
+        self.pareador.on_instancias(chave_ns, instancias)
+
     def on_status(self, ev: dict[str, Any], t_wall: float | None = None, t_mono: float | None = None) -> None:
         if not isinstance(ev, dict):
             return
@@ -256,6 +306,9 @@ class RunRecorderCore:
             self._diagnostico("terminal_sem_mission_id", ev)
             return
         self._anexar(ev)
+        if kind == "tool_result" and ev.get("tool") in TOOLS_DETECCAO:
+            for chave in chaves_dos_resultados(decodificar_resultado(ev) or {}):
+                self.pareador.registrar_quadro(chave)    # sem par ainda = pendente ate o GT chegar ou a espera esgotar
         if kind in ("finished", "error"):
             self._fechar_run(ev)
 
@@ -299,6 +352,7 @@ class RunRecorderCore:
         self.pose_rows = []
         self.range_rows = []
         self.pedestres_rows = []
+        self.pareador.iniciar_run()
         self.mission_id = ev.get("mission_id")
         self.t0_wall = float(ev[CARIMBO_PAREDE])
         self.t0_mono = float(ev[CARIMBO_MONOTONICO])
@@ -342,6 +396,8 @@ class RunRecorderCore:
         clock = dict(zip(CLOCK_CAMPOS, (self._clk_msgs, self._clk_regress, congelado, self._clk_pausa_max_s)))   # bruto
         self._fechar_arquivos()
         arquivos = ["pose.csv", "range_down.csv", "status.log"]
+        gt_frames = self._gravar_gt_frames(run_dir)
+        arquivos.append(GT_FRAMES_ARQUIVO)
         if self.pedestres_rows:
             arquivos.append(PEDESTRES_CSV_ARQUIVO)
         if self._gt is not None:
@@ -374,6 +430,7 @@ class RunRecorderCore:
             yolo_conf_min=self.yolo_conf_min,
             arquivos=arquivos,
             projecao=self.projecao,
+            gt_frames=gt_frames,
         )
         (run_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         r = manifest["resultado"]
@@ -385,6 +442,16 @@ class RunRecorderCore:
         self.mission_id = None
         self._gt, self._gt_path, self._gt_problema = None, None, ""
         return run_dir
+
+    def _gravar_gt_frames(self, run_dir: Path) -> list[dict[str, Any]]:
+        """Fecha o pareamento do run (o que ainda esperava expira), grava `gt_frames.jsonl` e devolve as linhas."""
+        quadros = [_linha_gt_frame(q) for q in self.pareador.fechar_run()]
+        with (run_dir / GT_FRAMES_ARQUIVO).open("w", encoding="utf-8") as f:
+            for q in quadros:
+                f.write(json.dumps(q, ensure_ascii=False) + "\n")
+        contagem = contagem_gt_por_frame(quadros)
+        self._log(f"{GT_POR_FRAME_CAMPO}: {contagem} ({self.pareador.mensagens} mensagens de GT recebidas)")
+        return quadros
 
     def shutdown(self) -> None:
         """Encerramento com run aberto: grava o manifest parcial do PROPRIO run, marcado invalido."""

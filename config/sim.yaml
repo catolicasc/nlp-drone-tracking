@@ -144,7 +144,7 @@ sensors:
     instances:
       enabled: false
       topic: instances
-      hz: 0          # 0 = todo quadro da camera (padrao: o ros_tools pareia instancias e imagem pela chave do carimbo)
+      hz: 0          # 0 = todo quadro da camera (padrao: o gravador pareia instancias e imagem pela chave do carimbo)
 
   # LiDAR 3D (RTX OmniLidar) para desvio de obstáculos: Ouster OS1 32 canais,
   # 10 Hz, 512 pontos/volta (±22,5° vertical, ~90 m). Publica PointCloud2 em

@@ -1,5 +1,6 @@
-"""Contrato `instancias` ponta a ponta (issue #93; parecer do guardiao, achado 3): escritor (anotador) -> transporte
-(/drone/camera/instances, chave = carimbo do image_raw) -> `ros_tools` -> classificacao do `run_manifest`.
+"""Contrato `instancias` ponta a ponta (issue #93; #104): escritor (anotador) -> transporte (/drone/camera/instances, chave =
+carimbo do image_raw) -> leitor do gravador (`cena_dinamica.instancias_da_mensagem` + `pareamento_gt`) -> classificacao do
+`run_manifest`. O agente so carimba o quadro (`instancias_chave_ns`).
 
 O escritor sintetico e a MESMA funcao que o app Isaac chama (`cena_dinamica.instancias_do_quadro`); a classificacao e a
 do leitor (`confirmacao_instancia.instancia_da_caixa`). Sem ROS os testes do `ros_tools` sao pulados.
@@ -44,10 +45,7 @@ def test_chave_do_quadro_e_o_carimbo_em_ns_e_o_carimbo_do_anotador_ida_e_volta()
     assert cd.carimbo(0.9999999996) == (1, 0)
 
 
-# ------------------------------------------------------------------ ros_tools (pareamento por chave)
-ros_tools = pytest.importorskip("v2_vlm_drone.ros_tools")
-
-
+# ------------------------------------------------------------------ leitor da mensagem (gravador) e chave do agente
 def _msg(sec, nano, dets):
     det = [SimpleNamespace(id=p, results=[SimpleNamespace(hypothesis=SimpleNamespace(class_id=c, score=1.0))],
                            bbox=SimpleNamespace(center=SimpleNamespace(position=SimpleNamespace(x=cx, y=cy)),
@@ -55,39 +53,29 @@ def _msg(sec, nano, dets):
     return SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=nano)), detections=det)
 
 
+def test_leitor_da_mensagem_e_o_inverso_do_escritor_e_descarta_o_que_o_protocolo_nao_pontua():
+    """`Detection2DArray` -> `instancias` (o que o gravador entrega ao pareador): inverso de `instancias_do_quadro`."""
+    msg = _msg(1, 200, [(PED.prim, "pedestre", 120.0, 240.0, 40.0, 80.0), (VITIMA.prim, "vitima", 610.0, 288.0, 220.0, 16.0),
+                        (ESTATICA.prim, "pessoa_estatica", 20.0, 30.0, 20.0, 40.0)])
+    msg.detections.append(SimpleNamespace(id="/World/Victims/sem_resultado", results=[], bbox=None))     # sem hipotese: descarta
+    lido = cd.instancias_da_mensagem(msg.detections)
+    assert [i[se.INSTANCIA_PRIM] for i in lido] == [PED.prim, VITIMA.prim]
+    assert lido[0][se.INSTANCIA_BBOX] == [100.0, 200.0, 140.0, 280.0] and lido[1][se.INSTANCIA_BBOX] == [500.0, 280.0, 720.0, 296.0]
+    assert cd.instancias_da_mensagem(_msg(0, 0, []).detections) == []                                    # ninguem visivel = GT valido
+    assert cd.instancias_do_quadro([PED, VITIMA]) == lido                                                # ida e volta
+
+
+# ------------------------------------------------------------------ ros_tools (o agente so carimba o quadro)
+ros_tools = pytest.importorskip("v2_vlm_drone.ros_tools")
+
+
 def _imagem(sec, nano):
     return SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=nano)))
 
 
-def _tools():
-    return ros_tools.V2RosTools.__new__(ros_tools.V2RosTools)
-
-
-def test_ros_tools_pareia_instancias_pela_chave_da_imagem_analisada_nao_pelo_ultimo_recebido():
-    t = _tools()
-    assert t._instancias_do_frame(_imagem(1, 0)) == {}                                 # topico nunca chegou (c01)
-    t._on_instancias(_msg(1, 100, [(VITIMA.prim, "vitima", 610.0, 288.0, 220.0, 16.0)]))
-    t._on_instancias(_msg(1, 200, [(PED.prim, "pedestre", 120.0, 240.0, 40.0, 80.0),
-                                   (ESTATICA.prim, "pessoa_estatica", 20.0, 30.0, 20.0, 40.0)]))
-    a = t._instancias_do_frame(_imagem(1, 100))
-    assert [i["prim"] for i in a[se.INSTANCIAS_CAMPO]] == [VITIMA.prim] and a["instancias_chave_ns"] == 1_000_000_100
-    b = t._instancias_do_frame(_imagem(1, 200))
-    assert [i["prim"] for i in b[se.INSTANCIAS_CAMPO]] == [PED.prim]
-    # 1 ns de diferenca no arredondamento do carimbo (Isaac) ainda pareia; 1 ms de diferenca (outro quadro) nao
-    assert se.INSTANCIAS_CAMPO in t._instancias_do_frame(_imagem(1, 101))
-    assert se.INSTANCIAS_CAMPO in t._instancias_do_frame(_imagem(1, 98))
-    assert se.INSTANCIAS_CAMPO not in t._instancias_do_frame(_imagem(1, 1_000_100))
-    # imagem de um quadro sem mensagem de instancias: NAO herda a do ultimo recebido (sem o campo = sem_gt_por_frame)
-    c = t._instancias_do_frame(_imagem(1, 300))
-    assert se.INSTANCIAS_CAMPO not in c and c["instancias_chave_ns"] == 1_000_000_300
-    # quadro com a mensagem presente e VAZIA (ninguem visivel) e GT valido: lista vazia, nao ausencia
-    t._on_instancias(_msg(2, 0, []))
-    assert t._instancias_do_frame(_imagem(2, 0))[se.INSTANCIAS_CAMPO] == []
-
-
-def test_ros_tools_guarda_so_os_ultimos_quadros():
-    t = _tools()
-    for k in range(ros_tools._INSTANCIAS_MAX_QUADROS + 10):
-        t._on_instancias(_msg(0, k, []))
-    assert len(t._instancias_quadro) == ros_tools._INSTANCIAS_MAX_QUADROS
-    assert se.INSTANCIAS_CAMPO not in t._instancias_do_frame(_imagem(0, 0))             # o mais antigo saiu
+def test_o_agente_publica_so_a_chave_do_quadro_analisado_e_nao_tem_mais_o_gt():
+    chave = ros_tools.V2RosTools._chave_do_frame(_imagem(1, 100))
+    assert chave == {se.INSTANCIAS_CHAVE_NS_CAMPO: 1_000_000_100}                  # = cena_dinamica.chave_quadro do carimbo
+    assert chave[se.INSTANCIAS_CHAVE_NS_CAMPO] == cd.chave_quadro(1, 100)
+    for resto in ("_on_instancias", "_instancias_do_frame", "_instancias_quadro", "_INSTANCIAS_MAX_QUADROS"):
+        assert not hasattr(ros_tools.V2RosTools, resto) and not hasattr(ros_tools, resto), resto

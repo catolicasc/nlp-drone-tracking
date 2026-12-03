@@ -51,6 +51,7 @@ except Exception:
 _V2_PKG_DIR = Path(_bootstrap_root) / "ros2_ws" / "src" / "v2_vlm_drone"
 if str(_V2_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_V2_PKG_DIR))
+from v2_vlm_drone import cena_dinamica as cd  # noqa: E402  (contrato do GT dinamico: classes e topico, #104)
 from v2_vlm_drone import ground_truth as _gt  # noqa: E402
 from boot_markers import fatal as _fatal_boot, pronto as _boot_pronto  # noqa: E402  (contrato com o driver)
 
@@ -671,11 +672,11 @@ class OracleVisionApp:
         self._poses = setup_poses(self.config, rigs, self.timeline)
         if self._instancias is not None:
             prims = {
-                "vitima": [r["prim"] for r in self._victim_records],
-                "pessoa_estatica": [r["prim"] for r in self._static_people_positions],
+                cd.CLASSE_VITIMA: [r["prim"] for r in self._victim_records],
+                cd.CLASSE_PESSOA_ESTATICA: [r["prim"] for r in self._static_people_positions],
                 # o IRA poe `class=character` no RIG (UsdSkel.Root) e a semantica do pixel vem do prim rotulado mais
                 # proximo: o rotulo do protocolo vai no rig, nao na raiz da instancia (que ficaria sem pixels)
-                "pedestre": [rig for _i, rig in sp.census_rigs(_IRA_CENSUS)],
+                cd.CLASSE_PEDESTRE: [rig for _i, rig in sp.census_rigs(_IRA_CENSUS)],
             }
             print(f"[instancias] semantica class aplicada: {rotular_cena(prims)}", flush=True)
 
