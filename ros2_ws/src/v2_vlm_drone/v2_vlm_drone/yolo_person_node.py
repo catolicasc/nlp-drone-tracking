@@ -10,7 +10,19 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from .yolo_detector import YoloPersonDetector
+from .tool_defs import ERRO_DETECTOR_INDISPONIVEL, ERRO_IMAGEM_INVALIDA
+from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector
+
+
+def classificar_falha_detector(exc: Exception) -> dict | None:
+    """Mapeia falha do detector no vocabulario `tool_defs.ERRO_*`; `None` se a excecao nao e do detector."""
+    if isinstance(exc, ImagemInvalida):
+        codigo = ERRO_IMAGEM_INVALIDA
+    elif isinstance(exc, DetectorIndisponivel):
+        codigo = ERRO_DETECTOR_INDISPONIVEL
+    else:
+        return None
+    return {"ok": False, "error": str(exc), "erro_percepcao": codigo}
 
 
 class YoloPersonNode(Node):
@@ -44,7 +56,12 @@ class YoloPersonNode(Node):
         self.get_logger().info("YOLO person detector ativo")
 
     def _on_image(self, msg: Image) -> None:
-        result = self._detector.detect(msg)
+        try:
+            result = self._detector.detect(msg)
+        except (ImagemInvalida, DetectorIndisponivel) as exc:
+            # Frame invalido nao encerra o no: publica o erro e segue no proximo frame (#72).
+            result = classificar_falha_detector(exc)
+            self.get_logger().warning(f"deteccao falhou: {result['erro_percepcao']}: {exc}")
         out = String()
         out.data = json.dumps(result, ensure_ascii=False)
         self._pub.publish(out)
