@@ -96,6 +96,64 @@ def test_reconstrucao_com_numero_invalido_levanta_reconstrucao_erro_com_arquivo_
     assert rec.main([str(run), "--dry-run"]) == 1 and "range_down.csv:3" in capsys.readouterr().err
 
 
+def _gravar_run_com(tmp_path: Path, *, gt_problema: str = "", yolo_conf_min=rm.CONF_MIN_C01) -> Path:
+    gt = None if gt_problema else GT
+    core = rc.RunRecorderCore(
+        campanha_dir=tmp_path / "c", campanha="c", seed=7, condicao="hibrido", config={"terrain": ""}, commit="abc",
+        carregar_gt=lambda: (gt, tmp_path / "gt.json", gt_problema), yolo_conf_min=yolo_conf_min,
+    )
+    core.on_status({"event": "started", "task": "t", "max_steps": 25, "perception_mode": "hybrid",
+                    "yolo_conf": 0.5 if yolo_conf_min is not None else 0.25, "mission_id": "A"}, 100.0, 100.0)
+    run = core.run_dir
+    core.on_status({"event": "mission_stats", "vlm_calls": 1, "vlm_latencies_ms": [10.0], "mission_id": "A"}, 100.5, 100.5)
+    core.on_status({"event": "finished", "success": False, "summary": "fim", "mission_id": "A"}, 130.0, 130.0)
+    return run
+
+
+def test_recorder_grava_o_problema_do_gt_e_o_piso_de_yolo_como_campos_aditivos(tmp_path):
+    ok = json.loads((_gravar_run_com(tmp_path / "a") / "manifest.json").read_text(encoding="utf-8"))
+    assert ok["config"]["ground_truth"]["problema"] == "" and ok["config"]["yolo_conf_min"] == 0.5
+    assert ok["config"]["ground_truth"]["session_id"] == "s1"                      # a proveniencia continua ao lado
+    ruim = json.loads((_gravar_run_com(tmp_path / "b", gt_problema="sessao desatualizada") / "manifest.json")
+                      .read_text(encoding="utf-8"))
+    assert ruim["config"]["ground_truth"]["problema"] == "sessao desatualizada"
+    assert ruim["valida"] is False and "ground_truth: sessao desatualizada" in ruim["motivo_invalida"]
+    piloto = json.loads((_gravar_run_com(tmp_path / "c", yolo_conf_min=None) / "manifest.json").read_text(encoding="utf-8"))
+    assert piloto["config"]["yolo_conf_min"] is None and piloto["valida"] is True   # null = checagem desligada (c00)
+
+
+def test_reconstrucao_le_problema_e_piso_do_manifest_em_vez_de_assumir(tmp_path):
+    # GT recusado: mesmo com o motivo textual apagado do manifest, o campo estruturado mantem a run invalida
+    run = _gravar_run_com(tmp_path / "a", gt_problema="sessao desatualizada")
+    antigo = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    antigo["motivo_invalida"], antigo["valida"] = "", True
+    (run / "manifest.json").write_text(json.dumps(antigo), encoding="utf-8")
+    m = rec.reconstruir(run)
+    assert m["valida"] is False and "ground_truth: sessao desatualizada" in m["motivo_invalida"]
+    assert m["config"]["ground_truth"]["problema"] == "sessao desatualizada"
+    assert m["config"]["reconstrucao"]["gt_problema_de"] == "manifest_anterior"
+    # piloto c00 (sem piso): a reconstrucao NAO o torna invalido por assumir 0,5
+    piloto = _gravar_run_com(tmp_path / "b", yolo_conf_min=None)
+    mp = rec.reconstruir(piloto)
+    assert mp["valida"] is True and mp["config"]["yolo_conf_min"] is None
+    assert mp["config"]["reconstrucao"]["yolo_conf_min_de"] == "manifest_anterior"
+    # argumento explicito vence e fica registrado
+    forcado = rec.reconstruir(piloto, yolo_conf_min=0.5)
+    assert forcado["valida"] is False and forcado["config"]["reconstrucao"]["yolo_conf_min_de"] == "argumento"
+
+
+def test_manifest_anterior_a_66_cai_no_prefixo_do_motivo_e_no_padrao_do_protocolo(tmp_path):
+    run = _gravar_run_com(tmp_path / "a", gt_problema="sessao desatualizada")
+    antigo = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    antigo["config"].pop("yolo_conf_min")
+    antigo["config"]["ground_truth"].pop("problema")
+    (run / "manifest.json").write_text(json.dumps(antigo), encoding="utf-8")
+    m = rec.reconstruir(run)
+    assert "ground_truth: sessao desatualizada" in m["motivo_invalida"]
+    assert m["config"]["reconstrucao"]["gt_problema_de"] == "motivo_invalida"
+    assert m["config"]["reconstrucao"]["yolo_conf_min_de"] == "padrao_protocolo" and m["config"]["yolo_conf_min"] == 0.5
+
+
 def test_seed_do_run_e_o_inverso_de_proximo_run(tmp_path):
     for seed in (0, 3, 42, 123456):
         assert rm.seed_do_run(rm.proximo_run(tmp_path / "vazia", seed)) == seed

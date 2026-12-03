@@ -341,6 +341,15 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
 
 
 # ---------------------------------------------------------------- manifest
+def campos_de_validade(config: dict[str, Any], gt_problema: str, yolo_conf_min: float | None) -> dict[str, Any]:
+    """Decisoes de validade tomadas ANTES do builder e que o disco nao guarda (#66, achado 1 do guardiao):
+    `config.ground_truth.problema` (str, `""` se o GT valeu; texto que vira o motivo `ground_truth: ...`) e
+    `config.yolo_conf_min` (piso do protocolo; `null` = checagem desligada, pilotos). Campos ADITIVOS: a
+    reconstrucao (`scripts/reconstruir_manifest.py`) os le em vez de assumir."""
+    return {"ground_truth": {**(config.get("ground_truth") or {}), "problema": str(gt_problema or "")},
+            "yolo_conf_min": float(yolo_conf_min) if (yolo_conf_min is not None and math.isfinite(float(yolo_conf_min))) else None}
+
+
 def build_manifest(
     *,
     campanha: str,
@@ -530,6 +539,7 @@ def build_manifest(
         "commit_tracking": commit_tracking,
         "config": {
             **config,
+            **campos_de_validade(config, gt_problema, yolo_conf_min),
             "vlm_model": config.get("vlm_model") or started.get("model") or "",
             "yolo_model": config.get("yolo_model") or started.get("yolo_model") or "",
             "yolo_conf": started.get("yolo_conf"),
