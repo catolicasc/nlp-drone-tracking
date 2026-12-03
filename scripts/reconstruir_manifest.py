@@ -82,8 +82,21 @@ def _carimbos(eventos: list[dict[str, Any]]) -> dict[str, Any]:
 DO_MANIFEST: Any = object()  # `yolo_conf_min` nao informado: vem do manifest anterior (ou do padrao do protocolo)
 
 
-ORIGEM_GT_CONFIG = "manifest_anterior"
-ORIGEM_GT_MOTIVO = "motivo_invalida"
+# Vocabulario de `config.reconstrucao.*_de` (de onde veio cada informacao); o schema esta em
+# `.zcode/skills/experimentos/references/manifest-schema.md` e o agregador o espelha (teste cruzado).
+ORIGEM_MANIFEST_ANTERIOR = "manifest_anterior"   # `config_de`, `clock_de`, `gt_problema_de`, `yolo_conf_min_de`
+ORIGEM_STARTED = "started"                       # `config_de`: sem manifest anterior, so o evento `started`
+ORIGEM_SEM_TELEMETRIA = "sem_telemetria"         # `clock_de`: sem a telemetria do /clock (relogio indeterminado)
+ORIGEM_GT_MOTIVO = "motivo_invalida"             # `gt_problema_de`: manifest anterior a #66, motivos `ground_truth: ...`
+ORIGEM_ARGUMENTO = "argumento"                   # `yolo_conf_min_de`: `--yolo-conf-min` explicito
+ORIGEM_PADRAO_PROTOCOLO = "padrao_protocolo"     # `yolo_conf_min_de`: manifest anterior a #66, piso do protocolo c01
+ORIGEM_GT_CONFIG = ORIGEM_MANIFEST_ANTERIOR      # `gt_problema_de`: `config.ground_truth.problema` (#66)
+ORIGENS = {
+    "config_de": frozenset({ORIGEM_MANIFEST_ANTERIOR, ORIGEM_STARTED}),
+    "clock_de": frozenset({ORIGEM_MANIFEST_ANTERIOR, ORIGEM_SEM_TELEMETRIA}),
+    "gt_problema_de": frozenset({ORIGEM_GT_CONFIG, ORIGEM_GT_MOTIVO}),
+    "yolo_conf_min_de": frozenset({ORIGEM_ARGUMENTO, ORIGEM_MANIFEST_ANTERIOR, ORIGEM_PADRAO_PROTOCOLO}),
+}
 
 
 def _problema_do_gt(antigo: dict[str, Any]) -> tuple[str, str]:
@@ -112,11 +125,11 @@ def _piso_yolo(antigo: dict[str, Any], argumento: Any) -> tuple[float | None, st
     """(piso, origem) de `yolo_conf_min`: o argumento (explicito, 0/None = sem piso) vence; senao `config.yolo_conf_min`
     do manifest anterior (`null` = sem piso); manifest anterior a #66: o padrao do protocolo c01."""
     if argumento is not DO_MANIFEST:
-        return (float(argumento) or None) if argumento is not None else None, "argumento"
+        return (float(argumento) or None) if argumento is not None else None, ORIGEM_ARGUMENTO
     cfg = antigo.get("config") or {}
     if "yolo_conf_min" in cfg:
-        return (float(cfg["yolo_conf_min"]) if cfg["yolo_conf_min"] is not None else None), "manifest_anterior"
-    return CONF_MIN_C01, "padrao_protocolo"
+        return (float(cfg["yolo_conf_min"]) if cfg["yolo_conf_min"] is not None else None), ORIGEM_MANIFEST_ANTERIOR
+    return CONF_MIN_C01, ORIGEM_PADRAO_PROTOCOLO
 
 
 def reconstruir(
@@ -140,13 +153,13 @@ def reconstruir(
 
     config = dict(antigo.get("config") or {})
     clock = config.get("clock") if isinstance(config.get("clock"), dict) else None
-    origem_clock = "manifest_anterior" if clock else "sem_telemetria"
+    origem_clock = ORIGEM_MANIFEST_ANTERIOR if clock else ORIGEM_SEM_TELEMETRIA
     # `telemetria_ausente` e o nome legado (090f3d2) de `reconstruido_sem_telemetria` (#73 item 6)
     sem_telemetria_antes = bool(clock and (clock.get(CLOCK_RECONSTRUIDO_SEM_TELEMETRIA) or clock.get("telemetria_ausente")))
     if clock and not sem_telemetria_antes:
         clock = {k: clock.get(k) for k in CLOCK_CAMPOS}
     else:  # sem a telemetria original (ou manifest ja reconstruido sem ela: #68) o /clock fica indeterminado
-        origem_clock = "sem_telemetria"
+        origem_clock = ORIGEM_SEM_TELEMETRIA
         clock = {**CLOCK_SEM_MENSAGENS, CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True}
     config.pop("clock", None)  # o builder recompoe `config.clock` a partir de `clock` + problema
     gt_problema, gt_problema_de = _problema_do_gt(antigo)
@@ -156,7 +169,7 @@ def reconstruir(
     config["reconstrucao"] = {
         "script": "scripts/reconstruir_manifest.py",
         "em": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "config_de": "manifest_anterior" if antigo else "started",
+        "config_de": ORIGEM_MANIFEST_ANTERIOR if antigo else ORIGEM_STARTED,
         "clock_de": origem_clock,
         "gt_problema_de": gt_problema_de,
         "yolo_conf_min_de": piso_de,

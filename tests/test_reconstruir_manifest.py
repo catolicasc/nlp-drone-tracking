@@ -188,3 +188,36 @@ def test_legado_sessao_desatualizada_continua_invalidando(run):
     m = rec.reconstruir(run)
     assert m["valida"] is False and f"{rm.PREFIXO_MOTIVO_GT}sessao desatualizada (session_id diferente)" in m["motivo_invalida"]
     assert m["config"]["ground_truth"]["problema"] == "sessao desatualizada (session_id diferente)"
+
+
+def test_config_reconstrucao_so_emite_origens_do_vocabulario_documentado_no_schema(run):
+    """#75: cada `*_de` gravado esta em `ORIGENS` e `manifest-schema.md` documenta cada origem do vocabulario."""
+    atual = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    atual["config"]["yolo_conf_min"] = 0.5  # manifest da #66 em diante
+    atual["config"]["ground_truth"] = {**(atual["config"].get("ground_truth") or {}), "problema": ""}
+    (run / "manifest.json").write_text(json.dumps(atual), encoding="utf-8")
+    casos = [rec.reconstruir(run), rec.reconstruir(run, yolo_conf_min=0.6)]
+    legado = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    legado["config"].pop("yolo_conf_min", None)
+    legado["config"].pop("ground_truth", None)
+    (run / "manifest.json").write_text(json.dumps(legado), encoding="utf-8")
+    casos.append(rec.reconstruir(run))
+    (run / "manifest.json").unlink()
+    casos.append(rec.reconstruir(run, condicao="vlm_only"))
+    vistos: dict[str, set[str]] = {k: set() for k in rec.ORIGENS}
+    for m in casos:
+        recon = m["config"]["reconstrucao"]
+        assert set(recon) == {"script", "em", *rec.ORIGENS}
+        for campo, valor in recon.items():
+            if campo in rec.ORIGENS:
+                assert valor in rec.ORIGENS[campo], (campo, valor)
+                vistos[campo].add(valor)
+    assert vistos == {k: set(v) for k, v in rec.ORIGENS.items()}  # os quatro casos exercitam todas as origens
+    schema = ROOT.parent / ".zcode" / "skills" / "experimentos" / "references" / "manifest-schema.md"
+    if not schema.is_file():
+        pytest.skip("repositorio pai nao disponivel")
+    texto = schema.read_text(encoding="utf-8")
+    assert "config.reconstrucao" in texto
+    for origens in rec.ORIGENS.values():
+        for origem in origens:
+            assert f"`{origem}`" in texto, origem
