@@ -25,10 +25,16 @@ from .evidence import save_search_evidence
 from .frame_pose import FrameRegistro, PoseBuffer
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
-from .tool_defs import VISUAL_VLM_TOOLS
+from .tool_defs import (
+    ERRO_DETECTOR_INDISPONIVEL,
+    ERRO_IMAGEM_DESATUALIZADA,
+    ERRO_IMAGEM_INVALIDA,
+    ERRO_SEM_IMAGEM,
+    VISUAL_VLM_TOOLS,
+)
 from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmIndisponivelError
 from .waits import esperar
-from .yolo_detector import DetectorIndisponivel, YoloPersonDetector
+from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector
 
 
 def yaw_to_quaternion(yaw: float) -> Quaternion:
@@ -69,7 +75,6 @@ class V2RosTools:
     _sim_now: float | None = None
     _sim_recv_wall: float = 0.0
     _pose_recv_wall: float = 0.0
-    _image_recv_wall: float = 0.0
     _frame_reg: FrameRegistro | None = None   # ultimo frame recebido (registro unico, #55 C5)
     _mission_t0_mono: float | None = None
     _mission_t0_sim: float | None = None
@@ -127,7 +132,6 @@ class V2RosTools:
         self._pose = PoseStamped()
         self._have_pose = False
         self._pose_hist = PoseBuffer()
-        self._last_image: Image | None = None
         self._last_statustext = ""
         self._statustext_history: list[str] = []
         self._last_battery_pct: float | None = None
@@ -316,6 +320,12 @@ class V2RosTools:
             self._statustext_history.append(entry)
             self._statustext_history = self._statustext_history[-12:]
 
+    @property
+    def _last_image(self) -> Image | None:
+        """Imagem do ultimo frame; derivada de `_frame_reg` (unico estado do frame, #61)."""
+        reg = self._frame_reg
+        return reg.image if reg is not None else None
+
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()
         # UM registro imutavel com imagem e carimbos de recepcao; a percepcao le a referencia uma vez (#55 C5)
@@ -323,8 +333,6 @@ class V2RosTools:
             image=msg, t_mono=t_mono, t_wall=time.time(),
             t_sim=float(self._sim_now) if self._sim_clock_live() else None,
         )
-        self._last_image = msg
-        self._image_recv_wall = t_mono
 
     def _on_battery(self, msg: BatteryState) -> None:
         if msg.percentage >= 0.0:
@@ -541,21 +549,24 @@ class V2RosTools:
             "pose_motivo": pose_motivo,
             "t_wall": reg.t_wall,
             "t_sim": reg.t_sim,
-            "image_age_s": round(time.monotonic() - reg.t_mono, 2),
+            "image_age_s": time.monotonic() - reg.t_mono,  # bruto: o arredondamento e so da saida (#61)
         }
 
     def _run_yolo_detection(self, image: Image | None = None) -> dict[str, Any]:
         image = image if image is not None else self._last_image
         if image is None:
-            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": "sem_imagem"}
+            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": ERRO_SEM_IMAGEM}
         try:
             detector = self._get_yolo()
         except DetectorIndisponivel as exc:
             # falha na INICIALIZACAO: a inferencia nao comecou -> nenhum detector executou (C12)
-            return {"ok": False, "error": str(exc), "erro_percepcao": "detector_indisponivel"}
+            return {"ok": False, "error": str(exc), "erro_percepcao": ERRO_DETECTOR_INDISPONIVEL}
         try:
             return detector.detect(image)
-        except RuntimeError as exc:
+        except ImagemInvalida as exc:
+            return {"ok": False, "error": str(exc), "erro_percepcao": ERRO_IMAGEM_INVALIDA}
+        except (RuntimeError, ValueError) as exc:
+            # falha DEPOIS de iniciar a inferencia (predict): sem `erro_percepcao`, o backend continua `yolo`
             return {"ok": False, "error": str(exc)}
 
     def _vlm_person_confirmation(self, target_description: str = "", image: Image | None = None) -> dict[str, Any]:
@@ -627,7 +638,7 @@ class V2RosTools:
         if image is None:
             # entrada ausente: nenhum detector executou (C12) -> `backend=None`, nunca o previsto
             return self._contrato(
-                ok=False, backend=None, erro_percepcao="sem_imagem",
+                ok=False, backend=None, erro_percepcao=ERRO_SEM_IMAGEM,
                 error="sem imagem em /drone/camera/image_raw",
             )
         if image is not None and idade is not None and idade > self._image_max_age_s:
@@ -635,12 +646,12 @@ class V2RosTools:
             # NADA rodou: `backend=None` (= cadeia executada vazia), nunca o backend previsto (C12);
             # `erro_percepcao` diz por que a percepcao nao chegou a executar
             return self._contrato(
-                ok=False, backend=None, erro_percepcao="imagem_desatualizada", image_age_s=idade,
+                ok=False, backend=None, erro_percepcao=ERRO_IMAGEM_DESATUALIZADA, image_age_s=round(idade, 2),
                 error=f"imagem desatualizada ({idade:.1f}s > {self._image_max_age_s:.1f}s) em /drone/camera/image_raw",
             )
         self._analyzed_image = image  # a evidencia salva e a MESMA imagem que foi analisada
         out = self._contrato(
-            frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=frame["image_age_s"],
+            frame_t_wall=frame["t_wall"], frame_t_sim=frame["t_sim"], image_age_s=round(idade, 2),
             **self._pose_metadata(frame["pose"], frame.get("pose_motivo", "")),
         )
 
@@ -731,14 +742,14 @@ class V2RosTools:
             return {"ok": False, "error": "backend visual VLM desativado em perception_mode=yolo_only"}
         image = image if image is not None else self._last_image
         if image is None:
-            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": "sem_imagem"}
+            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": ERRO_SEM_IMAGEM}
         try:
             data_url = png_data_url_from_image(image)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
                 "error": f"falha ao converter imagem ROS para PNG: {exc}",
-                "erro_percepcao": "imagem_invalida",
+                "erro_percepcao": ERRO_IMAGEM_INVALIDA,
                 "image": {
                     "encoding": image.encoding,
                     "width": int(image.width),

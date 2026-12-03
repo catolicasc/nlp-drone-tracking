@@ -23,6 +23,13 @@ pytest.importorskip("mavros_msgs")
 from v2_vlm_drone.frame_pose import FrameRegistro, PoseBuffer  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.ros_tools import V2RosTools  # noqa: E402
+from v2_vlm_drone.tool_defs import (  # noqa: E402
+    ERRO_DETECTOR_INDISPONIVEL,
+    ERRO_IMAGEM_DESATUALIZADA,
+    ERRO_IMAGEM_INVALIDA,
+    ERRO_SEM_IMAGEM,
+    ERROS_PERCEPCAO,
+)
 from v2_vlm_drone.vlm_client import VlmClient  # noqa: E402
 
 
@@ -38,9 +45,7 @@ def registra_frame(t, image, *, idade_s: float = 0.0, t_wall: float | None = Non
 
     t_mono = _t.monotonic() - idade_s
     reg = FrameRegistro(image=image, t_mono=t_mono, t_wall=_t.time() - idade_s if t_wall is None else t_wall, t_sim=t_sim)
-    t._frame_reg = reg
-    t._last_image = image
-    t._image_recv_wall = t_mono
+    t._frame_reg = reg  # unico estado do frame; `_last_image` e derivada
     return reg
 
 
@@ -51,7 +56,6 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
     t._memory = V2Memory()
     t._yolo_confirm_vlm = confirm_env
     t._yolo_save_evidence = False
-    t._last_image = None
     t._frame_reg = None
     t._pose_hist = PoseBuffer()
     if frame:  # frame recebido agora (a imagem em si e irrelevante para os stubs de YOLO/VLM)
@@ -388,7 +392,7 @@ def test_contrato_estavel_em_positivo_negativo_e_erro(mode):
     positivo = make_real_tools(mode, yolo_found=True)
     negativo = make_real_tools(mode, yolo_found=False, vlm_resposta='{"found": false, "description": "nada"}')
     sem_imagem = make_real_tools(mode, image=False)
-    sem_imagem._last_image = None
+    sem_imagem._frame_reg = None
     nao_armado = make_real_tools(mode)
     nao_armado._state.armed = False
     saidas = []
@@ -677,6 +681,7 @@ def test_on_image_publica_um_registro_com_os_tres_carimbos():
     t._on_image(img)
     reg = t._frame_reg
     assert reg.image is img and t._last_image is img
+    assert not hasattr(t, "_image_recv_wall")                      # sem segundo carimbo de recepcao
     assert antes_m <= reg.t_mono <= _t.monotonic() and antes_w <= reg.t_wall <= _t.time() and reg.t_sim == 42.5
     t._sim_recv_wall = _t.monotonic() - 60.0                       # /clock parado: sem carimbo simulado
     t._on_image(_imagem(2))
@@ -773,3 +778,144 @@ def test_falha_apos_iniciar_a_inferencia_mantem_backend_yolo():
     t._yolo = _Quebra()
     r = t._perceive_person("x")
     assert r["ok"] is False and r["backend"] == "yolo" and "erro_percepcao" not in r
+
+# ---------------------------------------------------------------- #61 item 2: FrameRegistro e o unico estado do frame
+def test_last_image_deriva_do_registro_e_nao_ha_segundo_estado():
+    t = make_real_tools("yolo_only", image=False)
+    assert t._last_image is None and "_last_image" not in vars(t) and "_image_recv_wall" not in vars(t)
+    img = _imagem(5)
+    registra_frame(t, img)
+    assert t._last_image is img and "_last_image" not in vars(t)
+    t._on_image(_imagem(6))                                        # o callback grava so o registro
+    assert t._last_image is t._frame_reg.image and "_last_image" not in vars(t)
+    t._frame_reg = None
+    assert t._last_image is None
+
+
+# ---------------------------------------------------------------- #61 item 3: vocabulario de erro_percepcao em constantes
+def test_constantes_de_erro_percepcao_formam_o_vocabulario_fechado():
+    assert ERROS_PERCEPCAO == {ERRO_SEM_IMAGEM, ERRO_IMAGEM_INVALIDA, ERRO_IMAGEM_DESATUALIZADA, ERRO_DETECTOR_INDISPONIVEL}
+    assert len(ERROS_PERCEPCAO) == 4
+
+
+def _imagem_ruim():
+    from sensor_msgs.msg import Image
+
+    ruim = Image()
+    ruim.width, ruim.height, ruim.step, ruim.encoding = 2, 2, 6, "encoding_inexistente"
+    ruim.data = bytes(12)
+    return ruim
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "yolo_only"])
+def test_detector_real_com_imagem_invalida_levanta_e_o_contrato_mapeia(mode, monkeypatch):
+    """O detector (camada propria) levanta `ImagemInvalida`; so `ros_tools` conhece o vocabulario do contrato."""
+    from v2_vlm_drone.yolo_detector import ImagemInvalida, YoloPersonDetector
+
+    det = YoloPersonDetector.__new__(YoloPersonDetector)
+    with pytest.raises(ImagemInvalida):
+        det.detect(_imagem_ruim())
+    assert issubclass(ImagemInvalida, ValueError)
+    t = make_real_tools(mode)
+    del t._run_yolo_detection
+    t._yolo = det
+    registra_frame(t, _imagem_ruim())
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 1.0, 2.0, 3.0, 0.0)
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["ok"] is False and r["erro_percepcao"] == ERRO_IMAGEM_INVALIDA and r["erro_percepcao"] in ERROS_PERCEPCAO
+    assert r["backend"] is None and t._vlm.chamadas == []
+
+
+def test_cada_constante_de_erro_aparece_no_resultado_de_percepcao():
+    vistos = set()
+    t = make_real_tools("yolo_only", image=False)
+    vistos.add(json.loads(t.execute("detect_person_in_frame", {}))["erro_percepcao"])           # sem_imagem
+    t = make_real_tools("yolo_only")
+    registra_frame(t, t._last_image, idade_s=30.0)
+    vistos.add(json.loads(t.execute("detect_person_in_frame", {}))["erro_percepcao"])           # imagem_desatualizada
+    t = make_real_tools("yolo_only")
+    t._run_yolo_detection = lambda image=None: {"ok": False, "error": "x", "erro_percepcao": ERRO_IMAGEM_INVALIDA}
+    vistos.add(t._perceive_person("x")["erro_percepcao"])                                        # imagem_invalida
+    assert vistos >= {ERRO_SEM_IMAGEM, ERRO_IMAGEM_DESATUALIZADA, ERRO_IMAGEM_INVALIDA}
+    assert vistos <= ERROS_PERCEPCAO
+    # detector_indisponivel e coberto por test_execute_com_detector_indisponivel_nao_atribui_yolo
+
+
+# ---------------------------------------------------------------- #61 item 5: idade do frame comparada em valor bruto
+@pytest.mark.parametrize("idade_s,recusa", [(2.996, False), (3.004, True), (3.0049, True)])
+def test_idade_do_frame_e_comparada_sem_arredondar(idade_s, recusa):
+    """3,004 s arredondado vira 3,00 e passava pelo limite de 3,0 s; o bruto recusa. So a saida arredonda."""
+    t = make_real_tools("yolo_only")
+    registra_frame(t, t._last_image, idade_s=idade_s)
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert t._image_max_age_s == 3.0
+    if recusa:
+        assert r["ok"] is False and r["erro_percepcao"] == ERRO_IMAGEM_DESATUALIZADA and t.calls["yolo"] == 0
+        assert r["image_age_s"] == round(r["image_age_s"], 2) and r["image_age_s"] >= 3.0
+    else:
+        assert r["ok"] is True and r["image_age_s"] == round(r["image_age_s"], 2)
+
+
+# ---------------------------------------------------------------- #61 adendo C12: falhas do detector via execute
+def _ultralytics_falso(monkeypatch, *, import_exc=None, predict_exc=None):
+    """Modulo `ultralytics` falso: o construtor REAL de YoloPersonDetector roda sobre ele."""
+    import types
+
+    if import_exc is not None:
+        class _Quebrado(types.ModuleType):
+            def __getattr__(self, nome):
+                raise import_exc
+
+        monkeypatch.setitem(sys.modules, "ultralytics", _Quebrado("ultralytics"))
+        return
+
+    class _Modelo:
+        def __init__(self, nome):
+            pass
+
+        def predict(self, *a, **k):
+            raise predict_exc
+
+    mod = types.ModuleType("ultralytics")
+    mod.YOLO = _Modelo
+    monkeypatch.setitem(sys.modules, "ultralytics", mod)
+
+
+def _imagem_valida_rgb():
+    from sensor_msgs.msg import Image
+
+    img = Image()
+    img.width, img.height, img.step, img.encoding = 2, 2, 6, "rgb8"
+    img.data = bytes(range(12))
+    return img
+
+
+def _tools_detector_real(mode):
+    t = make_real_tools(mode, image=False)
+    del t._run_yolo_detection
+    t._yolo = None
+    t._yolo_model, t._yolo_conf = "yolov8n.pt", 0.5
+    registra_frame(t, _imagem_valida_rgb())
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 1.0, 2.0, 3.0, 0.0)
+    return t
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "yolo_only"])
+def test_excecao_durante_o_import_do_ultralytics_e_detector_indisponivel(monkeypatch, mode):
+    _ultralytics_falso(monkeypatch, import_exc=RuntimeError("CUDA quebrada ao importar"))
+    t = _tools_detector_real(mode)
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["ok"] is False and r["backend"] is None and r["found"] is False
+    assert r["erro_percepcao"] == ERRO_DETECTOR_INDISPONIVEL and "CUDA quebrada" in r["error"]
+    assert t._vlm.chamadas == []
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "yolo_only"])
+@pytest.mark.parametrize("exc", [ValueError("tensor com forma invalida"), RuntimeError("OOM na GPU")])
+def test_excecao_de_predict_mantem_backend_yolo_sem_erro_de_entrada(monkeypatch, mode, exc):
+    _ultralytics_falso(monkeypatch, predict_exc=exc)
+    t = _tools_detector_real(mode)
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["ok"] is False and r["backend"] == "yolo" and r["found"] is False
+    assert "erro_percepcao" not in r and str(exc) in r["error"]
+    assert t._vlm.chamadas == []
