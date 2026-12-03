@@ -27,6 +27,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Range
 from std_msgs.msg import String
 
+from . import cena_dinamica
 from . import ground_truth as gt_mod
 from .run_manifest import commit_curto, sha256_arquivo
 from .run_recorder_core import RunRecorderCore
@@ -53,7 +54,8 @@ def _ler_config_sim(root: Path) -> dict[str, Any]:
     try:
         import yaml  # type: ignore
 
-        cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        # sim.yaml EFETIVO (perfil `scenario.profile` aplicado, #93): o mesmo que o Isaac le (config_loader)
+        cfg = gt_mod.aplicar_perfil(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
         world = cfg.get("world") or {}
         people = cfg.get("people") or {}
         out["terrain"] = str(world.get("terrain", "") or "")
@@ -66,7 +68,9 @@ def _ler_config_sim(root: Path) -> dict[str, Any]:
         out["victims_count"] = int((people.get("victims") or {}).get("count", 0) or 0)
         out["victims_seed"] = int((people.get("victims") or {}).get("seed", 0) or 0)
         # cena (issue #49): bloco people + heightmap do terreno; o GT so serve se o hash bater
-        out["cena_hash"] = gt_mod.cena_hash(people, gt_mod.carregar_heightmap(root, out["terrain"]))
+        out["perfil_cenario"] = (cfg.get("scenario") or {}).get("profile")
+        out["raio_voo_m"] = gt_mod.raio_voo_m(cfg)
+        out["cena_hash"] = gt_mod.cena_hash(people, gt_mod.carregar_heightmap(root, out["terrain"]), gt_mod.perfil_cena(cfg))
     except Exception as exc:  # noqa: BLE001
         out["aviso"] = f"sim.yaml nao lido: {exc}"
     return out
@@ -86,6 +90,7 @@ class RunRecorder(Node):
         self.declare_parameter("status_topic", "/v2/status")
         self.declare_parameter("pose_topic", "/mavros/local_position/pose")
         self.declare_parameter("range_topic", "/drone/range_down")
+        self.declare_parameter("poses_topic", cena_dinamica.TOPICO_POSES)
         self.declare_parameter("pose_hz", 5.0)
         # Protocolo c01: orcamento de 600 s de simulacao e YOLO conf >= 0,5. Em pilotos (c00) use
         # `-p yolo_conf_min:=0.0` para nao invalidar runs com YOLO_CONF menor.
@@ -123,6 +128,7 @@ class RunRecorder(Node):
         self.create_subscription(String, str(self.get_parameter("status_topic").value), self._on_status, 50)
         self.create_subscription(PoseStamped, str(self.get_parameter("pose_topic").value), self._on_pose, qos_profile_sensor_data)
         self.create_subscription(Range, str(self.get_parameter("range_topic").value), self._on_range, qos_profile_sensor_data)
+        self.create_subscription(String, str(self.get_parameter("poses_topic").value), self._on_poses, 10)
         if Clock is not None:
             self.create_subscription(Clock, "/clock", self._on_clock, 10)
 
@@ -174,6 +180,14 @@ class RunRecorder(Node):
 
     def _on_range(self, msg: Range) -> None:
         self._core.on_range(float(msg.range), time.time())
+
+    def _on_poses(self, msg: String) -> None:
+        try:
+            t_sim, pedestres = cena_dinamica.ler_poses(msg.data)
+        except cena_dinamica.FormatoCenaErro as exc:
+            self.get_logger().warn(str(exc))
+            return
+        self._core.on_pedestres(t_sim, pedestres, time.time())
 
     def _on_status(self, msg: String) -> None:
         try:

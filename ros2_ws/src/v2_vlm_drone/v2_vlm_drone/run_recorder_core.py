@@ -22,6 +22,11 @@ CarregarGt = Callable[[], "tuple[dict[str, Any] | None, Path | None, str]"]
 # parser (reconstruir_manifest.py importa estas funcoes; nenhum outro modulo reimplementa o formato).
 POSE_CSV_CAMPOS = ("t_s", "t_sim_s", "x", "y", "z")            # cabecalho de pose.csv (= chaves de `pose_rows`)
 RANGE_CSV_CAMPOS = ("t_s", "range_m")                          # cabecalho de range_down.csv (`range_rows` usa "range")
+# pedestres.csv (issue #93): trajetoria dos pedestres IRA a ~2 Hz, uma linha por pedestre e amostra, vinda de
+# `/people/poses` (`cena_dinamica`). `t_sim_s` = tempo de simulacao DA AMOSTRA (carimbo da mensagem) menos o do
+# `started`; `t_s` = parede na recepcao menos a do `started`. Arquivo criado na 1a amostra (run sem o topico nao o tem).
+PEDESTRES_CSV_CAMPOS = ("t_s", "t_sim_s", "prim", "x", "y", "z")
+PEDESTRES_CSV_ARQUIVO = "pedestres.csv"
 CARIMBO_PAREDE = "_t"          # carimbos que `on_status` acrescenta a cada evento do status.log
 CARIMBO_MONOTONICO = "_m"
 CARIMBO_SIM = "_ts"
@@ -74,6 +79,19 @@ def ler_range_csv(path: Path) -> list[dict[str, Any]]:
             for n, r in _linhas_csv(path, RANGE_CSV_CAMPOS)]
 
 
+def ler_pedestres_csv(path: Path) -> list[dict[str, Any]]:
+    """`pedestres.csv` -> as mesmas linhas de `RunRecorderCore.pedestres_rows`; `[]` se ausente."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    return [
+        {"t_s": _num_csv(r["t_s"], path, n, "t_s", True), "t_sim_s": _num_csv(r["t_sim_s"], path, n, "t_sim_s"),
+         "prim": r["prim"], "x": _num_csv(r["x"], path, n, "x", True), "y": _num_csv(r["y"], path, n, "y", True),
+         "z": _num_csv(r["z"], path, n, "z", True)}
+        for n, r in _linhas_csv(path, PEDESTRES_CSV_CAMPOS)
+    ]
+
+
 def ler_status_log(path: Path) -> list[dict[str, Any]]:
     """`status.log` (um JSON por linha, com `_t`/`_m`/`_ts`) -> os mesmos eventos de `RunRecorderCore.eventos`."""
     path = Path(path)
@@ -124,6 +142,7 @@ class RunRecorderCore:
         self.eventos: list[dict[str, Any]] = []
         self.pose_rows: list[dict[str, Any]] = []
         self.range_rows: list[dict[str, Any]] = []
+        self.pedestres_rows: list[dict[str, Any]] = []
         self.t0_wall = 0.0
         self.t0_sim: float | None = None
         self.sim_now: float | None = None
@@ -141,6 +160,8 @@ class RunRecorderCore:
         self._pose_csv = None
         self._range_f = None
         self._range_csv = None
+        self._pedestres_f = None
+        self._pedestres_csv = None
         self._gt: dict[str, Any] | None = None
         self._gt_path: Path | None = None
         self._gt_problema = ""
@@ -187,6 +208,22 @@ class RunRecorderCore:
         self.range_rows.append(row)
         if self._range_csv:
             self._range_csv.writerow([row["t_s"], row["range"]])
+
+    def on_pedestres(self, t_sim_msg: float, pedestres: list[dict[str, Any]], t_wall: float) -> None:
+        """Uma amostra de `/people/poses` (`cena_dinamica.ler_poses`): uma linha por pedestre em `pedestres.csv`."""
+        if self.run_dir is None or not pedestres:
+            return
+        if self._pedestres_csv is None:
+            self._pedestres_f = (self.run_dir / PEDESTRES_CSV_ARQUIVO).open("w", encoding="utf-8", newline="")
+            self._pedestres_csv = csv.writer(self._pedestres_f)
+            self._pedestres_csv.writerow(PEDESTRES_CSV_CAMPOS)
+        t_s = round(t_wall - self.t0_wall, 3)
+        t_sim = round(float(t_sim_msg) - self.t0_sim, 3) if self.t0_sim is not None else None
+        for p in pedestres:
+            row = {"t_s": t_s, "t_sim_s": t_sim, "prim": p["prim"], "x": round(float(p["x"]), 3),
+                   "y": round(float(p["y"]), 3), "z": round(float(p["z"]), 3)}
+            self.pedestres_rows.append(row)
+            self._pedestres_csv.writerow([row[campo] for campo in PEDESTRES_CSV_CAMPOS])
 
     def on_status(self, ev: dict[str, Any], t_wall: float | None = None, t_mono: float | None = None) -> None:
         if not isinstance(ev, dict):
@@ -258,6 +295,7 @@ class RunRecorderCore:
         self.eventos = []
         self.pose_rows = []
         self.range_rows = []
+        self.pedestres_rows = []
         self.mission_id = ev.get("mission_id")
         self.t0_wall = float(ev[CARIMBO_PAREDE])
         self.t0_mono = float(ev[CARIMBO_MONOTONICO])
@@ -284,10 +322,11 @@ class RunRecorderCore:
         self._log(f"run aberto: {self.run_dir}")
 
     def _fechar_arquivos(self) -> None:
-        for f in (self._status_log, self._pose_f, self._range_f):
+        for f in (self._status_log, self._pose_f, self._range_f, self._pedestres_f):
             if f:
                 f.close()
         self._status_log = self._pose_f = self._pose_csv = self._range_f = self._range_csv = None
+        self._pedestres_f = self._pedestres_csv = None
 
     def _fechar_run(self, ev: dict[str, Any], invalida: str = "") -> Path:
         assert self.run_dir is not None
@@ -300,6 +339,8 @@ class RunRecorderCore:
         clock = dict(zip(CLOCK_CAMPOS, (self._clk_msgs, self._clk_regress, congelado, self._clk_pausa_max_s)))   # bruto
         self._fechar_arquivos()
         arquivos = ["pose.csv", "range_down.csv", "status.log"]
+        if self.pedestres_rows:
+            arquivos.append(PEDESTRES_CSV_ARQUIVO)
         if self._gt is not None:
             (run_dir / "ground_truth.json").write_text(json.dumps(self._gt, ensure_ascii=False, indent=2), encoding="utf-8")
             arquivos.append("ground_truth.json")
