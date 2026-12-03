@@ -477,6 +477,8 @@ def test_started_registra_a_amostragem_efetiva_e_o_manifest_a_leva_com_a_camera_
             "yolo_model", "yolo_conf", "vlm_model", "vlm_pool"} <= set(am)
     assert (am["settle_sec_padrao"], am["step_deg_padrao"], am["search_timeout_sec"], am["max_steps"]) == (1.0, 45.0, 180.0, 25)
     assert am["image_max_age_s"] == 3.0 and am["yolo_conf"] == 0.5
+    # #92: a regra de postura/IoU da confirmacao por instancia fica registrada na run
+    assert (am["razao_deitada_min"], am["razao_em_pe_max"], am["iou_instancia_min"]) == (1.2, 0.8, 0.5)
     ev = [{**e, "_t": 1_000_000.0 + i} for i, e in enumerate(node.eventos)]
     gt = {"seed": 7, "victims": [{"x": 5.0, "y": 4.0, "z": 0.3}], "people_static": [], "people_animated_count": 0}
     m = rm.build_manifest(
@@ -485,3 +487,12 @@ def test_started_registra_a_amostragem_efetiva_e_o_manifest_a_leva_com_a_camera_
         t0_wall=1_000_000.0, t1_wall=1_000_000.0 + len(ev),
     )
     assert m["config"]["amostragem"] == {**am, "camera_hz": 15, "render_hz": 30}
+
+
+def test_mission_id_do_agente_vai_para_as_tools_e_para_a_evidencia():
+    """#92: o mesmo `mission_id` dos eventos de /v2/status e gravado no JSON da evidencia (pareamento por missao)."""
+    tools = ToolsFalsas()
+    node = _no(VlmFalso([chamada("complete_task", summary="ok", success=True)]), tools)
+    node._run_task("procure pessoas")
+    assert tools.mission_id == node._mission_id and node._mission_id
+    assert {e["mission_id"] for e in node.eventos if "mission_id" in e} == {node._mission_id}
