@@ -66,6 +66,12 @@ ros2:
   # para tempo de parede (`relogio: parede`). Os pilotos c00 de 2026-12-03 foram em parede.
   # Ver docs/gravacao_runs.md, secao "Relogio de simulacao"; scripts/v2_flight_check.sh exige.
   publish_clock: true
+  # Trajetoria dos pedestres IRA em /people/poses (std_msgs/String JSON, tempo de simulacao; issue #93),
+  # lida do agente de comportamento (o IRA move os personagens no Fabric, nao no USD). O v2_run_recorder
+  # grava pedestres.csv. Desligado = nada e publicado (c01).
+  people_poses:
+    enabled: false
+    hz: 2.0
 
 px4:
   enabled: true
@@ -130,6 +136,15 @@ sensors:
     depth_type: depth
     publish_realsense_compat: false
     realsense_namespace: camera
+    # Anotador de instancias (issue #93): bounding_box_2d_tight do Replicator no render product da propria
+    # camera (sem 2o render), publicado em /drone/camera/instances (vision_msgs/Detection2DArray, mesmo
+    # carimbo/frame_id do image_raw): uma deteccao por vitima/pedestre VISIVEL (id = prim, classe, bbox em
+    # pixels, score = visibilidade). hz <= frequency; desligado = o anotador nem e criado. Custo medido em
+    # docs/gravacao_runs.md ("GT por instancia").
+    instances:
+      enabled: false
+      topic: instances
+      hz: 15
 
   # LiDAR 3D (RTX OmniLidar) para desvio de obstáculos: Ouster OS1 32 canais,
   # 10 Hz, 512 pontos/volta (±22,5° vertical, ~90 m). Publica PointCloud2 em
@@ -230,3 +245,40 @@ people:
       - {name: leque_de_lama, x: [3.0, 10.0], y: [-13.0, -4.0]}
       - {name: leque_de_lama_norte, x: [3.0, 10.0], y: [4.0, 13.0]}
       - {name: clareira_sul, x: [-8.0, 2.0], y: [-13.0, -8.0]}
+
+# Perfil do cenario (issue #93). `profile` escolhe `profiles.<nome>` (mesclado por cima deste arquivo; listas e
+# escalares SUBSTITUEM) para o Isaac, o recorder e os scripts (v2_vlm_drone.ground_truth.aplicar_perfil; CLI
+# scripts/lib/simcfg.py). `c01` = este arquivo como esta (protocolo congelado). Troque com
+# `python scripts/lib/yamlset.py scenario.profile=c02` (e volte a c01 do mesmo jeito). `flight_radius_m` = raio de
+# voo do agente (`max_radius_m` do v2_agent.sh/v2_baseline.sh); `victim_ring_m` = [min, max] da distancia horizontal
+# vitima-decolagem que o plano de vitimas confere (aviso por vitima fora do anel; ausente = sem conferencia).
+scenario:
+  profile: c01
+  flight_radius_m: 15.0
+
+profiles:
+  # c02: vitimas a 18-35 m da decolagem (fora do raio de 15 m do c01), raio de voo 40 m, GT por instancia
+  # (anotador de instancias) e trajetoria dos pedestres. Todas as zonas ficam no anel [18, 35] m (conferido por
+  # tests/test_scenario_people.py contra o heightmap) e longe dos props do cenario (casa, pickup, entulhos).
+  c02:
+    scenario:
+      flight_radius_m: 40.0
+      victim_ring_m: [18.0, 35.0]
+    sensors:
+      camera:
+        instances:
+          enabled: true
+          hz: 15
+    ros2:
+      people_poses:
+        enabled: true
+        hz: 2.0
+    people:
+      victims:
+        count: 5
+        zones:
+          - {name: leque_norte, x: [8.0, 18.0], y: [21.0, 26.0]}         # pe da encosta ao norte, z 1-6 m
+          - {name: campo_oeste, x: [-33.0, -20.0], y: [-6.0, 6.0]}       # campo plano a oeste
+          - {name: oeste_da_casa, x: [0.0, 7.0], y: [-30.0, -24.0]}      # ao lado da casa colapsada
+          - {name: encosta_norte, x: [-8.0, 2.0], y: [30.0, 34.0]}       # colina suave ao norte
+          - {name: margem_estrada, x: [-6.0, 6.0], y: [-34.0, -30.0]}    # margem da estrada de terra

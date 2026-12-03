@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 import yaml
 
@@ -22,7 +23,20 @@ def load_config(here: Path | None = None):
     root = find_project_root(here)
     config_path = root / "config" / "sim.yaml"
     with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f), root
+        bruto = yaml.safe_load(f)
+    return _perfil_aplicado(bruto, root), root
+
+
+def _perfil_aplicado(bruto: dict, root: Path) -> dict:
+    """sim.yaml EFETIVO: `scenario.profile` (padrao c01) mesclado por cima do arquivo (issue #93). A regra e do
+    contrato `v2_vlm_drone.ground_truth.aplicar_perfil`, a MESMA que o recorder usa (importado local: o caminho do
+    pacote so e conhecido aqui, pela raiz do projeto)."""
+    pkg = str(root / "ros2_ws" / "src" / "v2_vlm_drone")
+    if pkg not in sys.path:
+        sys.path.insert(0, pkg)
+    from v2_vlm_drone import ground_truth as gt
+
+    return gt.aplicar_perfil(bruto)
 
 
 def resolve_usd_path(project_root: Path, usd_path: str) -> str:

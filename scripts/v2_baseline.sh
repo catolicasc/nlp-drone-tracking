@@ -17,4 +17,5 @@ fi
 export PERCEPTION_MODE=yolo_only
 echo "==> Baseline varredura_fixa (YOLO ${YOLO_MODEL:-yolov8n.pt}, sem VLM)"
 cd "$PROJECT_ROOT"
-exec python3 "$PROJECT_ROOT/scripts/baseline_varredura.py" "$@"
+RAIO_VOO_M="$(python3 "$PROJECT_ROOT/scripts/lib/simcfg.py" raio_voo_m)" || { echo "Erro: scenario.flight_radius_m ilegivel no sim.yaml (perfil invalido?)" >&2; exit 1; }
+exec python3 "$PROJECT_ROOT/scripts/baseline_varredura.py" --max-radius "$RAIO_VOO_M" "$@"

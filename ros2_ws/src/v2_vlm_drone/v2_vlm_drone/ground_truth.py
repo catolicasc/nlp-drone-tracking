@@ -128,13 +128,68 @@ def erro_de_configuracao(people_cfg: dict[str, Any] | None, world_cfg: dict[str,
     return ""
 
 
-def cena_hash(people_cfg: dict[str, Any] | None, heightmap: dict[str, Any] | None) -> str:
+def cena_hash(people_cfg: dict[str, Any] | None, heightmap: dict[str, Any] | None,
+              perfil: dict[str, Any] | None = None) -> str:
     """sha256 da CENA: bloco `people` do sim.yaml + heightmap, em JSON canonico (chaves ordenadas, sem
     espacos), independente de comentarios/EOL dos arquivos. Escritor (Isaac) e leitor (recorder) calculam
-    igual; mesma seed com cena diferente muda o hash e o GT e recusado."""
-    corpo = json.dumps({"people": people_cfg or {}, "heightmap": heightmap}, sort_keys=True,
-                       separators=(",", ":"), ensure_ascii=True, default=str)
+    igual; mesma seed com cena diferente muda o hash e o GT e recusado. `perfil` (issue #93) = `perfil_cena`
+    do sim.yaml efetivo (nome do perfil + raio de voo): so entra no corpo quando nao for None, entao o hash do
+    perfil padrao `c01` continua IDENTICO ao das runs ja gravadas."""
+    corpo_dict: dict[str, Any] = {"people": people_cfg or {}, "heightmap": heightmap}
+    if perfil:
+        corpo_dict["perfil"] = perfil
+    corpo = json.dumps(corpo_dict, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
     return hashlib.sha256(corpo.encode("utf-8")).hexdigest()
+
+
+# ------------------------------------------------------------------ perfis do cenario (issue #93)
+PERFIL_PADRAO = "c01"
+RAIO_VOO_PADRAO_M = 15.0   # = `max_radius_m` padrao do agente (envelope de voo do protocolo c01)
+
+
+def _mesclar(base: Any, extra: Any) -> Any:
+    """Mescla profunda: dict com dict mescla chave a chave; qualquer outro tipo (lista, escalar) SUBSTITUI."""
+    if isinstance(base, dict) and isinstance(extra, dict):
+        out = dict(base)
+        for k, v in extra.items():
+            out[k] = _mesclar(base[k], v) if k in base else v
+        return out
+    return extra
+
+
+def aplicar_perfil(cfg: Mapping[str, Any] | None) -> dict[str, Any]:
+    """sim.yaml EFETIVO: `scenario.profile` (padrao `c01`) escolhe `profiles.<nome>`, mesclado por cima do
+    arquivo. Perfil `c01` = o proprio arquivo (sem `profiles`). Perfil desconhecido e erro de configuracao
+    (ValueError), nunca queda silenciosa para o `c01`. Escritor (Isaac), leitor (recorder) e scripts
+    (`scripts/lib/simcfg.py`) leem a MESMA cena por esta funcao; o resultado leva `scenario.profile`."""
+    base = {k: v for k, v in dict(cfg or {}).items() if k != "profiles"}
+    perfis = (cfg or {}).get("profiles") or {}
+    scen = dict(base.get("scenario") or {})
+    nome = str(scen.get("profile") or PERFIL_PADRAO)
+    if nome != PERFIL_PADRAO:
+        if nome not in perfis:
+            raise ValueError(f"scenario.profile={nome!r} sem bloco profiles.{nome} no sim.yaml "
+                             f"(perfis: {sorted(perfis) or 'nenhum'})")
+        base = _mesclar(base, perfis[nome])
+    scen = dict(base.get("scenario") or {})
+    scen["profile"] = nome
+    base["scenario"] = scen
+    return base
+
+
+def raio_voo_m(cfg: Mapping[str, Any] | None) -> float:
+    """Raio de voo (m) do cenario efetivo: `scenario.flight_radius_m` (padrao 15, o `max_radius_m` do agente)."""
+    v = ((cfg or {}).get("scenario") or {}).get("flight_radius_m")
+    return RAIO_VOO_PADRAO_M if v is None else float(v)
+
+
+def perfil_cena(cfg: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Corpo do `perfil` do `cena_hash`: None no `c01` com o raio padrao (hash inalterado); no resto, nome + raio."""
+    nome = str(((cfg or {}).get("scenario") or {}).get("profile") or PERFIL_PADRAO)
+    raio = raio_voo_m(cfg)
+    if nome == PERFIL_PADRAO and raio == RAIO_VOO_PADRAO_M:
+        return None
+    return {"nome": nome, "raio_voo_m": raio}
 
 
 def caminho_heightmap(project_root: Path, terrain: str | None) -> Path | None:
