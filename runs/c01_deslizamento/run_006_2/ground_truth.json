@@ -1,0 +1,346 @@
+{
+  "schema": 2,
+  "session_id": "7ec3bfef9605484a9f726e44fb50a273",
+  "completo": true,
+  "gerado_em": "2026-12-03T09:31:32-03:00",
+  "gerado_em_epoch": 1796301092.827,
+  "terrain": "cenario_deslizamento",
+  "cenario": "cenario_deslizamento",
+  "seed": 2,
+  "seed_origem": "victims.seed",
+  "seeds": {
+    "vitimas": 2,
+    "pedestres_plano": 2,
+    "ira": 2,
+    "estaticas": null,
+    "people_seed_configurada": 2
+  },
+  "cena_hash": "075551518991fb275aa3d310b99315ce8b21d3853ab6b1c53621c955b5b2fab5",
+  "frame": "mundo do Isaac (= frame local do PX4 com o drone na origem)",
+  "victims": [
+    {
+      "prim": "/World/Victims/victim_1",
+      "x": 13.824137,
+      "y": 8.060895,
+      "z": 0.576076,
+      "geometria": "/World/Victims/victim_1/female_adult_medical_01/ManRoot/female_adult_medical_01/female_adult_medical_01/opaque__plastic__idbadge",
+      "plano": [
+        13.824137,
+        8.060895,
+        0.576076
+      ],
+      "classe": "vitima",
+      "asset": "F_Medical_01.usd",
+      "pose": "deitada",
+      "yaw_deg": 218.1,
+      "zona": "encosta"
+    },
+    {
+      "prim": "/World/Victims/victim_2",
+      "x": 3.39586,
+      "y": -12.236152,
+      "z": 0.028092,
+      "geometria": "/World/Victims/victim_2/male_adult_medical_01/ManRoot/male_adult_medical_01/male_adult_medical_01/opaque__fabric__labcoat",
+      "plano": [
+        3.39586,
+        -12.236152,
+        0.028092
+      ],
+      "classe": "vitima",
+      "asset": "M_Medical_01.usd",
+      "pose": "deitada",
+      "yaw_deg": 218.4,
+      "zona": "leque_de_lama"
+    },
+    {
+      "prim": "/World/Victims/victim_3",
+      "x": 8.848492,
+      "y": 10.62373,
+      "z": 0.206709,
+      "geometria": "/World/Victims/victim_3/female_adult_business_02/ManRoot/female_adult_business_02/female_adult_business_02/opaque__leather__tennisshoes",
+      "plano": [
+        8.848492,
+        10.62373,
+        0.206709
+      ],
+      "classe": "vitima",
+      "asset": "F_Business_02.usd",
+      "pose": "deitada",
+      "yaw_deg": 209.2,
+      "zona": "leque_de_lama_norte"
+    },
+    {
+      "prim": "/World/Victims/victim_4",
+      "x": -1.302696,
+      "y": -11.459318,
+      "z": 0.028157,
+      "geometria": "/World/Victims/victim_4/ManRoot/female_adult_medical_01/female_adult_medical_01/opaque__plastic__idbadge",
+      "plano": [
+        -1.302696,
+        -11.459318,
+        0.028157
+      ],
+      "classe": "vitima",
+      "asset": "female_adult_medical_01.usd",
+      "pose": "deitada",
+      "yaw_deg": 57.0,
+      "zona": "clareira_sul"
+    }
+  ],
+  "people_static": [],
+  "people_animated_count": 10,
+  "spawn": {
+    "vitimas_pedidas": 4,
+    "vitimas_criadas": 4,
+    "pessoas_estaticas_pedidas": 0,
+    "pessoas_estaticas_criadas": 0,
+    "pedestres_pedidos": 10,
+    "pedestres_efetivos": 10,
+    "incompleto": false,
+    "degradado": false,
+    "degradado_motivo": "",
+    "diagnostico": []
+  },
+  "drone_spawn": [
+    0.0,
+    0.0,
+    0.16999999999999998
+  ],
+  "drone_spawn_configurado": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "pedestrians_spawn": [
+    {
+      "indice": 1,
+      "prim": "/World/Characters/pedestrians/pedestrians_0",
+      "rig": "/World/Characters/pedestrians/pedestrians_0/male_adult_construction_05/ManRoot/male_adult_construction_05",
+      "zone": "clareira",
+      "yaw_deg": 12.9,
+      "classe": "pedestre",
+      "x": 2.34,
+      "y": 10.751,
+      "z": 0.059,
+      "pedido": {
+        "x": 2.34,
+        "y": 10.75,
+        "z": 0.03
+      },
+      "efetivo": {
+        "x": 2.34,
+        "y": 10.751,
+        "z": 0.059
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 2,
+      "prim": "/World/Characters/pedestrians/pedestrians_1",
+      "rig": "/World/Characters/pedestrians/pedestrians_1/ManRoot/female_adult_business_02",
+      "zone": "estrada",
+      "yaw_deg": 9.9,
+      "classe": "pedestre",
+      "x": -38.191,
+      "y": -39.659,
+      "z": 0.538,
+      "pedido": {
+        "x": -38.19,
+        "y": -39.66,
+        "z": 0.51
+      },
+      "efetivo": {
+        "x": -38.191,
+        "y": -39.659,
+        "z": 0.538
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 3,
+      "prim": "/World/Characters/pedestrians/pedestrians_2",
+      "rig": "/World/Characters/pedestrians/pedestrians_2/ManRoot/male_adult_construction_01",
+      "zone": "borda_da_mata",
+      "yaw_deg": 167.4,
+      "classe": "pedestre",
+      "x": -6.58,
+      "y": -44.055,
+      "z": 1.03,
+      "pedido": {
+        "x": -6.58,
+        "y": -44.06,
+        "z": 0.99
+      },
+      "efetivo": {
+        "x": -6.58,
+        "y": -44.055,
+        "z": 1.03
+      },
+      "composto": true,
+      "deslocamento_m": 0.01
+    },
+    {
+      "indice": 4,
+      "prim": "/World/Characters/pedestrians/pedestrians_3",
+      "rig": "/World/Characters/pedestrians/pedestrians_3/male_adult_construction_03/ManRoot/male_adult_construction_03",
+      "zone": "clareira",
+      "yaw_deg": 114.6,
+      "classe": "pedestre",
+      "x": -1.95,
+      "y": -4.6,
+      "z": 0.08,
+      "pedido": {
+        "x": -1.95,
+        "y": -4.6,
+        "z": 0.05
+      },
+      "efetivo": {
+        "x": -1.95,
+        "y": -4.6,
+        "z": 0.08
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 5,
+      "prim": "/World/Characters/pedestrians/pedestrians_4",
+      "rig": "/World/Characters/pedestrians/pedestrians_4/ManRoot/female_adult_police_02",
+      "zone": "estrada",
+      "yaw_deg": 136.8,
+      "classe": "pedestre",
+      "x": -20.61,
+      "y": -37.571,
+      "z": 0.437,
+      "pedido": {
+        "x": -20.61,
+        "y": -37.57,
+        "z": 0.41
+      },
+      "efetivo": {
+        "x": -20.61,
+        "y": -37.571,
+        "z": 0.437
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 6,
+      "prim": "/World/Characters/pedestrians/pedestrians_5",
+      "rig": "/World/Characters/pedestrians/pedestrians_5/male_adult_police_04/ManRoot/male_adult_police_04",
+      "zone": "borda_da_mata",
+      "yaw_deg": 321.0,
+      "classe": "pedestre",
+      "x": -16.75,
+      "y": -46.372,
+      "z": 0.961,
+      "pedido": {
+        "x": -16.75,
+        "y": -46.37,
+        "z": 0.93
+      },
+      "efetivo": {
+        "x": -16.75,
+        "y": -46.372,
+        "z": 0.961
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 7,
+      "prim": "/World/Characters/pedestrians/pedestrians_6",
+      "rig": "/World/Characters/pedestrians/pedestrians_6/ManRoot/male_adult_construction_03",
+      "zone": "clareira",
+      "yaw_deg": 189.3,
+      "classe": "pedestre",
+      "x": -5.54,
+      "y": -2.56,
+      "z": 0.08,
+      "pedido": {
+        "x": -5.54,
+        "y": -2.56,
+        "z": 0.05
+      },
+      "efetivo": {
+        "x": -5.54,
+        "y": -2.56,
+        "z": 0.08
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 8,
+      "prim": "/World/Characters/pedestrians/pedestrians_7",
+      "rig": "/World/Characters/pedestrians/pedestrians_7/ManRoot/male_adult_police_04",
+      "zone": "estrada",
+      "yaw_deg": 201.8,
+      "classe": "pedestre",
+      "x": -16.861,
+      "y": -36.02,
+      "z": 0.723,
+      "pedido": {
+        "x": -16.86,
+        "y": -36.02,
+        "z": 0.69
+      },
+      "efetivo": {
+        "x": -16.861,
+        "y": -36.02,
+        "z": 0.723
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 9,
+      "prim": "/World/Characters/pedestrians/pedestrians_8",
+      "rig": "/World/Characters/pedestrians/pedestrians_8/male_adult_construction_01/ManRoot/male_adult_construction_01",
+      "zone": "borda_da_mata",
+      "yaw_deg": 85.0,
+      "classe": "pedestre",
+      "x": -2.017,
+      "y": -44.816,
+      "z": 0.874,
+      "pedido": {
+        "x": -2.02,
+        "y": -44.82,
+        "z": 0.84
+      },
+      "efetivo": {
+        "x": -2.017,
+        "y": -44.816,
+        "z": 0.874
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    },
+    {
+      "indice": 10,
+      "prim": "/World/Characters/pedestrians/pedestrians_9",
+      "rig": "/World/Characters/pedestrians/pedestrians_9/female_adult_police_03/ManRoot/female_adult_police_03",
+      "zone": "clareira",
+      "yaw_deg": 8.6,
+      "classe": "pedestre",
+      "x": -5.33,
+      "y": -5.56,
+      "z": 0.08,
+      "pedido": {
+        "x": -5.33,
+        "y": -5.56,
+        "z": 0.05
+      },
+      "efetivo": {
+        "x": -5.33,
+        "y": -5.56,
+        "z": 0.08
+      },
+      "composto": true,
+      "deslocamento_m": 0.0
+    }
+  ]
+}

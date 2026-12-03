@@ -1,0 +1,12 @@
+2026-12-03T10:48:50 === campanha c01_deslizamento | seeds: 3 6 | condicoes: hibrido,yolo_only,vlm_only,varredura_fixa | retomar=1 dry=0
+2026-12-03T10:48:50 seed 3 varredura_fixa: ja tem run valida, pulando
+2026-12-03T10:48:50 seed 3 hibrido: ja tem run valida, pulando
+2026-12-03T10:48:50 seed 3 yolo_only: ja tem run valida, pulando
+2026-12-03T10:48:51 --- seed 3: ordem  vlm_only
+2026-12-03T10:51:34 seed 3 vlm_only: run_049_3 | valida=True sucesso=True termino=complete_task passos=5 ttd=25.47 fp=0
+2026-12-03T10:51:36 seed 6 varredura_fixa: ja tem run valida, pulando
+2026-12-03T10:51:36 seed 6 yolo_only: ja tem run valida, pulando
+2026-12-03T10:51:36 seed 6 hibrido: ja tem run valida, pulando
+2026-12-03T10:51:36 --- seed 6: ordem  vlm_only
+2026-12-03T10:53:50 seed 6 vlm_only: run_050_6 | valida=True sucesso=True termino=complete_task passos=5 ttd=12.83 fp=0
+2026-12-03T10:53:51 === fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c01_deslizamento --validar

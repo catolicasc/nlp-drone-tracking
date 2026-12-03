@@ -1,0 +1,62 @@
+2026-12-03T09:23:48 === campanha c01_deslizamento | seeds: 1 2 3 4 5 6 7 8 9 10 11 12 | condicoes: hibrido,yolo_only,vlm_only,varredura_fixa | retomar=1 dry=0
+2026-12-03T09:23:49 --- seed 1: ordem  varredura_fixa hibrido vlm_only yolo_only
+2026-12-03T09:25:46 seed 1 varredura_fixa: run_001_1 | valida=True sucesso=True termino=complete_task passos=1 ttd=15.39 fp=0
+2026-12-03T09:27:49 seed 1 hibrido: run_002_1 | valida=True sucesso=True termino=complete_task passos=5 ttd=30.11 fp=0
+2026-12-03T09:29:35 seed 1 vlm_only: run_003_1 | valida=True sucesso=True termino=complete_task passos=5 ttd=23.07 fp=0
+2026-12-03T09:31:06 seed 1 yolo_only: run_004_1 | valida=True sucesso=True termino=complete_task passos=5 ttd=14.18 fp=0
+2026-12-03T09:31:07 --- seed 2: ordem  yolo_only vlm_only varredura_fixa hibrido
+2026-12-03T09:33:15 seed 2 yolo_only: run_005_2 | valida=True sucesso=True termino=complete_task passos=5 ttd=12.7 fp=0
+2026-12-03T09:34:42 seed 2 vlm_only: run_006_2 | valida=True sucesso=True termino=complete_task passos=5 ttd=11.33 fp=0
+2026-12-03T09:36:07 seed 2 varredura_fixa: run_007_2 | valida=True sucesso=True termino=complete_task passos=6 ttd=20.42 fp=0
+2026-12-03T09:37:47 seed 2 hibrido: run_008_2 | valida=True sucesso=True termino=complete_task passos=5 ttd=21.28 fp=0
+2026-12-03T09:37:48 --- seed 3: ordem  varredura_fixa hibrido vlm_only yolo_only
+2026-12-03T09:39:45 seed 3 varredura_fixa: run_009_3 | valida=True sucesso=True termino=complete_task passos=1 ttd=14.14 fp=0
+2026-12-03T09:41:20 seed 3 hibrido: run_010_3 | valida=True sucesso=True termino=complete_task passos=5 ttd=20.06 fp=0
+2026-12-03T09:43:14 seed 3 vlm_only: run_011_3 | valida=True sucesso=False termino=erro passos=5 ttd=32.22 fp=0
+2026-12-03T09:44:50 seed 3 yolo_only: run_012_3 | valida=True sucesso=True termino=complete_task passos=5 ttd=17.41 fp=0
+2026-12-03T09:44:52 --- seed 4: ordem  vlm_only hibrido varredura_fixa yolo_only
+2026-12-03T09:46:58 seed 4 vlm_only: run_013_4 | valida=True sucesso=True termino=complete_task passos=5 ttd=12.54 fp=0
+2026-12-03T09:49:06 seed 4 hibrido: run_014_4 | valida=True sucesso=True termino=complete_task passos=5 ttd=30.46 fp=0
+2026-12-03T09:50:36 seed 4 varredura_fixa: run_015_4 | valida=True sucesso=True termino=complete_task passos=7 ttd=22.59 fp=0
+2026-12-03T09:51:54 seed 4 yolo_only: run_016_4 | valida=True sucesso=True termino=complete_task passos=5 ttd=15.23 fp=0
+2026-12-03T09:51:55 --- seed 5: ordem  hibrido yolo_only varredura_fixa vlm_only
+2026-12-03T09:54:17 seed 5 hibrido: run_017_5 | valida=True sucesso=True termino=complete_task passos=5 ttd=23.55 fp=0
+2026-12-03T09:55:55 seed 5 yolo_only: run_018_5 | valida=True sucesso=True termino=complete_task passos=5 ttd=17.34 fp=0
+2026-12-03T09:57:22 seed 5 varredura_fixa: run_019_5 | valida=True sucesso=True termino=complete_task passos=1 ttd=13.89 fp=0
+2026-12-03T09:58:40 seed 5 vlm_only: run_020_5 | valida=True sucesso=True termino=complete_task passos=5 ttd=14.53 fp=0
+2026-12-03T09:58:42 --- seed 6: ordem  varredura_fixa vlm_only yolo_only hibrido
+2026-12-03T10:00:45 seed 6 varredura_fixa: run_021_6 | valida=True sucesso=True termino=complete_task passos=3 ttd=19.9 fp=0
+2026-12-03T10:02:17 seed 6 vlm_only: run_022_6 | valida=True sucesso=False termino=erro passos=5 ttd=21.09 fp=0
+2026-12-03T10:03:53 seed 6 yolo_only: run_023_6 | valida=True sucesso=True termino=complete_task passos=5 ttd=21.28 fp=0
+2026-12-03T10:05:29 seed 6 hibrido: run_024_6 | valida=True sucesso=True termino=complete_task passos=5 ttd=17.47 fp=0
+2026-12-03T10:05:31 --- seed 7: ordem  varredura_fixa yolo_only hibrido vlm_only
+2026-12-03T10:07:36 seed 7 varredura_fixa: run_025_7 | valida=True sucesso=True termino=complete_task passos=5 ttd=20.77 fp=0
+2026-12-03T10:08:58 seed 7 yolo_only: run_026_7 | valida=True sucesso=True termino=complete_task passos=5 ttd=12.32 fp=0
+2026-12-03T10:10:35 seed 7 hibrido: run_027_7 | valida=True sucesso=True termino=complete_task passos=5 ttd=12.22 fp=0
+2026-12-03T10:12:29 seed 7 vlm_only: run_028_7 | valida=True sucesso=True termino=complete_task passos=5 ttd=23.94 fp=0
+2026-12-03T10:12:31 --- seed 8: ordem  hibrido vlm_only varredura_fixa yolo_only
+2026-12-03T10:14:42 seed 8 hibrido: run_029_8 | valida=True sucesso=True termino=complete_task passos=5 ttd=14.69 fp=0
+2026-12-03T10:16:54 seed 8 vlm_only: run_030_8 | valida=True sucesso=True termino=complete_task passos=5 ttd=40.26 fp=0
+2026-12-03T10:18:18 seed 8 varredura_fixa: run_031_8 | valida=True sucesso=True termino=complete_task passos=2 ttd=17.44 fp=0
+2026-12-03T10:19:33 seed 8 yolo_only: run_032_8 | valida=True sucesso=True termino=complete_task passos=5 ttd=13.12 fp=0
+2026-12-03T10:19:35 --- seed 9: ordem  hibrido yolo_only vlm_only varredura_fixa
+2026-12-03T10:21:58 seed 9 hibrido: run_033_9 | valida=True sucesso=True termino=complete_task passos=5 ttd=25.25 fp=0
+2026-12-03T10:24:07 seed 9 yolo_only: run_034_9 | valida=True sucesso=True termino=complete_task passos=5 ttd=25.92 fp=0
+2026-12-03T10:25:18 seed 9 vlm_only: run_035_9 | valida=True sucesso=True termino=complete_task passos=5 ttd=13.09 fp=0
+2026-12-03T10:26:42 seed 9 varredura_fixa: run_036_9 | valida=True sucesso=True termino=complete_task passos=4 ttd=18.59 fp=0
+2026-12-03T10:26:44 --- seed 10: ordem  varredura_fixa vlm_only yolo_only hibrido
+2026-12-03T10:28:46 seed 10 varredura_fixa: run_037_10 | valida=True sucesso=True termino=complete_task passos=4 ttd=19.94 fp=0
+2026-12-03T10:30:14 seed 10 vlm_only: run_038_10 | valida=True sucesso=True termino=complete_task passos=5 ttd=21.06 fp=0
+2026-12-03T10:31:44 seed 10 yolo_only: run_039_10 | valida=True sucesso=True termino=complete_task passos=5 ttd=13.76 fp=0
+2026-12-03T10:33:31 seed 10 hibrido: run_040_10 | valida=True sucesso=True termino=complete_task passos=5 ttd=20.58 fp=0
+2026-12-03T10:33:32 --- seed 11: ordem  hibrido yolo_only vlm_only varredura_fixa
+2026-12-03T10:36:01 seed 11 hibrido: run_041_11 | valida=True sucesso=True termino=complete_task passos=5 ttd=25.28 fp=0
+2026-12-03T10:37:42 seed 11 yolo_only: run_042_11 | valida=True sucesso=True termino=complete_task passos=5 ttd=22.37 fp=0
+2026-12-03T10:39:24 seed 11 vlm_only: run_043_11 | valida=True sucesso=True termino=complete_task passos=5 ttd=19.65 fp=0
+2026-12-03T10:41:08 seed 11 varredura_fixa: run_044_11 | valida=True sucesso=True termino=complete_task passos=12 ttd=32.16 fp=0
+2026-12-03T10:41:09 --- seed 12: ordem  hibrido vlm_only yolo_only varredura_fixa
+2026-12-03T10:43:13 seed 12 hibrido: run_045_12 | valida=True sucesso=True termino=complete_task passos=5 ttd=12.7 fp=0
+2026-12-03T10:44:45 seed 12 vlm_only: run_046_12 | valida=True sucesso=True termino=complete_task passos=5 ttd=13.25 fp=0
+2026-12-03T10:46:07 seed 12 yolo_only: run_047_12 | valida=True sucesso=True termino=complete_task passos=5 ttd=12.54 fp=0
+2026-12-03T10:47:28 seed 12 varredura_fixa: run_048_12 | valida=True sucesso=True termino=complete_task passos=4 ttd=19.62 fp=0
+2026-12-03T10:47:30 === fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c01_deslizamento --validar

@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "campanha": "c01_deslizamento",
+  "run": "run_025_7",
+  "mission_id": "3df7726fc85d",
+  "seed": 7,
+  "valida": true,
+  "motivo_invalida": "",
+  "inicio": "2026-12-03T10:06:48-03:00",
+  "fim": "2026-12-03T10:07:26-03:00",
+  "commit_tracking": "8527991",
+  "config": {
+    "sim_yaml_sha256": "919c256166d7bc431c24b61042ce17798ac3d19b15c565ad62cd012db2cec4d1",
+    "terrain": "cenario_deslizamento",
+    "ground_truth_dir": "",
+    "people_count": 10,
+    "people_animated": true,
+    "victims_count": 4,
+    "victims_seed": 7,
+    "cena_hash": "99f464385315f64e0c1749b60c3b9d0d778acb69bd2889a14312133b5c45bc8f",
+    "vlm_model": "gemini-2.5-flash",
+    "yolo_model": "yolov8n.pt",
+    "ground_truth": {
+      "arquivo": "/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/ground_truth/ground_truth_cenario_deslizamento_7.json",
+      "session_id": "d76ec10bdc6940cab3c7b24e99a3f1f8",
+      "seed": 7,
+      "seed_origem": "victims.seed",
+      "seeds": {
+        "vitimas": 7,
+        "pedestres_plano": 7,
+        "ira": 7,
+        "estaticas": null,
+        "people_seed_configurada": 7
+      },
+      "cena_hash": "99f464385315f64e0c1749b60c3b9d0d778acb69bd2889a14312133b5c45bc8f",
+      "terrain": "cenario_deslizamento",
+      "gerado_em": "2026-12-03T10:05:57-03:00"
+    },
+    "yolo_conf": 0.5,
+    "vlm_pool": null,
+    "yolo_confirm_vlm": false,
+    "limites": {
+      "min_alt_m": 0.5,
+      "max_alt_m": 10.0,
+      "max_radius_m": 15.0
+    },
+    "max_steps": 24,
+    "perception_mode": "yolo_only",
+    "orcamento_s": 600.0,
+    "sim_rate": 0.587,
+    "relogio": "sim",
+    "tempo_base": "simulacao(/clock)",
+    "clock": {
+      "mensagens": 700,
+      "regressoes": 0,
+      "congelado_s": 0.04115953300060937,
+      "pausa_max_s": 0.2594640809984412,
+      "problema": ""
+    }
+  },
+  "tarefa": "Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse.",
+  "condicao": "varredura_fixa",
+  "resultado": {
+    "sucesso": true,
+    "sucesso_agente": true,
+    "criterio_tempo": "ok",
+    "sucesso_sem_tempo": true,
+    "criterio": "confirmacao_elegivel_a_<=15m_de_pessoa_estatica_e_complete_task_ok_em_24_passos_e_600s_simulacao|cenario_com_pedestres(nao_verificavel)",
+    "passos": 5,
+    "t_primeira_deteccao_s": 20.77,
+    "t_primeira_verdadeira_s": 20.77,
+    "t_primeira_deteccao_sim_s": 20.77,
+    "t_primeira_deteccao_sim_motivo_nulo": null,
+    "t_primeira_deteccao_parede_s": 35.56,
+    "t_missao_s": 22.4,
+    "t_missao_sim_s": 22.4,
+    "t_missao_parede_s": 38.17,
+    "termino": "complete_task",
+    "resumo_agente": "varredura_fixa: pessoa detectada pelo YOLO no passo 5 (z=3.0 m, yaw=180.0 graus)"
+  },
+  "tools": {
+    "contagem": {
+      "takeoff": 1,
+      "hover": 1,
+      "set_yaw": 5,
+      "detect_person_in_frame": 5,
+      "land": 1,
+      "complete_task": 1
+    }
+  },
+  "vlm": {
+    "chamadas": 0,
+    "latencias_ms": [],
+    "chamadas_planejamento": 0,
+    "chamadas_visao": 0,
+    "latencias_planejamento_ms": [],
+    "latencias_visao_ms": [],
+    "erros": {},
+    "telemetria_ausente": false,
+    "backend_trocado": false,
+    "backend_usado": null,
+    "modelos_usados": [],
+    "trocas_chave": 0,
+    "trocas_backend": 0,
+    "chaves_usadas": [],
+    "erros_por_chave": {},
+    "eventos_pool": []
+  },
+  "trajetoria": {
+    "distancia_m": 3.94,
+    "arquivo": "pose.csv",
+    "amostras": 164
+  },
+  "seguranca": {
+    "agl_min_m": 0.31,
+    "obst_min_m": null,
+    "colisoes": null,
+    "setpoints_recusados": 0,
+    "setpoints_clampados": 0
+  },
+  "deteccao": {
+    "confirmadas": 1,
+    "verdadeiras": 1,
+    "falsos_positivos": 0,
+    "nao_verificaveis": 0,
+    "sem_ground_truth": 0,
+    "sem_pose_medida": 0,
+    "candidatos_nao_pontuados": 0,
+    "raio_fp_m": 15.0,
+    "evidencias": [
+      "/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/search_evidence/search_20261203_100724/person_found.json"
+    ],
+    "erro_pos_m": [
+      9.95
+    ],
+    "pessoas_reais": 4,
+    "pessoas_animadas": 10,
+    "confirmacoes": [
+      {
+        "t_s": 35.56,
+        "tool": "detect_person_in_frame",
+        "classe": "verdadeira",
+        "dist_m": 9.95,
+        "backend": "yolo",
+        "conf_yolo": 0.8736
+      }
+    ],
+    "candidatos": []
+  },
+  "arquivos": [
+    "pose.csv",
+    "range_down.csv",
+    "status.log",
+    "ground_truth.json"
+  ]
+}
