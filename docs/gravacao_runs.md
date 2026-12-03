@@ -349,6 +349,11 @@ sucesso=false`, contando como fracasso da condição (viés contra `vlm_only`/`h
   nos **valores** string: `status_events.CAMPOS_IDENTIFICACAO` (`event`, `tool`, `mission_id`, `step`...) nunca passa
   pelo redator, e `tool_result.result` (JSON serializado pela tool) é lido como estrutura, redigido nos valores e
   serializado de novo (não-JSON é redigido como texto). Também no erro de tool de `ros_tools.execute` e no aviso do aborto.
+  Os valores de vocabulário fechado gerado localmente (`status_events.CAMPOS_VOCABULARIO_LOCAL`: `perception_mode`,
+  `outcome`, `backend`, `erro_percepcao`, `termino`, `base`, `classe`, `modo`...) também são preservados, em qualquer
+  profundidade (ex. `vlm_attempts[].outcome` em `mission_stats`): uma chave `yolo`/`ok` não reescreve `yolo_only`/`ok`.
+  O nome de tool devolvido pelo VLM só é publicado (`tool_result.tool`, tópico e log) se estiver no vocabulário de
+  `tool_defs`; senão sai `status_events.TOOL_DESCONHECIDA` e o original fica só na memória local, redigido (#78).
 - **Infra antes do modo JSON**: o texto `does not support tools` só aciona a troca de protocolo em
   `VlmRequisicaoError` 4xx; `VlmEncerraMissao` (base de `VlmIndisponivelError` e `PrazoMissaoExcedido`) sobe antes disso, e `ros_tools.execute`
   também a propaga em vez de devolver `{"ok": false}`.
