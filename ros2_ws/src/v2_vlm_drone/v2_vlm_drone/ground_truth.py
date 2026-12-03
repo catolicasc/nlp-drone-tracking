@@ -467,6 +467,18 @@ def pessoas_alvo(gt: dict[str, Any] | None) -> list[tuple[float, float, float]]:
     return out
 
 
+def pedestres_spawn(gt: dict[str, Any] | None) -> list[tuple[float, float, float]]:
+    """Posicoes (x, y, z) de SPAWN dos pedestres IRA (`pedestrians_spawn`). Pedestres andam: so a posicao
+    inicial e gravada, logo e informativa (re-pontuacao por projecao, #84), nunca alvo."""
+    out: list[tuple[float, float, float]] = []
+    for p in (gt or {}).get("pedestrians_spawn") or []:
+        try:
+            out.append((float(p["x"]), float(p["y"]), float(p.get("z", 0.0))))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 def validar(gt: Any, *, seed: int, terrain: str | None, sessao: dict[str, Any] | None,
             cena_hash: str | None) -> str:
     """Motivo (string nao vazia) pelo qual o ground truth NAO serve a esta execucao; "" se serve.

@@ -122,9 +122,16 @@ def test_translacao_do_drone_translada_o_ponto(cam):
     assert (b[0] - a[0], b[1] - a[1]) == pytest.approx((5.0, -2.0), abs=2e-3)
 
 
-def test_raio_para_o_ceu_nao_intersecta(cam):
-    # pitch 25 graus com FOV vertical ~35 graus: a borda superior do quadro olha ~7,6 graus ACIMA do horizonte
+def test_raio_para_o_ceu_nao_intersecta():
+    # pitch 5 graus com semi-FOV vertical ~18 graus: a borda superior do quadro olha ~13 graus ACIMA do horizonte
+    cam = pa.camera_de_sim_cfg({**CAMERA_SIM, "pitch_down_deg": 5.0})
     assert pa.projetar_pixel(cam, _pose(), cam.cx, 0.0, _plano()) is None
+    assert pa.projetar_pixel(cam, _pose(), cam.cx, cam.height - 1.0, _plano()) is not None
+
+
+def test_raio_alem_do_alcance_nao_intersecta(cam):
+    # a borda superior com pitch 25 desce 6,9 graus: de 30 m de altura toca o solo a ~248 m, alem dos 200 m da camera
+    assert pa.projetar_pixel(cam, _pose(z=30.0), cam.cx, 0.0, _plano(nx=801, ny=801, x0=-400.0, y0=-400.0)) is None
 
 
 def test_raio_que_sai_da_grade_nao_intersecta(cam):
