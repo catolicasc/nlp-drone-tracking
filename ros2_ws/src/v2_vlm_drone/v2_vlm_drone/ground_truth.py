@@ -417,6 +417,11 @@ def escrever_atomico(path: Path, payload: dict[str, Any]) -> Path:
 
 
 # ----------------------------------------------------------------- leitor
+# Todo texto de `problema_de_spawn` comeca por este prefixo; `run_manifest` o usa para reconhecer o motivo como recalculavel.
+# Os diagnosticos do spawn se juntam por ", " (nunca "; ", que e o `SEPARADOR_MOTIVOS` do manifest partido pelos leitores).
+PREFIXO_PROBLEMA_SPAWN = "spawn "
+
+
 def problema_de_spawn(gt: Any) -> str:
     """Motivo pelo qual o SPAWN do GT nao serve a pontuacao ("" se serve): incompleto ou degradado em B.
 
@@ -427,9 +432,9 @@ def problema_de_spawn(gt: Any) -> str:
         return ""
     spawn = gt.get("spawn") or {}
     if spawn.get("incompleto"):
-        return "spawn incompleto: " + "; ".join(spawn.get("diagnostico") or ["pessoas pedidas nao criadas"])
+        return f"{PREFIXO_PROBLEMA_SPAWN}incompleto: " + ", ".join(spawn.get("diagnostico") or ["pessoas pedidas nao criadas"])
     if spawn.get("degradado") and eh_cenario_b(gt.get("terrain")):
-        return "spawn degradado no cenario B: " + str(spawn.get("degradado_motivo") or "IRA indisponivel")
+        return f"{PREFIXO_PROBLEMA_SPAWN}degradado no cenario B: " + str(spawn.get("degradado_motivo") or "IRA indisponivel")
     return ""
 
 

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone import run_manifest as rm  # noqa: E402
+from v2_vlm_drone.ground_truth import PREFIXO_PROBLEMA_SPAWN  # noqa: E402
 
 T0 = 1_000_000.0
 
@@ -450,6 +451,16 @@ def test_gt_com_spawn_incompleto_invalida_a_run_mesmo_sem_gt_problema():
     gt_i = {**GT, "spawn": {"incompleto": True, "diagnostico": ["pedestres_ira: 0 compostos de 10 pedidos"]}}
     m = _build(eventos_sucesso(), gt=gt_i)
     assert m["valida"] is False and "0 compostos de 10" in m["motivo_invalida"] and m["resultado"]["sucesso"] is False
+
+
+def test_spawn_com_varios_diagnosticos_gera_um_motivo_por_diagnostico_nao_um_por_pedaco():
+    """#75: o motivo do spawn nao contem o separador de motivos; os leitores que partem `motivo_invalida` contam certo."""
+    diag = ["pedestres_ira: 0 compostos de 10 pedidos", "vitimas: 1 de 3", "props: faltou rochas"]
+    gt_i = {**GT, "spawn": {"incompleto": True, "diagnostico": diag}}
+    m = _build(eventos_sucesso(), gt=gt_i)
+    motivos = m["motivo_invalida"].split(rm.SEPARADOR_MOTIVOS)
+    assert len(motivos) == 1 and motivos[0].startswith(rm.PREFIXO_MOTIVO_GT + PREFIXO_PROBLEMA_SPAWN)
+    assert all(d in motivos[0] for d in diag) and rm.gt_motivo_recalculavel(motivos[0][len(rm.PREFIXO_MOTIVO_GT):])
 
 
 # ---------------------------------------------------------------- #50 C5: distancia sem arredondar antes do criterio

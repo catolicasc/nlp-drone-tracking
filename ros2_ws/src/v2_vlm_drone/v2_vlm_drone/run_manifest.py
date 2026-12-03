@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .ground_truth import pessoas_alvo, problema_de_spawn
+from .ground_truth import PREFIXO_PROBLEMA_SPAWN, pessoas_alvo, problema_de_spawn
 from .status_events import ERRO_TIPO_INFRA_VLM
 from .tool_defs import ABORT_CAMPOS_ACEITO
 from .vlm_client import eh_desfecho_infra
@@ -64,8 +64,7 @@ PREFIXO_MOTIVO_GT = "ground_truth: "
 # (ex. `sessao desatualizada`) vem do recorder, que decide ANTES do builder (`gt_problema`), e o disco nao os guarda.
 GT_MOTIVO_AUSENTE = "ausente"
 GT_MOTIVO_SEM_PESSOAS = "sem pessoas pontuaveis"
-GT_PREFIXO_SPAWN = "spawn "
-GT_MOTIVOS_RECALCULAVEIS = (GT_MOTIVO_AUSENTE, GT_MOTIVO_SEM_PESSOAS, GT_PREFIXO_SPAWN)
+GT_MOTIVOS_RECALCULAVEIS = (GT_MOTIVO_AUSENTE, GT_MOTIVO_SEM_PESSOAS, PREFIXO_PROBLEMA_SPAWN)
 
 
 def gt_motivo_recalculavel(texto: str) -> bool:
