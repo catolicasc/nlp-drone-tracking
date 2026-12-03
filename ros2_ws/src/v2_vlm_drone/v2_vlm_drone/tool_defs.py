@@ -43,6 +43,16 @@ Regras de busca de alvo (CRÍTICO):
 # (protocolo c01, issue #34): saem dos schemas, do prompt JSON e sao recusadas no dispatcher.
 VISUAL_VLM_TOOLS = ("inspect_camera",)
 
+# Vocabulario de `erro_percepcao` (fonte unica, #61): por que a percepcao nao chegou a executar.
+# `ros_tools` escreve, `run_manifest`/testes leem; nenhum lado usa literal.
+ERRO_SEM_IMAGEM = "sem_imagem"
+ERRO_IMAGEM_INVALIDA = "imagem_invalida"
+ERRO_IMAGEM_DESATUALIZADA = "imagem_desatualizada"
+ERRO_DETECTOR_INDISPONIVEL = "detector_indisponivel"
+ERROS_PERCEPCAO = frozenset({
+    ERRO_SEM_IMAGEM, ERRO_IMAGEM_INVALIDA, ERRO_IMAGEM_DESATUALIZADA, ERRO_DETECTOR_INDISPONIVEL,
+})
+
 
 def system_prompt(perception_mode: str = "hybrid") -> str:
     """Prompt do agente ajustado ao modo de percepcao (yolo_only nao menciona inspect_camera)."""

@@ -33,13 +33,17 @@ class DetectorIndisponivel(RuntimeError):
     """Falha NA INICIALIZACAO do detector (dependencia ausente, modelo nao carregado): a inferencia nunca comecou."""
 
 
+class ImagemInvalida(ValueError):
+    """A imagem de ENTRADA nao pode ser convertida: a inferencia nao comecou (o contrato mapeia para `erro_percepcao`)."""
+
+
 class YoloPersonDetector:
     def __init__(self, model_name: str = "yolov8n.pt", *, conf: float = 0.35) -> None:
         try:
             from ultralytics import YOLO
-        except ImportError as exc:
+        except Exception as exc:  # noqa: BLE001 - ImportError ou falha DURANTE o import (ex.: RuntimeError de CUDA/torch)
             raise DetectorIndisponivel(
-                "ultralytics não instalado. Rode: ./scripts/install_yolo_deps.sh"
+                f"ultralytics indisponivel ({type(exc).__name__}: {exc}). Rode: ./scripts/install_yolo_deps.sh"
             ) from exc
         try:
             self._model = YOLO(model_name)
@@ -52,10 +56,12 @@ class YoloPersonDetector:
         self._device = os.environ.get("YOLO_DEVICE", "").strip() or None
 
     def detect(self, msg: Image) -> dict[str, Any]:
+        """Detecta pessoas. Levanta `ImagemInvalida` se a imagem nao converte (antes da inferencia); erros de
+        `predict` propagam como estao (a inferencia ja comecou)."""
         try:
             bgr = image_msg_to_bgr_numpy(msg)
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"falha ao converter imagem: {exc}", "erro_percepcao": "imagem_invalida"}
+            raise ImagemInvalida(f"falha ao converter imagem: {exc}") from exc
 
         kwargs = {"device": self._device} if self._device else {}
         results = self._model.predict(bgr, conf=self._conf, verbose=False, **kwargs)

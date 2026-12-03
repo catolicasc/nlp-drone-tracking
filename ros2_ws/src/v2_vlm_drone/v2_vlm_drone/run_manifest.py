@@ -267,6 +267,24 @@ def avaliar_clock(
     return "simulacao(/clock)", ""
 
 
+# Por que `resultado.t_primeira_deteccao_sim_s` e null com /clock confiavel (fonte unica; o agregador espelha
+# `MOTIVOS_TTD_SIM_NULO` e um teste cruzado amarra a copia).
+MOTIVO_FRAME_SEM_T_SIM = "frame_sem_t_sim"
+MOTIVO_T0_SIM_AUSENTE = "t0_sim_ausente"
+MOTIVOS_TTD_SIM_NULO = frozenset({MOTIVO_FRAME_SEM_T_SIM, MOTIVO_T0_SIM_AUSENTE})
+
+
+def motivo_ttd_sim_nulo(primeira: dict[str, Any] | None, usa_sim: bool, t_sim_det: float | None) -> str | None:
+    """Motivo do TTD simulado nulo (`None` se ha TTD, nao ha deteccao ou a base nao e a simulacao).
+
+    `t_sim_det` e o tempo simulado da primeira confirmacao desde o inicio da run (`None` se nao calculavel)."""
+    if not primeira or not usa_sim or t_sim_det is not None:
+        return None
+    if not isinstance(primeira.get("t_sim"), (int, float)):
+        return MOTIVO_FRAME_SEM_T_SIM
+    return MOTIVO_T0_SIM_AUSENTE
+
+
 def validar_sequencia(eventos: list[dict[str, Any]]) -> list[str]:
     """Completude e consistencia da trilha de eventos de UMA run (motivos de invalidade; vazio = ok).
 
@@ -502,9 +520,7 @@ def build_manifest(
         return round(c["t_wall"] - t0_wall, 2)
 
     primeira = confirmacoes[0] if confirmacoes else None
-    ttd_sim_motivo = None
-    if primeira and usa_sim and _t_sim_det(primeira) is None:
-        ttd_sim_motivo = "frame_sem_t_sim" if not isinstance(primeira.get("t_sim"), (int, float)) else "t0_sim_ausente"
+    ttd_sim_motivo = motivo_ttd_sim_nulo(primeira, usa_sim, _t_sim_det(primeira) if primeira else None)
     primeira_tp = next((c for c in confirmacoes if c.get("classe") == "verdadeira"), None)
     erros_vlm = st.get("vlm_errors") if isinstance(st.get("vlm_errors"), dict) else {}
 
