@@ -37,12 +37,12 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .confirmacao_instancia import caixa_px_valida, confirmacao_conta
-from .frame_pose import ASSOCIACAO_ORIGEM
+from .frame_pose import ASSOCIACAO_ORIGEM, CAMPOS_INTRINSECOS_QUADRO
 from .ground_truth import caminho_heightmap
 from .status_events import MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL, MOTIVO_PROJECAO_POSE_NAO_ASSOCIADA
 
@@ -231,6 +231,39 @@ def motivo_sem_associacao(associacao_pose: Any, associacao_camera_info: Any) -> 
     if associacao_camera_info != ASSOCIACAO_ORIGEM:
         return MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL
     return ""
+
+
+TOL_REL_INTRINSECOS = 1e-3     # fx, fy, cx, cy do quadro x os do modelo do contexto: o que passa disso e outra camera
+
+
+def contexto_com_intrinsecos_do_quadro(ctx: ContextoProjecao | None, intr: Any) -> tuple[ContextoProjecao | None, str]:
+    """(contexto a projetar, detalhe): o contexto de projecao com os intrinsecos VALIDADOS do quadro (#110, achado 14).
+    `intr` = `associacao_quadro.camera_info.intrinsecos` do resultado da tool (width, height, fx, fy, cx, cy da CameraInfo
+    que a tool associou e validou ao quadro); a montagem (offset, pitch, alcance) e o terreno continuam os do contexto.
+    Detalhe nao vazio = a projecao nao pode ser feita (o manifest registra `calibracao_indisponivel`): intrinsecos ausentes
+    do resultado, malformados, ou de OUTRO modelo que o do contexto (dimensoes diferentes ou fx/fy/cx/cy fora de
+    `TOL_REL_INTRINSECOS`), caso em que `config.projecao_alvo.camera` nao descreveria o que foi aplicado. Contexto
+    indisponivel passa sem mudanca: `projetar_pe` devolve o motivo dele."""
+    if ctx is None or not ctx.disponivel or ctx.cam is None:
+        return ctx, ""
+    if not isinstance(intr, Mapping) or any(k not in intr for k in CAMPOS_INTRINSECOS_QUADRO):
+        return ctx, "intrinsecos do quadro ausentes do resultado da tool (calibracao sem os valores gravados)"
+    try:
+        w, h = intr["width"], intr["height"]
+        valores = {k: float(intr[k]) for k in ("fx", "fy", "cx", "cy")}
+    except (TypeError, ValueError):
+        return ctx, "intrinsecos do quadro malformados"
+    ints_ok = all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (w, h))
+    if not ints_ok or not all(math.isfinite(v) for v in valores.values()) or valores["fx"] <= 0 or valores["fy"] <= 0:
+        return ctx, "intrinsecos do quadro invalidos (dimensao, focal ou centro)"
+    cam = ctx.cam
+    if (w, h) != (cam.width, cam.height):
+        return ctx, f"intrinsecos do quadro {w}x{h} divergem do modelo de camera do contexto {cam.width}x{cam.height}"
+    modelo = {"fx": cam.fx, "fy": cam.fy, "cx": cam.cx, "cy": cam.cy}
+    for k, v in valores.items():
+        if abs(v - modelo[k]) > TOL_REL_INTRINSECOS * abs(modelo[k]):
+            return ctx, f"{k} do quadro ({v:g}) diverge do modelo de camera do contexto ({modelo[k]:g})"
+    return replace(ctx, cam=replace(cam, width=w, height=h, **valores)), ""
 
 
 def projetar_pe(ctx: ContextoProjecao | None, pose: Any, bbox_xyxy: Sequence[float]) -> tuple[Vec3 | None, str]:

@@ -47,12 +47,22 @@ def test_gt_que_chega_depois_do_quadro_casa_quando_chega_e_nao_vira_projecao():
 def test_tolerancia_de_ns_do_contrato_e_a_mesma_do_agente_antigo():
     p = pg.PareadorGt()
     p.on_instancias(quadro(0) + 1, [VITIMA])                  # o anotador arredonda 1 ns diferente do image_raw
-    assert p.registrar_quadro(quadro(0)).estado == se.GT_ESTADO_CASADO
-    assert p.registrar_quadro(quadro(0) + 1_000_000) is None  # 1 ms = outro quadro: nunca herda o GT do vizinho
+    # so ha candidata aproximada: o quadro espera a janela (uma exata tardia ainda venceria, #110) e casa ao fechar
+    assert p.registrar_quadro(quadro(0)) is None and p.pendentes == 1
+    assert estados(p) == [(quadro(0), se.GT_ESTADO_CASADO)]
+    p1 = pg.PareadorGt()
+    p1.on_instancias(quadro(0) + 1, [VITIMA])
+    assert p1.registrar_quadro(quadro(0) + 1_000_000) is None  # 1 ms = outro quadro: nunca herda o GT do vizinho
+    assert estados(p1) == [(quadro(0) + 1_000_000, se.GT_ESTADO_EXPIRADO)]
     p2 = pg.PareadorGt()
     p2.registrar_quadro(quadro(1))
     p2.on_instancias(quadro(1) - 2, [PED])
     assert estados(p2) == [(quadro(1), se.GT_ESTADO_CASADO)]
+    p3 = pg.PareadorGt()                                       # a janela fecha: a aproximada casa sem esperar o run acabar
+    p3.on_instancias(quadro(0) + 1, [VITIMA])
+    p3.registrar_quadro(quadro(0))
+    p3.on_instancias(quadro(0) + 2 * NS, [])
+    assert p3.pendentes == 0 and estados(p3) == [(quadro(0), se.GT_ESTADO_CASADO)]
 
 
 def test_lista_vazia_e_gt_valido_nao_ausencia():
@@ -145,8 +155,13 @@ def test_relogio_de_simulacao_que_recua_zera_o_buffer():
     p = pg.PareadorGt()
     p.on_instancias(quadro(0) + 100 * NS, [VITIMA])
     p.on_instancias(quadro(0), [PED])                         # Isaac reiniciado: tempo de simulacao voltou a ~5 s
+    p.on_instancias(quadro(1), [PED, VITIMA])                 # o fluxo da epoca nova segue
     assert p.registrar_quadro(quadro(0) + 100 * NS) is None   # a chave antiga NAO casa com o GT da sessao anterior
-    assert p.registrar_quadro(quadro(0)).instancias == [PED]
+    assert p.registrar_quadro(quadro(1)).instancias == [PED, VITIMA]
+    # a 1a mensagem da epoca nova e julgada contra o fluxo ANTERIOR (K+100 s): para o quadro dela a janela ja tinha fechado
+    assert p.registrar_quadro(quadro(0)) is None
+    assert estados(p) == [(quadro(1), se.GT_ESTADO_CASADO), (quadro(0), se.GT_ESTADO_EXPIRADO),
+                          (quadro(0) + 100 * NS, se.GT_ESTADO_EXPIRADO)]
 
 
 def test_parametros_invalidos_sao_erro():

@@ -66,6 +66,9 @@ def test_caso_feliz_pelas_tools_sim_x_sim_vira_pose_6dof_e_projecao_verdadeira(t
     assert ap["dt_s"] == pytest.approx(0.02) and ac["dt_s"] == pytest.approx(0.0, abs=1e-6)
     ev = json.loads(open(t._maybe_save_evidence(r, label="person_found")["meta_path"], encoding="utf-8").read())
     assert ev["pose_6dof"]["associacao"] == "origem" and ev["intrinsecos"]["frame_id"] == "drone_camera"
+    # os intrinsecos validados do quadro vao no proprio resultado (o manifest projeta com eles, #110) e sao os da evidencia
+    assert ac["intrinsecos"] == {k: ev["intrinsecos"][k] for k in ("width", "height", "fx", "fy", "cx", "cy")}
+    assert "intrinsecos" not in ap
     m = _manifesto_da_tool(r)
     c = _conf0(m)
     assert (c["classe"], c["associacao"], c["calibracao"]) == ("verdadeira", "origem", "origem")

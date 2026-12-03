@@ -644,7 +644,14 @@ percepção traz `associacao_quadro = {pose, camera_info}`, cada um `{associacao
 `frame_id` for **igual** ao da imagem, o carimbo estiver na mesma base com `|dt_s| ≤ camera_info_dt_max_s` (padrão 0,5 s) **e a calibração
 for válida para o quadro** (#109: dimensões iguais às da imagem, `fx`, `fy` > 0, centro finito, `frame_id` não vazio; `CameraInfo` 480×540 para um
 quadro 960×540, ou com focais zero, é `indisponivel` e o `motivo` traz a causa; antes só a evidência a rejeitava e o manifest pontuava
-`calibracao=origem` + `verdadeira` com a câmera do `sim.yaml`). Base
+`calibracao=origem` + `verdadeira` com a câmera do `sim.yaml`). **A projeção usa os intrínsecos validados do quadro (#110, achado 14 da rodada 3)**: a
+`camera_info` associada leva `intrinsecos = {width, height, fx, fy, cx, cy}` (os que `motivo_intrinsecos_invalidos` validou), o
+`build_manifest` projeta com eles (`projecao_alvo.contexto_com_intrinsecos_do_quadro`; montagem, pitch, alcance e terreno continuam os do
+`ContextoProjecao`) e, se vierem de **outro modelo** que o do contexto (dimensões diferentes, ou `fx`/`fy`/`cx`/`cy` a mais de 0,1 %),
+ou **não vierem** (resultado anterior à #110), a confirmação é `nao_verificavel` com `motivo_projecao=calibracao_indisponivel` e a causa em
+`motivo_associacao`: o `config.projecao_alvo.camera` do manifest sempre descreve o que foi aplicado. O caso reproduzido (quadro e `CameraInfo` 480×540, contexto 960×540)
+dava `verdadeira` a 0,00 m com o modelo do contexto e `falso_positivo` a 4,85 m com os intrínsecos recebidos; agora é `nao_verificavel`
+(`tests/test_projecao_intrinsecos_110.py`). Base
 distinta (ex.: pose de parede, imagem simulada), carimbo ausente ou atraso maior = `indisponivel` com o `motivo`: `pose_6dof` e
 `intrinsecos` ficam `null` na evidência (com `*_motivo`) e a confirmação por projeção é `nao_verificavel` com
 `motivo_projecao=pose_nao_associada` (pose, conferida primeiro) ou `calibracao_indisponivel`, nunca `verdadeira`. O manifest
@@ -783,7 +790,9 @@ continua sendo o de `status_events.py`).
     (o quadro expira quando chega uma mensagem de GT com carimbo ≥ quadro + `espera_gt_s`), sem relógio de parede nem
     `/clock` (a `publish_clock` pode estar desligada); ao fechar o run, o que ainda esperava expira. Parâmetro do recorder
     `-p espera_gt_s:=2.0` (**padrão 2 s**; `pareamento_gt.ESPERA_S_PADRAO`), **registrado em `config.amostragem.espera_gt_s`**
-    (#107: sem ele não se sabe sob qual regra a run foi pontuada; lotes com esperas diferentes não são comparáveis); o resultado não depende de quando o `tool_result`
+    (#107: sem ele não se sabe sob qual regra a run foi pontuada; lotes com esperas diferentes não são comparáveis; o valor do gravador **prevalece** sobre
+    um `started.amostragem.espera_gt_s` que o evento traga, #110; o agregador `--validar` exige `espera_gt_s` finito e ≥ 0 quando presente e aceita
+    manifests antigos sem o campo); o resultado não depende de quando o `tool_result`
     chega (testado com todas as ordens, `tests/test_pareamento_gt.py`). **Elegibilidade única (#109, `pareamento_gt.gt_elegivel`)**: uma
     mensagem de GT de carimbo `g` casa o quadro `K` se `g` está entre as chaves candidatas de `K` **e** a janela de `K` ainda estava aberta quando
     a mensagem chegou, isto é, o fluxo de GT, **medido no carimbo do GT**, ainda não tinha alcançado `K + espera_gt_s` antes dela. A mesma função
@@ -793,6 +802,29 @@ continua sendo o de `status_events.py`).
     `RunRecorderCore` real até o `build_manifest`;
   - **`perdido`**: não há par possível: o carimbo é mais antigo que a **retenção** do gravador (4096 mensagens ≈ 4,5 min a
     15 Hz; GT nunca publicado e GT descartado não se distinguem) ou o quadro foi analisado sem carimbo (uma vez por análise).
+  **Determinismo do pareamento (#110, achado 13 da rodada 3 da #93).** O desfecho de um quadro é função **só da sequência de
+  mensagens de GT**: a posição do `tool_result` entre elas não muda `casado`/`expirado`/`perdido`, nem a classe e
+  `resultado.sucesso`/`t_primeira_verdadeira_s` no manifest. Três regras, todas puras e aplicadas nos **dois** caminhos (mensagem
+  chegando com o quadro pendente; quadro registrado depois, consultando o buffer; e no fechamento do run):
+  1. *Elegibilidade* (`gt_elegivel`, #109, acima).
+  2. *Seleção* (`pareamento_gt.selecionar_gt`; ordem total `(chave ≠ exata, ordem de recepção)`): entre as mensagens elegíveis vence a
+     **chave exata**; sem exata, a **aproximada (±1/±2 ns) recebida primeiro**. Mensagem **repetida** (mesmo carimbo) **não substitui a
+     primeira**: conserva conteúdo e elegibilidade, então uma duplicata idêntica depois da janela não invalida um par, e duas mensagens
+     conflitantes na chave exata valem pela primeira. Consequência: com **só aproximadas** o quadro **espera** o fechamento da janela
+     (fluxo ≥ `K + espera_gt_s`) ou do run para decidir, porque uma exata tardia ainda dentro da janela vence; só a exata resolve na hora.
+  3. *Época e retenção* (fronteiras da garantia):
+     - **Reinício de época** (carimbo que recua mais de `REGRESSAO_RELOGIO_S` = 10 s: o Isaac reiniciou): o buffer zera e o fluxo
+       recomeça, mas a **primeira mensagem da época nova é julgada contra o fluxo anterior** (`visto_ate` = o maior carimbo da época
+       velha). `GT(K+11 s) → GT(K)` com espera de 2 s é `expirado` em qualquer posição do status, porque a janela de `K` já fechara quando
+       o fluxo velho passou de `K+2 s`; com espera de 20 s é `casado` em qualquer posição. O custo, documentado: o primeiro carimbo depois do
+       reinício é inelegível para um quadro de mesmo carimbo, se a janela for menor que o recuo. O `tool_result` carrega só o carimbo, não a
+       época: **um quadro registrado depois do reinício é atribuído à época corrente** (a independência da posição vale dentro de uma época).
+     - **Retenção** (`retencao_quadros`, 4096 carimbos distintos; sai o mais antigo recebido): quadro cuja candidata já saiu do buffer e que
+       não tem exata elegível retida é **`perdido`**, tanto ao ser registrado quanto quando a saída ocorre com ele pendente (janela longa),
+       nunca `casado` num caminho e `perdido` no outro. Um status que chega **depois** de a mensagem sair do buffer é `perdido` por
+       definição (fora da retenção); dentro da retenção a posição não importa.
+     Testes: `tests/test_selecao_gt_110.py` permuta o `tool_result` sobre sequências com duplicata, aproximada × exata, reinício de época,
+     retenção estourada e `espera_gt_s=0`, no pareador e no `RunRecorderCore` real até o `build_manifest`.
   O desfecho de cada quadro (uma linha por carimbo distinto) vai para **`gt_frames.jsonl`** da run (`run_recorder_core.
   GT_FRAMES_ARQUIVO`/`ler_gt_frames`: `{chave_ns, estado, instancias}`), criado em todo run do recorder (vazio sem
   percepção) e listado em `arquivos`. `build_manifest(gt_frames=...)` lê dele as `instancias` de cada confirmação (pela
@@ -807,7 +839,10 @@ continua sendo o de `status_events.py`).
   efetivo (padrão `/drone/camera/instances`), a **mesma** função no escritor (`anotador_instancias.setup_instancias`) e nos
   leitores (`v2_run_recorder`, que aceita `-p instances_topic:=` para sobrepor e grava em `config.topico_instancias` o tópico
   **efetivamente assinado** — não o do `sim.yaml` quando diferem; se o `sim.yaml` não for lido, o gravador cai no padrão e
-  avisa no log, #107; `scripts/v2_gt_dinamico_check.py`, com `--topico`). Mudar `instances.topic` não deixa mais o GT
+  avisa no log, #107. Desde a #110 é o nome **resolvido pelo ROS** (`subscription.topic_name`: namespace do nó, `-r __ns:=/review`, remap
+  `-r /a:=/b`), o mesmo no manifest e no log: com `-p instances_topic:=my_boxes -r __ns:=/review` o manifest registra `/review/my_boxes`
+  (antes `my_boxes`, rejeitado pelo agregador) e com o remap `/review/over:=/review/actual` registra `/review/actual` (antes
+  `/review/over`); `tests/test_topico_resolvido_110.py` sobe o nó real; `scripts/v2_gt_dinamico_check.py`, com `--topico`). Mudar `instances.topic` não deixa mais o GT
   publicado sem leitor (`tests/test_topico_instancias.py`). `main.py` usa as constantes de classe do contrato (`cena_dinamica.CLASSE_*`).
 - `sensors.camera.instances: {enabled, topic, hz}`; `hz > 0` decima por tempo de simulação (quadros sem par ficam sem
   GT e saem `expirado`); desligado = o anotador nem é criado (c01).

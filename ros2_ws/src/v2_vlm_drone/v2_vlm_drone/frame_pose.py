@@ -182,14 +182,28 @@ class AssociacaoQuadro:
     dt_s: float | None
     tol_s: float
     motivo: str = ""
+    # so na CameraInfo ASSOCIADA e VALIDADA (`motivo_intrinsecos_invalidos` == ""): os intrinsecos que valeram para o quadro
+    # (width, height, fx, fy, cx, cy). O manifest projeta com ESTES, nunca com o modelo do sim.yaml (#110, achado 14)
+    intrinsecos: dict[str, Any] | None = None
 
     @property
     def associada(self) -> bool:
         return self.associacao == ASSOCIACAO_ORIGEM
 
     def to_dict(self) -> dict[str, Any]:
-        return {"associacao": self.associacao, "base": self.base, "dt_s": self.dt_s, "tol_s": self.tol_s,
-                "motivo": self.motivo}
+        out = {"associacao": self.associacao, "base": self.base, "dt_s": self.dt_s, "tol_s": self.tol_s,
+               "motivo": self.motivo}
+        if self.intrinsecos is not None:
+            out["intrinsecos"] = dict(self.intrinsecos)
+        return out
+
+
+CAMPOS_INTRINSECOS_QUADRO = ("width", "height", "fx", "fy", "cx", "cy")   # o subconjunto que a projecao usa
+
+
+def intrinsecos_do_quadro(intr: dict[str, Any]) -> dict[str, Any]:
+    """Recorte dos intrinsecos JA validados (`motivo_intrinsecos_invalidos`) gravado em `associacao_quadro.camera_info`."""
+    return {k: intr[k] for k in CAMPOS_INTRINSECOS_QUADRO}
 
 
 def _indisponivel(base: str, tol_s: float, motivo: str, dt_s: float | None = None) -> AssociacaoQuadro:
@@ -275,4 +289,4 @@ def associar_camera_info_ao_quadro(intr: dict[str, Any] | None, frame_id_quadro:
     invalido = motivo_intrinsecos_invalidos(intr, largura, altura)
     if invalido:
         return _indisponivel(base_quadro, tol, invalido, dt_ns / NS_POR_S)
-    return AssociacaoQuadro(ASSOCIACAO_ORIGEM, base_quadro, dt_ns / NS_POR_S, tol)
+    return AssociacaoQuadro(ASSOCIACAO_ORIGEM, base_quadro, dt_ns / NS_POR_S, tol, intrinsecos=intrinsecos_do_quadro(intr))

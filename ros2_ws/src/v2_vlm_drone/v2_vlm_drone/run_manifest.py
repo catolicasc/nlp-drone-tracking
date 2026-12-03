@@ -21,7 +21,9 @@ from typing import Any, NamedTuple
 from .confirmacao_instancia import caixa_px_valida, confirmacao_conta, instancia_da_caixa
 from .ground_truth import PREFIXO_PROBLEMA_SPAWN, pessoas_alvo, problema_de_spawn
 from .pareamento_gt import contagem_gt_por_frame, instancias_por_chave
-from .projecao_alvo import RAIO_ALVO_PADRAO_M, ContextoProjecao, motivo_sem_associacao, projetar_pe
+from .projecao_alvo import (
+    RAIO_ALVO_PADRAO_M, ContextoProjecao, contexto_com_intrinsecos_do_quadro, motivo_sem_associacao, projetar_pe,
+)
 from .status_events import (
     ASSOCIACAO_QUADRO_CAMPO,
     CLASSE_INSTANCIA_EMPATE,
@@ -36,6 +38,7 @@ from .status_events import (
     INSTANCIAS_CAMPO,
     INSTANCIAS_CHAVE_NS_CAMPO,
     IOU_INSTANCIA_MIN,
+    MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL,
 )
 from .tool_defs import ABORT_CAMPOS_ACEITO, CONFIRMACAO_CAMPO, POSTURA_CONFIRMADORA
 from .vlm_client import eh_desfecho_infra
@@ -266,6 +269,7 @@ def _numero_ou_none(v: Any) -> float | None:
 
 # `deteccao.confirmacoes[]`: como pose e CameraInfo foram casadas com o quadro (#102; espelhado no agregador)
 CAMPOS_ASSOCIACAO = ("associacao", "calibracao", "base_origem", "pose_dt_s", "camera_info_dt_s", "motivo_associacao")
+INTRINSECOS_QUADRO_CAMPO = "intrinsecos_quadro"    # chave INTERNA da confirmacao: os intrinsecos validados do quadro (#110)
 
 
 def _campos_associacao(bloco: Any) -> dict[str, Any]:
@@ -276,9 +280,11 @@ def _campos_associacao(bloco: Any) -> dict[str, Any]:
     bloco = bloco if isinstance(bloco, dict) else {}
     pose, ci = (bloco.get(k) if isinstance(bloco.get(k), dict) else {} for k in ("pose", "camera_info"))
     motivos = [str(f"{nome}: {x['motivo']}") for nome, x in (("pose", pose), ("camera_info", ci)) if x.get("motivo")]
-    return dict(zip(CAMPOS_ASSOCIACAO, (
+    campos = dict(zip(CAMPOS_ASSOCIACAO, (
         pose.get("associacao"), ci.get("associacao"), pose.get("base") or ci.get("base"),
         _numero_ou_none(pose.get("dt_s")), _numero_ou_none(ci.get("dt_s")), "; ".join(motivos) if bloco else None)))
+    campos[INTRINSECOS_QUADRO_CAMPO] = ci.get("intrinsecos")      # interno: a projecao usa; nao vai ao manifest (#110)
+    return campos
 
 
 def extrair_confirmacoes(
@@ -499,14 +505,22 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
 
 
 # ---------------------------------------------------------------- manifest
+CAMPOS_AMOSTRAGEM_DO_GRAVADOR = ("espera_gt_s",)     # `config.amostragem.*` que o gravador decide e `started` nao sobrescreve
+
+
 def _campo_amostragem(config: dict[str, Any], started: dict[str, Any]) -> dict[str, Any]:
     """`config.amostragem` (ADITIVO, #89): parametros efetivos de amostragem da missao. O recorder traz os do
     `sim.yaml` (`camera_hz`, `render_hz`) em `config.amostragem`; o agente traz os seus em `started.amostragem`
-    (o evento vence). Uma reconstrucao preserva o que o manifest anterior ja tinha. Sem nenhum dos dois (run
-    anterior a #89) o campo nao aparece."""
+    (o evento vence). EXCECAO (#110): `espera_gt_s` e do GRAVADOR (e dele o pareador que decide casado x expirado), entao o
+    valor efetivo em `config.amostragem` prevalece sobre o de `started.amostragem`. Uma reconstrucao preserva o que o
+    manifest anterior ja tinha. Sem nenhum dos dois (run anterior a #89) o campo nao aparece."""
     da_config = config.get("amostragem")
     do_started = started.get("amostragem")
-    am = {**(da_config if isinstance(da_config, dict) else {}), **(do_started if isinstance(do_started, dict) else {})}
+    da_config = da_config if isinstance(da_config, dict) else {}
+    am = {**da_config, **(do_started if isinstance(do_started, dict) else {})}
+    for campo in CAMPOS_AMOSTRAGEM_DO_GRAVADOR:
+        if campo in da_config:
+            am[campo] = da_config[campo]
     return {"amostragem": am} if am else {}
 
 
@@ -688,6 +702,12 @@ def _classe_por_projecao(c: dict[str, Any], caixa: tuple[float, float, float, fl
     motivo = motivo_sem_associacao(c.get("associacao"), c.get("calibracao"))
     if motivo:      # pose/CameraInfo nao sao do instante do quadro (#102): sem projecao, nunca verdadeira
         c["motivo_projecao"] = motivo
+        return "nao_verificavel"
+    # a projecao usa os intrinsecos que a tool VALIDOU para o quadro (nao os do sim.yaml); outro modelo = sem calibracao (#110)
+    projecao, divergencia = contexto_com_intrinsecos_do_quadro(projecao, c.get(INTRINSECOS_QUADRO_CAMPO))
+    if divergencia:
+        c["motivo_projecao"] = MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL
+        c["motivo_associacao"] = "; ".join(x for x in (c.get("motivo_associacao"), f"camera_info: {divergencia}") if x)
         return "nao_verificavel"
     ponto, motivo = projetar_pe(projecao, c.get("pose"), caixa)
     if ponto is not None and not pessoas:

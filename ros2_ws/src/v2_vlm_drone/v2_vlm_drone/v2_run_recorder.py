@@ -125,11 +125,12 @@ class RunRecorder(Node):
         if not projecao.disponivel:
             self.get_logger().warn(f"projecao do pe da caixa indisponivel ({projecao.motivo}): confirmacoes sem GT por "
                                    "frame ficarao nao_verificaveis no manifest")
-        # o topico EFETIVAMENTE assinado (parametro > sim.yaml > padrao) e o que o manifest registra (`config.topico_instancias`, #107)
+        # o nome PEDIDO (parametro > sim.yaml > padrao); o que o manifest registra (`config.topico_instancias`, #107, #110) e o
+        # nome RESOLVIDO pelo ROS da subscricao (namespace do no, `-r __ns:=`, remap `-r /a:=/b`), conferido abaixo
         sobreposto = str(self.get_parameter("instances_topic").value)
-        topico_gt = cena_dinamica.topico_assinado(sobreposto, config.get("topico_instancias"))
+        topico_pedido = cena_dinamica.topico_assinado(sobreposto, config.get("topico_instancias"))
         if config.get("aviso") and not sobreposto:
-            self.get_logger().warn(f"{config['aviso']}: o topico do GT por instancia cai no padrao {topico_gt}")
+            self.get_logger().warn(f"{config['aviso']}: o topico do GT por instancia cai no padrao {topico_pedido}")
         self._core = RunRecorderCore(
             campanha_dir=campanha_dir,
             campanha=campanha,
@@ -145,12 +146,16 @@ class RunRecorder(Node):
             log=self.get_logger().info,
             projecao=projecao,
             espera_gt_s=float(self.get_parameter("espera_gt_s").value),
-            topico_instancias=topico_gt,
+            topico_instancias=topico_pedido,
         )
 
         # RELIABLE com fila longa (a mesma assinatura que o agente tinha): GT perdido no transporte viraria quadro `expirado`
-        self.create_subscription(Detection2DArray, topico_gt, self._on_instancias,
-                                 QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE))
+        sub_gt = self.create_subscription(Detection2DArray, topico_pedido, self._on_instancias,
+                                          QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE))
+        topico_gt = sub_gt.topic_name              # RESOLVIDO: o que o ROS de fato assinou (e o que o agregador valida, '/...')
+        self._core.topico_instancias = topico_gt
+        if topico_gt != topico_pedido:
+            self.get_logger().info(f"topico do GT por instancia pedido {topico_pedido!r} e resolvido pelo ROS para {topico_gt!r}")
         self.create_subscription(String, str(self.get_parameter("status_topic").value), self._on_status, 50)
         self.create_subscription(PoseStamped, str(self.get_parameter("pose_topic").value), self._on_pose, qos_profile_sensor_data)
         self.create_subscription(Range, str(self.get_parameter("range_topic").value), self._on_range, qos_profile_sensor_data)
