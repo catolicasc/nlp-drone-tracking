@@ -110,10 +110,12 @@ class RunRecorderCore:
     def on_range(self, rng: float, t_wall: float) -> None:
         if self.run_dir is None:
             return
-        row = {"t_s": round(t_wall - self.t0_wall, 3), "range": float(rng)}
+        # mesma precisao do CSV (3 casas): a pontuacao do recorder e a da reconstrucao a partir do range_down.csv
+        # coincidem (#63 item 8; 0,2996 m vira 0,3 nos dois caminhos)
+        row = {"t_s": round(t_wall - self.t0_wall, 3), "range": round(float(rng), 3)}
         self.range_rows.append(row)
         if self._range_csv:
-            self._range_csv.writerow([row["t_s"], round(row["range"], 3)])
+            self._range_csv.writerow([row["t_s"], row["range"]])
 
     def on_status(self, ev: dict[str, Any], t_wall: float | None = None, t_mono: float | None = None) -> None:
         if not isinstance(ev, dict):

@@ -74,12 +74,29 @@ def test_dry_run_e_saida_nao_alteram_a_run(run, tmp_path, capsys):
 
 def test_sem_manifest_anterior_reconstroi_do_started_e_declara_clock_sem_telemetria(run):
     (run / "manifest.json").unlink()
-    m = rec.reconstruir(run)
+    m = rec.reconstruir(run, condicao="vlm_only")
     assert m["run"] == "run_011_3" and m["campanha"] == "c01_deslizamento" and m["seed"] == 3 and m["condicao"] == "vlm_only"
     assert m["valida"] is False and m["motivo_invalida"].startswith("infra: vlm indisponivel")
     assert m["config"]["reconstrucao"]["config_de"] == "started"
     assert m["config"]["reconstrucao"]["clock_de"] == "sem_telemetria"
     assert m["config"]["vlm_pool"][0]["nome"] == "primary"  # vem do `started`
+
+
+def test_sem_manifest_anterior_a_condicao_nao_e_adivinhada(run, capsys):
+    (run / "manifest.json").unlink()
+    with pytest.raises(rec.ReconstrucaoErro, match="condicao desconhecida"):
+        rec.reconstruir(run)
+    assert rec.main([str(run), "--dry-run"]) == 1 and "condicao desconhecida" in capsys.readouterr().err
+    assert rec.main([str(run), "--dry-run", "--condicao", "vlm_only"]) == 0
+
+
+def test_motivo_de_gt_do_manifest_anterior_nao_se_perde_na_reconstrucao(run):
+    antes = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    antes["motivo_invalida"] = "ground_truth: sessao desatualizada (session_id diferente)"
+    antes["valida"] = False
+    (run / "manifest.json").write_text(json.dumps(antes), encoding="utf-8")
+    m = rec.reconstruir(run)
+    assert m["valida"] is False and "ground_truth: sessao desatualizada (session_id diferente)" in m["motivo_invalida"]
 
 
 def test_status_log_truncado_falha_com_erro_claro(run, capsys):

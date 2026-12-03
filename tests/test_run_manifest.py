@@ -578,3 +578,20 @@ def test_manifest_infra_vlm_valida_no_agregar_runs(tmp_path):
     (camp / "run_001_7" / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
     out = _agregar(camp, "--validar")
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_prefixo_do_agregador_espelha_o_motivo_de_infra_vlm_e_o_grupo_reexecutar_aparece(tmp_path):
+    """#63 item 7: `agregar_runs.PREFIXO_INFRA_VLM` (leitor) == `rm.MOTIVO_INFRA_VLM` (escritor), via a CLI."""
+    camp = tmp_path / "c00_piloto"
+    (camp / "run_001_7").mkdir(parents=True)
+    (camp / "run_002_7").mkdir(parents=True)
+    ev = _erro(["ok", "http_503"], erro_tipo=rm.ERRO_TIPO_INFRA_VLM, vlm_tipo="http_503")
+    m = _build(ev)
+    assert m["valida"] is False and m["motivo_invalida"].startswith(rm.MOTIVO_INFRA_VLM)
+    (camp / "run_001_7" / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    m2 = _build(ev, gt=None)  # GT ausente + infra: o grupo aparece mesmo com outra causa junto
+    assert "ground_truth: ausente" in m2["motivo_invalida"] and rm.MOTIVO_INFRA_VLM in m2["motivo_invalida"]
+    (camp / "run_002_7" / "manifest.json").write_text(json.dumps(m2, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    linha = next((l for l in out.stdout.splitlines() if "re-executar" in l), "")
+    assert "run_001_7" in linha and "run_002_7" in linha, out.stdout + out.stderr

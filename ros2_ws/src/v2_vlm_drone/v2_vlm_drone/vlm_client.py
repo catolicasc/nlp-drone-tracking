@@ -21,9 +21,11 @@ Pool de chaves (issue #38): chaves gratuitas esgotam a cota no meio de uma campa
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
+import re
 import socket
 import time
 import urllib.error
@@ -42,6 +44,18 @@ DESFECHOS_INFRA_FIXOS = ("timeout", "url_error")
 ERRO_TIPO_INFRA_VLM = "infra_vlm"
 
 
+# Token com aparencia de chave de API (#63 item 3): prefixos conhecidos e qualquer sequencia longa sem separador.
+_PADRAO_SEGREDO = re.compile(
+    r"(?:Bearer\s+\S+|\b(?:sk|gsk|hf|xai|pk)[-_][A-Za-z0-9_\-]{8,}|\bAIza[0-9A-Za-z_\-]{10,}|\b[A-Za-z0-9_\-]{32,})"
+)
+SEGREDO_REDIGIDO = "[chave]"
+
+
+def redigir_segredos(texto: str) -> str:
+    """Troca por `[chave]` qualquer token com aparencia de chave (nao depende de conhecer a chave configurada)."""
+    return _PADRAO_SEGREDO.sub(SEGREDO_REDIGIDO, str(texto))
+
+
 def eh_desfecho_infra(outcome: str) -> bool:
     """`http_5xx`, `timeout` ou `url_error` (o desfecho gravado em `vlm_attempts[].outcome`)."""
     o = str(outcome)
@@ -50,6 +64,25 @@ def eh_desfecho_infra(outcome: str) -> bool:
 
 class VlmClientError(RuntimeError):
     pass
+
+
+class VlmRequisicaoError(VlmClientError):
+    """HTTP 4xx que nao e de chave/cota (400, 403, 404...): o PEDIDO foi recusado. Unico erro que pode indicar
+    incompatibilidade de protocolo (ex. modelo sem tools nativas); 5xx nunca chega aqui (#63 item 4)."""
+
+    def __init__(self, mensagem: str, status: int) -> None:
+        super().__init__(mensagem)
+        self.status = status
+
+
+class PrazoMissaoExcedido(VlmClientError):
+    """O orcamento de tempo da missao estourou antes/durante uma tentativa ou backoff (#63 item 2).
+
+    `motivo` e o texto da guarda do prazo (base simulacao ou parede)."""
+
+    def __init__(self, motivo: str) -> None:
+        super().__init__(f"prazo da missao excedido: {motivo}")
+        self.motivo = motivo
 
 
 class VlmIndisponivelError(VlmClientError):
@@ -140,6 +173,10 @@ class VlmClient:
         self._sleep = sleep
         self._clock = clock
         self.on_event = on_event  # o agente publica os eventos do pool em /v2/status
+        # Guarda do prazo da missao (#63 item 2), ligada pelo agente: `guarda_prazo() -> (estourou, motivo)` e
+        # `prazo_restante() -> segundos|None`. Sem ela (baseline, testes) o cliente nao conhece prazo.
+        self.guarda_prazo: Callable[[], tuple[bool, str]] | None = None
+        self.prazo_restante: Callable[[], float | None] | None = None
         chaves = [config.api_key, *config.api_keys_extra]
         primario = VlmBackend(
             nome=PRIMARY, api_base=config.api_base,
@@ -179,12 +216,30 @@ class VlmClient:
                 log.exception("on_event do pool falhou")
 
     def _redigir(self, texto: str) -> str:
-        """Tira valores de chave de qualquer texto que vire log/erro (provedores as ecoam em 401)."""
+        """Tira valores de chave de qualquer texto que vire log/erro (provedores as ecoam em 401): as chaves
+        configuradas por igualdade e qualquer token com aparencia de chave por padrao (`redigir_segredos`)."""
         for b in self._backends:
             for k in b.api_keys:
                 if k and k in texto:
-                    texto = texto.replace(k, "[chave]")
-        return texto
+                    texto = texto.replace(k, SEGREDO_REDIGIDO)
+        return redigir_segredos(texto)
+
+    def _checar_prazo(self) -> None:
+        """Levanta `PrazoMissaoExcedido` se a guarda do prazo (quando ligada) diz que estourou."""
+        if self.guarda_prazo is None:
+            return
+        estourou, motivo = self.guarda_prazo()
+        if estourou:
+            raise PrazoMissaoExcedido(motivo)
+
+    def _dormir(self, segundos: float) -> None:
+        """Backoff limitado pelo prazo restante da missao; confere o prazo de novo ao acordar."""
+        self._checar_prazo()
+        restante = self.prazo_restante() if self.prazo_restante is not None else None
+        if restante is not None:
+            segundos = min(segundos, max(restante, 0.0))
+        self._sleep(segundos)
+        self._checar_prazo()
 
     def describe(self) -> list[dict[str, Any]]:
         """Pool configurado, sem chaves: o que o `started` registra para auditoria."""
@@ -381,6 +436,7 @@ class VlmClient:
         `kind`: `planejamento` (laco do agente) ou `visao` (tools que olham a imagem). Cada tentativa
         HTTP entra na telemetria.
         """
+        self._checar_prazo()
         ultimo: _ChaveRejeitada | _FalhaInfra | None = None
         tentativas = 0
         em_quarentena_total = True
@@ -392,7 +448,7 @@ class VlmClient:
             body = self._corpo(backend, messages, tools, temperature)
             for pos, k in enumerate(ordem):
                 if pos > 0:
-                    self._sleep(min(self.config.backoff_s * (2 ** (pos - 1)), self.config.backoff_max_s))
+                    self._dormir(min(self.config.backoff_s * (2 ** (pos - 1)), self.config.backoff_max_s))
                 tentativas += 1
                 try:
                     data = self._tentativa_com_retentativa(backend, k, body, kind)
@@ -439,6 +495,7 @@ class VlmClient:
         """Uma tentativa na chave `key`; em 5xx/timeout/conexao retenta com backoff exponencial na MESMA chave."""
         extras = max(int(self.config.infra_retentativas), 0)
         for n in range(extras + 1):
+            self._checar_prazo()
             try:
                 return self._tentativa(backend, key, body, kind)
             except _FalhaInfra as falha:
@@ -447,7 +504,7 @@ class VlmClient:
                 espera = min(self.config.infra_backoff_s * (2 ** n), self.config.infra_backoff_max_s)
                 self._emitir("retentativa", backend=backend.nome, key=key, motivo=falha.tipo,
                              tentativa=n + 1, de=extras, espera_s=espera)
-                self._sleep(espera)
+                self._dormir(espera)
         raise AssertionError("inalcancavel")  # pragma: no cover
 
     def _tentativa(self, backend: VlmBackend, key: int, body: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -462,7 +519,7 @@ class VlmClient:
             method="POST",
         )
         t0 = time.monotonic()
-        outcome = "ok"
+        outcome = "erro_inesperado"  # `ok` so depois de validar a resposta (#63 item 5)
         try:
             with urllib.request.urlopen(req, timeout=backend.timeout_sec) as resp:
                 raw = resp.read().decode("utf-8")
@@ -470,16 +527,18 @@ class VlmClient:
                 data = json.loads(raw)
             except json.JSONDecodeError as exc:
                 outcome = "resposta_nao_json"
-                raise VlmClientError(f"VLM respondeu algo que nao e JSON: {raw[:200]!r}") from exc
+                # sem corpo bruto: a mensagem vai a /v2/status e ao log (#63 item 3)
+                raise VlmClientError(f"VLM respondeu algo que nao e JSON ({len(raw)} bytes; corpo omitido)") from exc
             try:
                 self.assistant_message(data)
             except VlmClientError:
                 outcome = "resposta_invalida"
                 raise
+            outcome = "ok"
             return data
         except urllib.error.HTTPError as exc:
             outcome = f"http_{exc.code}"
-            detail = self._redigir(exc.read().decode("utf-8", errors="replace"))
+            detail = self._redigir(self._ler_corpo_erro(exc))
             if exc.code in HTTP_ROTACIONA:
                 retry = None
                 try:
@@ -489,22 +548,41 @@ class VlmClient:
                 raise _ChaveRejeitada(exc.code, detail[:300], retry) from exc
             if eh_desfecho_infra(outcome):
                 raise _FalhaInfra(outcome, f"VLM HTTP {exc.code}: {detail[:300]}") from exc
-            raise VlmClientError(f"VLM HTTP {exc.code}: {detail}") from exc
+            raise VlmRequisicaoError(f"VLM HTTP {exc.code}: {detail}", exc.code) from exc
         except urllib.error.URLError as exc:
             outcome = "timeout" if isinstance(exc.reason, (socket.timeout, TimeoutError)) else "url_error"
             raise _FalhaInfra(outcome, f"VLM request failed: {exc}") from exc
         except (socket.timeout, TimeoutError) as exc:
             outcome = "timeout"
             raise _FalhaInfra(outcome, f"VLM request timeout: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:  # RemoteDisconnected, reset, SSL, IncompleteRead...
+            outcome = "url_error"
+            raise _FalhaInfra(outcome, f"VLM connection failed: {type(exc).__name__}: {exc}") from exc
         finally:
             self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1), backend, key)
+
+    @staticmethod
+    def _ler_corpo_erro(exc: urllib.error.HTTPError) -> str:
+        """Corpo do erro HTTP; falha de leitura (timeout/desconexao) nao muda o status ja conhecido."""
+        try:
+            return exc.read().decode("utf-8", errors="replace")
+        except (OSError, http.client.HTTPException) as leitura:  # socket.timeout/TimeoutError sao OSError
+            return f"(corpo ilegivel: {type(leitura).__name__})"
 
     @staticmethod
     def assistant_message(response: dict[str, Any]) -> dict[str, Any]:
         try:
             message = response["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise VlmClientError(f"Resposta VLM inválida: {response}") from exc
+            raise VlmClientError(f"Resposta VLM inválida: {VlmClient._resumo_resposta(response)}") from exc
         if not isinstance(message, dict):
-            raise VlmClientError(f"Resposta VLM inválida: {response}")
+            raise VlmClientError(f"Resposta VLM inválida: {VlmClient._resumo_resposta(response)}")
         return message
+
+    @staticmethod
+    def _resumo_resposta(response: Any) -> str:
+        """Forma da resposta malformada SEM o corpo (so tipo e nomes de campo, saneados): vai a /v2/status."""
+        if isinstance(response, dict):
+            campos = ", ".join(sorted(redigir_segredos(str(k))[:40] for k in response)[:10])
+            return f"objeto sem choices[0].message (campos: {campos or 'nenhum'})"
+        return f"{type(response).__name__} em vez de objeto com choices[0].message"

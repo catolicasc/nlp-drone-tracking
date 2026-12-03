@@ -145,6 +145,7 @@ explícito. Configuração no `.env` (as chaves ficam só lá; ver `.env.example
 | --- | --- |
 | `LVLM_API_KEY` + `LVLM_API_KEYS_EXTRA` | pool do mesmo provedor/modelo (extras separadas por vírgula; vazios e duplicadas são ignorados) |
 | `LVLM_KEY_QUARANTINE_S` (300) / `LVLM_KEY_BACKOFF_S` (0,5) | quarentena da chave rejeitada / backoff entre chaves (dobra a cada troca, teto 5 s) |
+| `LVLM_INFRA_RETRIES` (3) / `LVLM_INFRA_BACKOFF_S` (2,0) | retentativas EXTRAS na mesma chave em 5xx/timeout/conexão / backoff base (2 → 4 → 8 s, teto 30 s); o backoff é limitado pelo prazo restante da missão (#62/#63) |
 | `OPENAI_API_BASE` / `OPENAI_API_KEY` / `OPENAI_MODEL` | fallback OpenAI (só vale com `LVLM_API_KEY` definida; sem ela `OPENAI_API_KEY` é o backend principal, como antes) |
 | `LVLM_FALLBACKS` | lista JSON de fallbacks `{api_base, model, api_key \| api_key_env, max_tokens?, extra_body?}` (prefira `api_key_env`) |
 
@@ -298,9 +299,41 @@ sucesso=false`, contando como fracasso da condição (viés contra `vlm_only`/`h
   `motivo_invalida="infra: vlm indisponivel (http_503)"` (`MOTIVO_INFRA_VLM` + desfecho). Runs **legadas**
   (sem `erro_tipo`) valem a mesma regra quando terminam em `error` e a **última** tentativa de
   `vlm_attempts` foi 5xx/timeout/conexão (sem retentativa, foi ela que levantou a exceção). 429/401/400,
-  resposta inválida ou 5xx seguido de tentativa `ok` **não** invalidam. O agregador filtra pelo prefixo
-  `infra: vlm indisponivel` para o grupo "re-executar".
+  resposta inválida ou 5xx seguido de tentativa `ok` **não** invalidam. O agregador (`--validar`) imprime o
+  grupo "re-executar" com as runs cujo motivo contém o prefixo `infra: vlm indisponivel`
+  (`agregar_runs.PREFIXO_INFRA_VLM`, espelho de `run_manifest.MOTIVO_INFRA_VLM`, com teste cruzado), mesmo quando
+  há outra causa de invalidação junto.
 - `termino` continua `erro` e `resumo_agente` guarda a mensagem do provedor.
+
+**Endurecimento da rodada 1 do Codex (#63).**
+
+- **Aborto de segurança** (`ros_tools.safe_abort`, vocabulário `ABORT_ACAO_*`): RTL recusado, exceção do serviço
+  (`rtl_erro_servico`) ou RTL aceito **sem** o PX4 confirmar o modo em `/mavros/state` → tenta `AUTO.LAND`
+  (`action="AUTO.LAND (fallback)"`). `ok` só é verdadeiro com o **modo observado** no PX4
+  (`confirmado_px4`); `aceito_pelo_servico` e `confirmado_px4` (da ação usada) vão separados, junto de
+  `rtl_*`/`land_*` (`*_aceito`, `*_confirmado_px4`, `*_erro_servico`). Sem confirmação de nenhum dos dois:
+  `action="nenhuma: RTL e LAND nao confirmados"`, `ok=false`, `abort_recusado=true`.
+- **Prazo da missão dentro das retentativas** (`VlmClient.guarda_prazo`/`prazo_restante`, ligadas pelo agente):
+  o cliente confere o orçamento antes de cada tentativa e antes/depois de cada backoff (espera limitada ao
+  prazo restante) e levanta `PrazoMissaoExcedido`; o agente também reconfere antes de despachar **cada** tool.
+  Ao exceder: evento `timeout_tempo` com `motivo` e `base` (`simulacao`/`parede`), `mission_stats` (desfechos
+  VLM preservados) e `finished.timeout="tempo"`; nenhuma tool roda depois do prazo.
+- **Sem corpo bruto nem chave em `/v2/status`**: resposta HTTP 200 malformada (JSON sem `choices`, corpo não-JSON)
+  gera diagnóstico só com tamanho/nomes de campo; todo texto de erro passa por `redigir_segredos` (chaves
+  configuradas e qualquer token com aparência de chave: `sk-…`, `AIza…`, `Bearer …`, sequências longas), inclusive
+  o `error` publicado pelo agente.
+- **Infra antes do modo JSON**: o texto `does not support tools` só aciona a troca de protocolo em
+  `VlmRequisicaoError` 4xx; `VlmIndisponivelError` e `PrazoMissaoExcedido` sobem antes disso.
+- **Transporte**: `RemoteDisconnected`, reset e timeout (na abertura **ou** na leitura do corpo, inclusive do 5xx)
+  são infra (`url_error`/`timeout`; o 5xx já conhecido é mantido); `outcome="ok"` só depois de validar a resposta.
+- **Reconstrução**: sem o manifest anterior e com evidência de `/clock` (`_ts`), `config.clock` leva
+  `telemetria_ausente=true` e o relógio sai `indeterminado` (`problema="sem_telemetria"`, motivo
+  `clock_sim: sem_telemetria …`, run inválida); com o manifest anterior vale o limite inclusivo de 10 s. Motivo
+  `ground_truth: …` do manifest anterior é repassado como `gt_problema`; a `condicao` vem do manifest anterior,
+  do `started` ou de `--condicao` (nunca adivinhada do `perception_mode`).
+- **`agl_min_m`**: o recorder arredonda o range a 3 casas **antes** de pontuar, a mesma precisão do
+  `range_down.csv` (0,2996 m → 0,3 m nos dois caminhos). `range_down.csv` **legado** gravado antes disso já
+  perdeu a precisão: a reconstrução dele pode diferir do manifest original em leituras na fronteira de 0,3 m.
 
 **Reconstrução do manifest** (`scripts/reconstruir_manifest.py <run_dir>... [--dry-run] [--saida arq]`):
 reaplica `run_manifest.build_manifest` (a mesma função do recorder) sobre `status.log` (carimbos
