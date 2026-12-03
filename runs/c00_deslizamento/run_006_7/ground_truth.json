@@ -1,0 +1,165 @@
+{
+  "schema": 2,
+  "session_id": "0163ebb285004314a10163b220fc17c2",
+  "completo": true,
+  "gerado_em": "2026-12-03T08:08:55-03:00",
+  "gerado_em_epoch": 1796296135.101,
+  "terrain": "cenario_deslizamento",
+  "cenario": "cenario_deslizamento",
+  "seed": 7,
+  "seed_origem": "victims.seed",
+  "frame": "mundo do Isaac (= frame local do PX4 com o drone na origem)",
+  "victims": [
+    {
+      "prim": "/World/Victims/victim_1",
+      "x": 11.295,
+      "y": -6.285,
+      "z": 0.706,
+      "classe": "vitima",
+      "asset": "F_Medical_01.usd",
+      "pose": "deitada",
+      "yaw_deg": 152.8,
+      "zona": "encosta"
+    },
+    {
+      "prim": "/World/Victims/victim_2",
+      "x": 7.557,
+      "y": -12.348,
+      "z": 0.623,
+      "classe": "vitima",
+      "asset": "M_Medical_01.usd",
+      "pose": "deitada",
+      "yaw_deg": 297.7,
+      "zona": "leque_de_lama"
+    },
+    {
+      "prim": "/World/Victims/victim_3",
+      "x": 6.751,
+      "y": 7.291,
+      "z": 0.121,
+      "classe": "vitima",
+      "asset": "F_Business_02.usd",
+      "pose": "deitada",
+      "yaw_deg": 44.6,
+      "zona": "leque_de_lama_norte"
+    },
+    {
+      "prim": "/World/Victims/victim_4",
+      "x": -7.301,
+      "y": -12.546,
+      "z": 0.059,
+      "classe": "vitima",
+      "asset": "female_adult_medical_01.usd",
+      "pose": "deitada",
+      "yaw_deg": 80.4,
+      "zona": "clareira_sul"
+    }
+  ],
+  "people_static": [],
+  "people_animated_count": 10,
+  "spawn": {
+    "vitimas_pedidas": 4,
+    "vitimas_criadas": 4,
+    "pessoas_estaticas_pedidas": 0,
+    "pessoas_estaticas_criadas": 0,
+    "incompleto": false,
+    "diagnostico": []
+  },
+  "drone_spawn": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "pedestrians_spawn": [
+    {
+      "indice": 1,
+      "x": -7.14,
+      "y": -8.38,
+      "z": 0.05,
+      "yaw_deg": 351.5,
+      "zone": "clareira",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 2,
+      "x": -19.17,
+      "y": -39.71,
+      "z": 0.42,
+      "yaw_deg": 16.8,
+      "zone": "estrada",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 3,
+      "x": -18.56,
+      "y": -45.54,
+      "z": 0.87,
+      "yaw_deg": 309.0,
+      "zone": "borda_da_mata",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 4,
+      "x": -11.13,
+      "y": 0.18,
+      "z": 0.05,
+      "yaw_deg": 104.3,
+      "zone": "clareira",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 5,
+      "x": -38.8,
+      "y": -38.27,
+      "z": 0.44,
+      "yaw_deg": 51.9,
+      "zone": "estrada",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 6,
+      "x": -37.21,
+      "y": -46.64,
+      "z": 0.56,
+      "yaw_deg": 42.4,
+      "zone": "borda_da_mata",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 7,
+      "x": -5.63,
+      "y": 7.84,
+      "z": 0.05,
+      "yaw_deg": 111.1,
+      "zone": "clareira",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 8,
+      "x": -36.04,
+      "y": -39.11,
+      "z": 0.54,
+      "yaw_deg": 293.8,
+      "zone": "estrada",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 9,
+      "x": -14.9,
+      "y": -43.21,
+      "z": 0.98,
+      "yaw_deg": 65.1,
+      "zone": "borda_da_mata",
+      "classe": "pedestre"
+    },
+    {
+      "indice": 10,
+      "x": -3.34,
+      "y": -2.48,
+      "z": 0.05,
+      "yaw_deg": 209.4,
+      "zone": "clareira",
+      "classe": "pedestre"
+    }
+  ]
+}

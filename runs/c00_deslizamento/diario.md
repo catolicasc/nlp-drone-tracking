@@ -22,10 +22,11 @@ em CPU no WSL). Tarefa igual em todas as condições:
 | run_003_7 | vlm_only | sim | não | land_seguranca | 4 | — | 4 / 1 | 0 | **erro de operação**: tarefa enviada com o drone ainda em AUTO.LAND da run anterior; `safe_abort` por estado MAVROS desatualizado. Repetida como run_004 |
 | run_004_7 | vlm_only | sim | sim | complete_task | 5 | 49,1 | 5 / 9 | 0 | |
 | run_005_7 | varredura_fixa | sim | sim | complete_task | 6 | 29,7 | 0 / 0 | 0 | YOLO no passo 6 (z = 3 m, yaw 225°) |
+| run_006_7 | hibrido | **não** | — | complete_task | 5 | 16,3 (sim) | 5 / 3 | 0 | validação do `/clock` após #44/#45: `relogio: sim`, `sim_rate` 0,56, missão 21 s sim / 38 s parede; **inválida de propósito** pelo piso `YOLO_CONF` 0,35 < 0,5 (sem `-p yolo_conf_min:=0.0`); `.env` passou a `YOLO_CONF=0.5` |
 
-Taxa de simulação durante as missões: 0,21× (log `[rate]`; ver #44). Tempos
-acima são de parede; `t_missao_sim_s` é nulo porque o app ainda não publica
-`/clock` (#45).
+Taxa de simulação nas runs 001–005: 0,21× (log `[rate]`; ver #44); tempos
+delas em parede, sem `/clock` (#45). Após #44/#45 (run_006): 0,56–0,65× em voo e
+tempos em simulação.
 
 ## Lições operacionais (vão para docs/setup-windows-wsl.md)
 
