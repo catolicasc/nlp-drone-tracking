@@ -301,6 +301,23 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   emite, o agente não; o recorder não o consome, é diagnóstico em `status.log`).
 - **YOLO**: `YOLO_CONF` padrão passou a **0,5** (protocolo c01); o limiar efetivo vai em
   `started.yolo_conf` e `manifest.config.yolo_conf`.
+- **Detector da run (`config.detector`, #114, aditivo).** Cada run registra QUAL detector a produziu, porque a c02 troca/ajusta o
+  YOLO (#113) e a comparação só vale se o detector for o mesmo nas quatro condições. A montagem é única
+  (`detector_info.montar_config_detector`, núcleo puro; o detector real a chama via `yolo_detector.descricao_detector`, que lê
+  os pesos, o `YOLO_DEVICE`, as versões do `ultralytics`/`torch` por metadados do pacote e o sidecar de treino): o agente
+  (`ready` e `started`), o baseline (idem) e o nó avulso (log de partida) publicam o MESMO dict, e o `run_manifest` o copia de
+  `started.detector` para `config.detector`. Campos: `modelo` (nome dos pesos sem extensão), `pesos` (caminho **relativo** à raiz
+  do projeto, `V2_PROJECT_ROOT` ou o cwd; nunca absoluto), `sha256` (hash do arquivo de pesos, calculado uma vez por arquivo; é ele,
+  não o nome, que identifica o detector), `imgsz` (640), `conf`, `iou_nms` (0,7, padrões do `predict` agora explícitos e passados),
+  `tiling` (`null` enquanto o detector não recorta; `{linhas, colunas, sobreposicao}` quando a #113 o implementar), `device`
+  (`cpu`, `0`, ... ou `auto`), `ultralytics_version`, `torch_version` e `treino` = `{dataset, seeds, commit}` (do sidecar
+  `<pesos>.treino.json` ao lado dos pesos; sem sidecar os três são `null`; `yolov8n.pt.treino.json` declara COCO). **`null` em `vlm_only`**
+  (nenhum detector roda) e em manifest anterior à #114 (aceito; a reconstrução preserva o `config.detector` anterior se o `started`
+  não o traz). O `sha256` e o `commit` passam pelo redator de segredos de `/v2/status` como campos de vocabulário local
+  (`status_events.CAMPOS_DETECTOR_LOCAL`); sem isso viravam `[chave]` (64 hex tem cara de chave). O agregador (`--validar`) valida os
+  tipos, avisa FORTE se as runs válidas da campanha que usam detector têm `sha256` diferentes (ou umas com e outras sem
+  `config.detector`) e põe a coluna `detector` (`<modelo>@<8 primeiros hex>`) no `resumo.csv`. Histórico antes × depois:
+  `docs/detector_historico.md`.
 
 ### Falha de infraestrutura do VLM (issue #62)
 

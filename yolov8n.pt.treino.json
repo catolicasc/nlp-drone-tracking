@@ -1,0 +1,5 @@
+{
+  "dataset": "COCO 2017 (pesos pre-treinados oficiais da Ultralytics, AGPL-3.0; sem fine-tune do projeto)",
+  "seeds": null,
+  "commit": null
+}

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import threading
 import time
@@ -117,7 +116,8 @@ class BaselineVarredura(Node):
 
     def _anunciar_ready(self) -> None:
         self._sem_assinante = not self._esperar_assinante_status()
-        self._publish({"event": "ready", "model": "none", "api_base": "", "perception_mode": "yolo_only", "baseline": "varredura_fixa"})
+        self._publish({"event": "ready", "model": "none", "api_base": "", "perception_mode": "yolo_only", "baseline": "varredura_fixa",
+                        "detector": self._tools.descricao_detector()})
 
     # ------------------------------------------------------------------ util
     def _publish(self, payload: dict[str, Any]) -> None:
@@ -182,8 +182,9 @@ class BaselineVarredura(Node):
             "event": "started", "task": a.task, "model": "none",
             "max_steps": len(self._grade),
             "limits": {"min_alt_m": a.min_alt, "max_alt_m": a.max_alt, "max_radius_m": a.max_radius},
-            "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+            "yolo_model": self._tools.yolo_model,
             "yolo_conf": self._tools.yolo_conf, "yolo_confirm_vlm": False,
+            "detector": self._tools.descricao_detector(),   # `config.detector` (#114): o MESMO dict do agente (fonte unica)
             "mission_deadline_s": a.deadline_s,
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
             # a MESMA funcao de postura do agente (`confirmacao_instancia.por_yolo` -> `postura_caixa.classificar_postura`,

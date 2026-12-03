@@ -75,7 +75,9 @@ from .tool_defs import (
 )
 from .vlm_client import VlmClient, VlmEncerraMissao
 from .waits import esperar
-from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector
+from .yolo_detector import (
+    YOLO_MODELO_PADRAO, DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector, descricao_detector,
+)
 
 
 def yaw_to_quaternion(yaw: float) -> Quaternion:
@@ -153,6 +155,8 @@ class V2RosTools:
     mission_id: str | None = None             # id da missao em curso (o agente/baseline o define; vai na evidencia, #92)
     _camera_info: dict[str, Any] | None = None  # intrinsecos EFETIVOS (ultimo /drone/camera/camera_info), #92
     _yolo_conf: float = YOLO_CONF_C01
+    _yolo_model: str = YOLO_MODELO_PADRAO
+    _detector_descricao: dict[str, Any] | None = None   # cache de `descricao_detector()` (#114)
     # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
     _state_recv_mono: float = 0.0
     _state_max_age_s: float = 5.0
@@ -220,7 +224,7 @@ class V2RosTools:
         self._yolo: YoloPersonDetector | None = None
         # Contador de setpoints trazidos para dentro dos limites (telemetria do gravador).
         self.setpoints_clamped = 0
-        self._yolo_model = os.environ.get("YOLO_MODEL", "yolov8n.pt")
+        self._yolo_model = os.environ.get("YOLO_MODEL", YOLO_MODELO_PADRAO)
         self._yolo_conf = float(os.environ.get("YOLO_CONF", str(YOLO_CONF_C01)))
         self._yolo_confirm_vlm = os.environ.get("YOLO_CONFIRM_VLM", "true").lower() in ("1", "true", "yes")
         self._yolo_save_evidence = os.environ.get("YOLO_SAVE_EVIDENCE", "true").lower() in ("1", "true", "yes")
@@ -747,6 +751,21 @@ class V2RosTools:
     def yolo_conf(self) -> float:
         """Limiar efetivo do YOLO (registrado em `started` e conferido pelo scorer)."""
         return self._yolo_conf
+
+    @property
+    def yolo_model(self) -> str:
+        """Pesos efetivos do YOLO (YOLO_MODEL): a unica leitura, usada em `started` e na amostragem do agente e do baseline."""
+        return self._yolo_model
+
+    def descricao_detector(self) -> dict[str, Any] | None:
+        """`config.detector` (#114) desta missao: o detector que `detect_person_in_frame`/`scan_for_people`/`search_for_target`
+        usam (pesos + sha256, imgsz, conf, NMS, dispositivo, versoes, treino). `None` em `vlm_only`: nenhum detector roda e
+        descrever um seria afirmar o que nao foi usado. Calculado uma vez (o hash dos pesos nao e relido)."""
+        if not politica_confirmacao(self._perception_mode, vlm_confirma=self._yolo_confirm_vlm).usa_yolo:
+            return None
+        if self._detector_descricao is None:
+            self._detector_descricao = descricao_detector(self._yolo_model, self._yolo_conf)
+        return self._detector_descricao
 
     @property
     def yolo_confirm_vlm(self) -> bool:

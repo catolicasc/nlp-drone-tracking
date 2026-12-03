@@ -102,7 +102,8 @@ class V2VlmAgentNode(Node):
             self._on_task,
             10,
         )
-        self._publish_status({"event": "ready", "model": self._vlm.model, "api_base": self._vlm.api_base, "perception_mode": self._tools.perception_mode})
+        self._publish_status({"event": "ready", "model": self._vlm.model, "api_base": self._vlm.api_base, "perception_mode": self._tools.perception_mode,
+                              "detector": self._tools.descricao_detector()})
         self.get_logger().info("V2 VLM agent aguardando tarefas em /v2/task")
 
     def _publish_status(self, payload: dict[str, Any]) -> None:
@@ -170,7 +171,7 @@ class V2VlmAgentNode(Node):
             "max_steps": int(self.get_parameter("max_steps").value),
             "image_max_age_s": self._tools.image_max_age_s,
             "setpoint_rate_hz": float(self.get_parameter("setpoint_rate_hz").value),
-            "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+            "yolo_model": self._tools.yolo_model,
             "yolo_conf": self._tools.yolo_conf,
             "vlm_model": self._vlm.model,
             "vlm_pool": self._vlm.describe(),
@@ -195,8 +196,9 @@ class V2VlmAgentNode(Node):
                     "max_alt_m": float(self.get_parameter("max_alt_m").value),
                     "max_radius_m": float(self.get_parameter("max_radius_m").value),
                 },
-                "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+                "yolo_model": self._tools.yolo_model,
                 "yolo_conf": self._tools.yolo_conf,
+                "detector": self._tools.descricao_detector(),   # `config.detector` (#114); None em vlm_only
                 "yolo_confirm_vlm": self._tools.yolo_confirm_vlm,
                 "mission_deadline_s": float(self.get_parameter("mission_deadline_s").value),
                 "search_timeout_sec": float(self.get_parameter("search_timeout_sec").value),

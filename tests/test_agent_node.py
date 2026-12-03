@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 pytest.importorskip("rclpy")
 pytest.importorskip("mavros_msgs")
 
+from test_detector_info import detector_exemplo  # noqa: E402
 from v2_vlm_drone import run_manifest as rm  # noqa: E402
 from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM, ERROS_TIPO, TOOL_DESCONHECIDA  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
@@ -76,6 +77,11 @@ class VlmFalso:
 class ToolsFalsas:
     perception_mode, yolo_conf, yolo_confirm_vlm, setpoints_clamped = "yolo_only", 0.5, False, 0
     image_max_age_s = 3.0
+    yolo_model = "yolov8n.pt"
+
+    @staticmethod
+    def descricao_detector():
+        return detector_exemplo()
 
     @staticmethod
     def amostragem_associacao():
@@ -492,6 +498,22 @@ def test_started_registra_a_amostragem_efetiva_e_o_manifest_a_leva_com_a_camera_
         t0_wall=1_000_000.0, t1_wall=1_000_000.0 + len(ev),
     )
     assert m["config"]["amostragem"] == {**am, "camera_hz": 15, "render_hz": 30}
+
+
+def test_started_leva_o_config_detector_das_tools_e_o_manifest_o_registra():
+    """#114: o agente publica em `started` o MESMO dict que as tools descrevem (fonte unica) e o manifest o grava em `config.detector`."""
+    node = _no(VlmFalso([chamada("complete_task", summary="ok", success=True)]), ToolsFalsas())
+    node._run_task("procure pessoas")
+    started = node.eventos[0]
+    assert started["detector"] == detector_exemplo() and started["yolo_model"] == "yolov8n.pt"
+    assert started["amostragem"]["yolo_model"] == "yolov8n.pt"
+    ev = [{**e, "_t": 1_000_000.0 + i} for i, e in enumerate(node.eventos)]
+    m = rm.build_manifest(
+        campanha="c", run="run_001_7", seed=7, condicao="yolo_only", eventos=ev, pose_rows=[], range_rows=[],
+        ground_truth={"seed": 7, "victims": [{"x": 5.0, "y": 4.0, "z": 0.3}], "people_static": [], "people_animated_count": 0},
+        config={}, commit_tracking="x", t0_wall=1_000_000.0, t1_wall=1_000_000.0 + len(ev),
+    )
+    assert m["config"]["detector"] == detector_exemplo()
 
 
 def test_mission_id_do_agente_vai_para_as_tools_e_para_a_evidencia():

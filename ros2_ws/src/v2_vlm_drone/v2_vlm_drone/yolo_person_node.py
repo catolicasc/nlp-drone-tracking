@@ -10,7 +10,9 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from .yolo_detector import DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector
+from .yolo_detector import (
+    YOLO_MODELO_PADRAO, DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector,
+)
 
 
 class YoloPersonNode(Node):
@@ -18,7 +20,7 @@ class YoloPersonNode(Node):
         super().__init__("v2_yolo_person_detector")
         self.declare_parameter("camera_topic", "/drone/camera/image_raw")
         self.declare_parameter("detections_topic", "/v2/yolo/detections")
-        self.declare_parameter("model", os.environ.get("YOLO_MODEL", "yolov8n.pt"))
+        self.declare_parameter("model", os.environ.get("YOLO_MODEL", YOLO_MODELO_PADRAO))
         self.declare_parameter("conf", float(os.environ.get("YOLO_CONF", "0.35")))
 
         try:
@@ -41,7 +43,8 @@ class YoloPersonNode(Node):
             self._on_image,
             10,
         )
-        self.get_logger().info("YOLO person detector ativo")
+        # o no avulso nao publica em /v2/status: a descricao do detector (#114, a MESMA do agente) vai ao log da run
+        self.get_logger().info("YOLO person detector ativo: " + json.dumps(self._detector.descricao(), ensure_ascii=False))
 
     def _on_image(self, msg: Image) -> None:
         try:

@@ -51,7 +51,14 @@ class FakeTools:
     """Tools do baseline com roteiro: `voo` lista (ok, motivo, categoria) por chamada de _safety_status."""
 
     yolo_conf = 0.5
+    yolo_model = "yolov8n.pt"
     setpoints_clamped = 0
+
+    @staticmethod
+    def descricao_detector():
+        from test_detector_info import detector_exemplo
+
+        return detector_exemplo()
 
     @staticmethod
     def amostragem_associacao():
@@ -354,6 +361,25 @@ def test_timeout_sem_assinante_avisa_segue_e_marca_o_started(monkeypatch):
     node.run()
     started = next(e for e in node.eventos if e["event"] == "started")
     assert started["sem_assinante_status"] is True
+
+
+def test_ready_e_started_levam_o_config_detector_das_tools(monkeypatch):
+    """#114: o baseline publica o MESMO `config.detector` das tools (fonte unica, o mesmo do agente) em ready e started e o
+    manifest o grava; `yolo_model` vem da mesma leitura das tools."""
+    from test_detector_info import detector_exemplo
+
+    node, _, _ = _node_pub(k=0)
+    eventos = []
+    node._publish = eventos.append
+    node._anunciar_ready()
+    assert eventos[0]["event"] == "ready" and eventos[0]["detector"] == detector_exemplo()
+    node._tools.start_mission = lambda *_a, **_k: None
+    node.eventos = []
+    node._publish = lambda p: node.eventos.append(p)
+    node.run()
+    started = next(e for e in node.eventos if e["event"] == "started")
+    assert started["detector"] == detector_exemplo() and started["yolo_model"] == "yolov8n.pt"
+    assert _manifest(node)["config"]["detector"] == detector_exemplo()
 
 
 def test_started_nao_leva_o_campo_quando_ha_assinante():

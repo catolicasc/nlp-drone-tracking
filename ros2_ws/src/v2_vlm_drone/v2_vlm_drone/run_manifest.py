@@ -526,6 +526,17 @@ def _campo_amostragem(config: dict[str, Any], started: dict[str, Any]) -> dict[s
     return {"amostragem": am} if am else {}
 
 
+def _campo_detector(config: dict[str, Any], started: dict[str, Any]) -> dict[str, Any]:
+    """`config.detector` (ADITIVO, #114): o detector que a run usou (`detector_info.DETECTOR_CAMPOS`: pesos, `sha256`, imgsz, conf,
+    NMS, tiling, dispositivo, versoes, treino). O evento `started` do agente/baseline vence; sem ele vale o `config.detector` de um
+    manifest anterior (a reconstrucao preserva); sem nenhum dos dois (run anterior a #114, ou `vlm_only`, que nao usa detector)
+    o campo e `null`. O builder so repassa: a validade dos campos e do agregador (`--validar`)."""
+    d = started.get("detector")
+    if d is None:
+        d = config.get("detector")
+    return {"detector": d if isinstance(d, dict) else None}
+
+
 def campos_de_validade(config: dict[str, Any], gt_problema: str, yolo_conf_min: float | None) -> dict[str, Any]:
     """Decisoes de validade tomadas ANTES do builder e que o disco nao guarda (#66, achado 1 do guardiao):
     `config.ground_truth.problema` (str, `""` se o GT valeu; texto que vira o motivo `ground_truth: ...`) e
@@ -1066,6 +1077,7 @@ def build_manifest(
             "yolo_confirm_vlm": started.get("yolo_confirm_vlm"),
             "limites": config.get("limites") or started.get("limits") or {},
             **_campo_amostragem(config, started),
+            **_campo_detector(config, started),
             "max_steps": max_steps,
             "perception_mode": perception_mode,
             "orcamento_s": orcamento_s,
