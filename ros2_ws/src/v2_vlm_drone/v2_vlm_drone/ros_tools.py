@@ -14,14 +14,14 @@ from mavros_msgs.msg import State, StatusText
 from mavros_msgs.srv import CommandBool, SetMode
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import BatteryState, Image
+from sensor_msgs.msg import BatteryState, CameraInfo, Image
 
 try:  # /clock so existe quando o Isaac/PX4 publica tempo de simulacao
     from rosgraph_msgs.msg import Clock
 except ImportError:  # pragma: no cover
     Clock = None
 
-from .evidence import save_search_evidence
+from .evidence import intrinsecos_de_camera_info, save_search_evidence
 from .frame_pose import FrameRegistro, PoseBuffer
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
@@ -101,6 +101,8 @@ class V2RosTools:
     # historico de poses medidas por instante de recepcao: a pose de um frame e a mais proxima NAO posterior a ele (C5)
     _pose_hist: PoseBuffer | None = None
     _frame_pose_max_age_s: float = 1.0
+    mission_id: str | None = None             # id da missao em curso (o agente/baseline o define; vai na evidencia, #92)
+    _camera_info: dict[str, Any] | None = None  # intrinsecos EFETIVOS (ultimo /drone/camera/camera_info), #92
     _yolo_conf: float = YOLO_CONF_C01
     # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
     _state_recv_mono: float = 0.0
@@ -182,6 +184,7 @@ class V2RosTools:
         node.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, qos_best_effort)
         node.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_best_effort)
         node.create_subscription(Image, "/drone/camera/image_raw", self._on_image, 10)
+        node.create_subscription(CameraInfo, "/drone/camera/camera_info", self._on_camera_info, 10)
         node.create_subscription(BatteryState, "/mavros/battery", self._on_battery, 10)
         if Clock is not None:
             node.create_subscription(Clock, "/clock", self._on_clock, 10)
@@ -319,7 +322,9 @@ class V2RosTools:
         self._pose_recv_wall = time.monotonic()
         yaw = yaw_from_quaternion(msg.pose.orientation)
         if self._pose_hist is not None:
-            self._pose_hist.add(self._pose_recv_wall, msg.pose.position.x, msg.pose.position.y, msg.pose.position.z, yaw)
+            q = msg.pose.orientation
+            self._pose_hist.add(self._pose_recv_wall, msg.pose.position.x, msg.pose.position.y, msg.pose.position.z, yaw,
+                                (q.x, q.y, q.z, q.w))
         self._memory.set_home(
             x=float(msg.pose.position.x),
             y=float(msg.pose.position.y),
@@ -339,6 +344,9 @@ class V2RosTools:
         """Imagem do ultimo frame; derivada de `_frame_reg` (unico estado do frame, #61)."""
         reg = self._frame_reg
         return reg.image if reg is not None else None
+
+    def _on_camera_info(self, msg: CameraInfo) -> None:
+        self._camera_info = intrinsecos_de_camera_info(msg)
 
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()
@@ -532,11 +540,14 @@ class V2RosTools:
             return None, motivo
         if not all(math.isfinite(v) for v in (amostra.x, amostra.y, amostra.z)):
             return None, "pose nao finita"
-        return {
+        pose = {
             "x": amostra.x, "y": amostra.y, "z": amostra.z,
             "yaw_deg": round(math.degrees(amostra.yaw), 1),
             "idade_s": round(max(t_frame - amostra.t, 0.0), 3),   # atraso da pose em relacao ao frame
-        }, ""
+        }
+        if amostra.quat is not None:
+            pose["quat_xyzw"] = list(amostra.quat)  # orientacao 6-DoF (ENU) do mesmo instante, para a evidencia (#92)
+        return pose, ""
 
     def _pose_metadata(self, pose: dict[str, Any] | None, motivo: str = "") -> dict[str, Any]:
         """`pose` so quando medida; sem pose `pose=None` e `pose_medida=False` (setpoint != posicao)."""
@@ -754,7 +765,10 @@ class V2RosTools:
         image = getattr(self, "_analyzed_image", None) or self._last_image
         if not self._yolo_save_evidence or image is None:
             return None
-        return save_search_evidence(image, metadata, base_dir=self._evidence_dir, label=label)
+        return save_search_evidence(
+            image, metadata, base_dir=self._evidence_dir, label=label,
+            mission_id=self.mission_id, intrinsecos=self._camera_info,
+        )
 
     def _inspect_image(self, question: str, image: Image | None = None) -> dict[str, Any]:
         if self._perception_mode == "yolo_only":  # defesa em profundidade, alem do dispatcher

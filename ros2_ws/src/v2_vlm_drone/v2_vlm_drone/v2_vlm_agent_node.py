@@ -162,6 +162,7 @@ class V2VlmAgentNode(Node):
 
     def _run_task(self, task: str) -> None:
         self._mission_id = uuid.uuid4().hex[:12]
+        self._tools.mission_id = self._mission_id  # vai no JSON da evidencia (#92)
         self._tools.reset_task()
         self._memory.reset_for_task(task)
         self._publish_status(

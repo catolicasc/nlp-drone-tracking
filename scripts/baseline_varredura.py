@@ -173,6 +173,7 @@ class BaselineVarredura(Node):
     def run(self) -> int:
         a = self._a
         self._mission_id = uuid.uuid4().hex[:12]
+        self._tools.mission_id = self._mission_id  # vai no JSON da evidencia (#92)
         self._memory.reset_for_task(a.task)
         self._publish({
             "event": "started", "task": a.task, "model": "none",
