@@ -87,6 +87,8 @@ class V2RosTools:
         self._abort_requested = False
         self._abort_reason: str = ""
         self._yolo: YoloPersonDetector | None = None
+        # Contador de setpoints trazidos para dentro dos limites (telemetria do gravador).
+        self.setpoints_clamped = 0
         self._yolo_model = os.environ.get("YOLO_MODEL", "yolov8n.pt")
         self._yolo_conf = float(os.environ.get("YOLO_CONF", "0.35"))
         self._yolo_confirm_vlm = os.environ.get("YOLO_CONFIRM_VLM", "true").lower() in ("1", "true", "yes")
@@ -254,11 +256,16 @@ class V2RosTools:
         dx = x - hx
         dy = y - hy
         dist = math.hypot(dx, dy)
+        clamped = False
         if dist > self._max_radius_m:
             scale = self._max_radius_m / max(dist, 1e-9)
             x = hx + dx * scale
             y = hy + dy * scale
-        return x, y, clamp(z, self._min_alt_m, self._max_alt_m)
+            clamped = True
+        zc = clamp(z, self._min_alt_m, self._max_alt_m)
+        if clamped or zc != z:
+            self.setpoints_clamped += 1
+        return x, y, zc
 
     def _diagnostics(self) -> dict[str, Any]:
         return {

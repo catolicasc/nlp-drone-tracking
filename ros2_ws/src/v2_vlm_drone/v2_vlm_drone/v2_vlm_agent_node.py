@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from typing import Any
 
@@ -103,7 +104,24 @@ class V2VlmAgentNode(Node):
     def _run_task(self, task: str) -> None:
         self._tools.reset_task()
         self._memory.reset_for_task(task)
-        self._publish_status({"event": "started", "task": task})
+        self._publish_status(
+            {
+                "event": "started",
+                "task": task,
+                "model": self._vlm.model,
+                "max_steps": int(self.get_parameter("max_steps").value),
+                "limits": {
+                    "min_alt_m": float(self.get_parameter("min_alt_m").value),
+                    "max_alt_m": float(self.get_parameter("max_alt_m").value),
+                    "max_radius_m": float(self.get_parameter("max_radius_m").value),
+                },
+                "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
+                "perception_mode": os.environ.get("PERCEPTION_MODE", "hybrid"),
+            }
+        )
+        self._vlm.calls = 0
+        self._vlm.latencies_ms = []
+        self._tools.setpoints_clamped = 0
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -165,11 +183,11 @@ class V2VlmAgentNode(Node):
                             }
                         )
                     if self._tools.task_done:
-                        self._publish_status({"event": "finished", **(self._tools.task_result or {})})
+                        self._finish({"event": "finished", **(self._tools.task_result or {})})
                         return
 
             if not self._tools.task_done:
-                self._publish_status(
+                self._finish(
                     {
                         "event": "finished",
                         "success": False,
@@ -177,10 +195,22 @@ class V2VlmAgentNode(Node):
                     }
                 )
         except Exception as exc:  # noqa: BLE001
-            self._publish_status({"event": "error", "success": False, "error": str(exc)})
+            self._finish({"event": "error", "success": False, "error": str(exc)})
         finally:
             with self._lock:
                 self._busy = False
+
+    def _finish(self, payload: dict[str, Any]) -> None:
+        """Publica as estatisticas da missao (consumidas pelo v2_run_recorder) e o evento final."""
+        self._publish_status(
+            {
+                "event": "mission_stats",
+                "vlm_calls": int(getattr(self._vlm, "calls", 0)),
+                "vlm_latencies_ms": list(getattr(self._vlm, "latencies_ms", [])),
+                "setpoints_clamped": int(getattr(self._tools, "setpoints_clamped", 0)),
+            }
+        )
+        self._publish_status(payload)
 
     @staticmethod
     def _tools_not_supported(exc: VlmClientError) -> bool:

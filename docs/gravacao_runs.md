@@ -1,0 +1,55 @@
+# Gravação de execuções (`runs/<campanha>/run_NNN_<seed>/`)
+
+Cada missão do agente vira um diretório com evidência persistida, no schema de
+`.zcode/skills/experimentos/references/manifest-schema.md` (repositório pai).
+É a base das campanhas experimentais (protocolo c01) e do `agregar_runs.py`.
+
+## Componentes
+
+| Peça | Onde | Papel |
+| --- | --- | --- |
+| `v2_run_recorder` | `ros2_ws/src/v2_vlm_drone/v2_vlm_drone/v2_run_recorder.py` | Nó observador: assina `/v2/status`, `/mavros/local_position/pose`, `/drone/range_down` e `/clock` (se houver). Abre o run no evento `started`, fecha em `finished`/`error`. |
+| `run_manifest.py` | mesmo pacote | Lógica pura (sem ROS) que monta o `manifest.json`; testada em `tests/test_run_manifest.py`. |
+| ground truth | `apps/isaac_app/standalone/main.py` → `runs/ground_truth/ground_truth_<seed>.json` | Posições reais das vítimas (`/World/Victims/*`) e das pessoas estáticas, gravadas ao montar o cenário. Pessoas animadas (IRA) só entram como contagem. |
+| instrumentação do agente | `vlm_client.py` (chamadas/latências), `ros_tools.py` (`setpoints_clamped`), `v2_vlm_agent_node.py` (`started` com limites/modelo; `mission_stats` antes de `finished`) | Telemetria que o manifest consome. |
+| `scripts/v2_recorder.sh` | — | Launcher: `./scripts/v2_recorder.sh <campanha> <seed> <condicao>`. |
+
+## Fluxo de uma execução
+
+1. Isaac sobe com `people.victims.seed = S` (deslizamento) ou `people.seed = S`
+   (plano) → grava `runs/ground_truth/ground_truth_S.json`.
+2. PX4 → MAVROS → `./scripts/v2_recorder.sh c01_percepcao_hibrida S hibrido`.
+3. `./scripts/v2_agent.sh` e a tarefa em `/v2/task`.
+4. Ao `finished`/`error`: `runs/c01_percepcao_hibrida/run_NNN_S/` com
+   `manifest.json`, `pose.csv` (5 Hz), `range_down.csv`, `status.log`
+   (todos os eventos de `/v2/status`, um JSON por linha).
+5. Validar: `python3 ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c01_percepcao_hibrida --validar`.
+
+## O que o manifest decide
+
+- **`resultado.sucesso`** segue o critério do protocolo c01: alguma confirmação
+  positiva (`search_for_target`/`scan_for_people`/`detect_person_in_frame`
+  com `found=true`) com o drone a ≤ `fp_raio_m` (15 m) de uma pessoa real
+  **e** término por `complete_task`. `sucesso_agente` guarda o que o VLM
+  declarou, para medir a divergência.
+- **Falso positivo** = confirmação a > 15 m de qualquer pessoa do ground
+  truth. Sem ground truth, `sem_ground_truth` conta e o sucesso cai no
+  critério do agente (marcado em `criterio`).
+- **`termino`**: `complete_task` | `land_seguranca` (safe_abort) |
+  `timeout_passos` | `sem_tool_call` | `timeout_tempo` | `erro`.
+- **Tempo**: parede sempre; se `/clock` publica, `t_missao_s` e
+  `t_primeira_deteccao_s` passam a tempo de simulação e `config.sim_rate`
+  registra a razão sim/parede.
+- **Segurança**: `agl_min_m` do range (ignora leituras < 0,3 m, antes da
+  decolagem); `setpoints_clampados` (limites aplicados por projeção);
+  `obst_min_m`/`colisoes` ficam `null` até o guard de obstáculos (RF-20).
+
+## Limitações conhecidas
+
+- A posição usada no erro é a **do drone** no momento da confirmação, não a
+  da pessoa na imagem (sem estimativa de profundidade na tool). O raio de
+  15 m cobre o alcance útil da câmera a 25° de pitch.
+- Uma execução por missão: um segundo `started` sem `finished` fecha o
+  anterior como `erro`.
+- O recorder encerrado (Ctrl-C) com run aberto grava manifest parcial com
+  `valida=false`.

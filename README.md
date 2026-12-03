@@ -19,6 +19,7 @@ docs/v2_quickstart.md
 ```
 
 Fluxo principal (Linux nativo ou WSL2 — ver `docs/setup-windows-wsl.md`):
+- `docs/gravacao_runs.md`: gravação de execuções (`v2_run_recorder`, `manifest.json`, ground truth das pessoas) para as campanhas experimentais.
 
 ```bash
 ./scripts/v2_start_sim.sh        # Isaac Sim + Pegasus (no WSL, despacha para o Windows)

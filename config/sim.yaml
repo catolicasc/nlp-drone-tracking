@@ -16,6 +16,10 @@ world:
   # a 1/10 anda ~0,9x. A câmera não publica acima disso. 0 = padrão do Isaac.
   render_hz: 0
   render_hz_gui: 20
+  # Diretório do ground_truth_<seed>.json (posições reais das pessoas, lido
+  # pelo v2_run_recorder). Vazio = runs/ground_truth; env V2_GROUND_TRUTH_DIR
+  # tem precedência.
+  ground_truth_dir: ""
   # Enquadramento inicial do viewport da GUI (m, frame do mundo); o drone
   # nasce na origem. Vazio/ausente = câmera padrão do Isaac.
   viewport:
@@ -140,6 +144,9 @@ sensors:
 
 people:
   count: 10
+  # Seed das pessoas estáticas (cenário plano; animated=false). Ausente = aleatório.
+  # No cenário de deslizamento a seed que identifica a execução é victims.seed.
+  seed: 7
   # Evita pessoas nascendo sobrepostas dentro da área de ±20 m
   min_distance_m: 2.0
   # true: pessoas ANDANDO via IRA (isaacsim.replicator.agent, rotina wander;

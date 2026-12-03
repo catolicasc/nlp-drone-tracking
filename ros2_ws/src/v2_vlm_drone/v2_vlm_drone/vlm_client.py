@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import os
 import urllib.error
 import urllib.request
@@ -26,6 +27,10 @@ class VlmConfig:
 
 class VlmClient:
     def __init__(self, config: VlmConfig) -> None:
+        # Telemetria para o gravador de execucoes (v2_run_recorder): numero de
+        # chamadas e latencia de parede (ms) de cada chat completion.
+        self.calls = 0
+        self.latencies_ms: list[float] = []
         self.config = config
 
     @classmethod
@@ -109,9 +114,13 @@ class VlmClient:
             },
             method="POST",
         )
+        t0 = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=self.config.timeout_sec) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                data = json.loads(resp.read().decode("utf-8"))
+            self.calls += 1
+            self.latencies_ms.append(round((time.monotonic() - t0) * 1000.0, 1))
+            return data
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             raise VlmClientError(f"VLM HTTP {exc.code}: {detail}") from exc

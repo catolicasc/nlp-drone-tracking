@@ -355,6 +355,17 @@ class OracleVisionApp:
             return None
 
     def _setup_people(self) -> None:
+        self._victim_positions: list[tuple[float, float, float]] = []
+        self._static_people_positions: list[tuple[float, float, float]] = []
+        people_seed = (self.config.get("people", {}) or {}).get("seed")
+        if people_seed is not None:
+            random.seed(int(people_seed))  # pessoas estaticas reproduziveis por seed
+        try:
+            self._setup_people_impl()
+        finally:
+            self._write_ground_truth()
+
+    def _setup_people_impl(self) -> None:
         self._setup_victims()
         if _IRA_PEOPLE_LOADED:
             print("Pessoas animadas (IRA) já carregadas no setup do stage; spawn estático ignorado.")
@@ -437,8 +448,52 @@ class OracleVisionApp:
             for i, p in enumerate(positions, start=1)
         ]
         n = spawn_people(assets_root, specs)
+        self._victim_positions = list(positions)
         zs = ", ".join(f"({x:.0f},{y:.0f},{z:.1f})" for x, y, z in positions)
         print(f"[victims] {n} vítimas estáticas em {len(zones)} zona(s): {zs}")
+
+    def _write_ground_truth(self) -> None:
+        """runs/ground_truth/ground_truth_<seed>.json: posicoes reais das pessoas.
+
+        Lido pelo v2_run_recorder para medir erro de posicao e falsos positivos
+        (criterio do protocolo c01: confirmacao a <= 15 m de uma pessoa real).
+        seed = people.victims.seed (cenario de deslizamento) ou people.seed (plano).
+        Pessoas animadas (IRA) nao tem posicao fixa: so a contagem e registrada.
+        Diretorio: V2_GROUND_TRUTH_DIR ou world.ground_truth_dir ou runs/ground_truth.
+        """
+        import json
+        import os
+        from datetime import datetime, timezone
+
+        people_cfg = self.config.get("people", {}) or {}
+        world_cfg = self.config.get("world", {}) or {}
+        vic = people_cfg.get("victims") or {}
+        seed = vic.get("seed") if self._victim_positions else people_cfg.get("seed", vic.get("seed", 0))
+        out_dir = Path(os.environ.get("V2_GROUND_TRUTH_DIR") or world_cfg.get("ground_truth_dir") or (_PROJECT_ROOT / "runs" / "ground_truth"))
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "schema": 1,
+                "seed": int(seed or 0),
+                "gerado_em": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+                "terrain": str(world_cfg.get("terrain", "")),
+                "frame": "mundo do Isaac (= frame local do PX4 com o drone na origem)",
+                "victims": [
+                    {"prim": f"/World/Victims/victim_{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)}
+                    for i, (x, y, z) in enumerate(self._victim_positions, start=1)
+                ],
+                "people_static": [
+                    {"prim": f"/World/People/person_{i}", "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)}
+                    for i, (x, y, z) in enumerate(self._static_people_positions, start=1)
+                ],
+                "people_animated_count": int(people_cfg.get("count", 0) or 0) if bool(people_cfg.get("animated", False)) else 0,
+                "drone_spawn": list((self.config.get("drones") or [{}])[0].get("position", [0.0, 0.0, 0.0])),
+            }
+            path = out_dir / f"ground_truth_{int(seed or 0)}.json"
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"[ground_truth] {len(payload['victims'])} vitimas + {len(payload['people_static'])} pessoas estaticas -> {path}")
+        except Exception as exc:  # noqa: BLE001 - nunca derruba o simulador por causa do log
+            print(f"[ground_truth] falha ao gravar: {exc}")
 
     def _spawn_random_people(
         self,
@@ -497,6 +552,7 @@ class OracleVisionApp:
             for i, p in enumerate(positions, start=1)
         ]
         n = spawn_people(assets_root, specs)
+        self._static_people_positions = list(positions)
         if min_d_requested > 0.0 and min_d < min_d_requested:
             print(f"{n} pessoas adicionadas. (min_distance relaxada: {min_d_requested:.2f} -> {min_d:.2f} m)")
         else:
