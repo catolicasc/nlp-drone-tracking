@@ -799,6 +799,12 @@ continua sendo o de `status_events.py`).
   (`cena_dinamica.classificar_prim`), e a identidade do pedestre é a instância `<raiz>/<grupo>/<grupo>_<i>` (a mesma
   de `/people/poses` e do `pedestrians_spawn` do GT). Só bbox (sem `instance_segmentation`): nenhuma métrica do
   protocolo usa a máscara, que custaria um AOV a mais por quadro.
+- **Render product explícito (#105).** O anotador não anexa ao "primeiro render product da câmera": lê o caminho que o
+  próprio grafo da câmera declara (`/Graph/ROS_Camera/RenderProduct.outputs:renderProductPath`, o produto que alimenta o
+  `ROS2CameraHelper` do `image_raw`) e o valida contra o stage (`cena_dinamica.escolher_render_product`, puro e testado):
+  tem de apontar para o prim da câmera e ter a **resolução de `sensors.camera.width/height` (960×540)**; produto inexistente,
+  de outra câmera, ambíguo ou de outra resolução desliga o anotador com o motivo no log (`[instancias] ERRO: ...`) em vez de
+  publicar caixas em outra escala. Resolvido no smoke (#105): `/Render/OmniverseKit/HydraTextures/Replicator`, 960×540.
 - **Tipo da mensagem: `vision_msgs/Detection2DArray`** (não JSON em `std_msgs/String`): o carimbo vai no `header`
   tipado, `ros2 topic echo`/rosbag enxergam o tipo e é o formato do ecossistema. Não se usou o
   `ROS2CameraHelper type=bbox_2d_tight` nativo porque ele não leva o prim (só o id semântico numérico, exigindo um

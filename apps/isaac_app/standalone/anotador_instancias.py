@@ -1,7 +1,8 @@
 """Anotador de instancias da camera do drone (issue #93, epico #91): GT por instancia para o protocolo c02.
 
-`bounding_box_2d_tight` do Replicator anexado ao render product que JA existe para o `image_raw` (grafo
-`/Graph/ROS_Camera`; nenhum 2o render da cena), com semantica `class` por prim (vitima / pedestre / pessoa estatica),
+`bounding_box_2d_tight` do Replicator anexado ao render product que JA existe para o `image_raw` (o que o grafo
+`/Graph/ROS_Camera` declara em `RenderProduct.outputs:renderProductPath`, validado contra o stage: aponta para a camera
+e tem a resolucao de `sensors.camera.width/height`; nenhum 2o render da cena, #105), com semantica `class` por prim (vitima / pedestre / pessoa estatica),
 publicado em `/drone/camera/instances` como `vision_msgs/Detection2DArray`:
 
     header.stamp, header.frame_id  = os do image_raw do mesmo quadro (tempo de SIMULACAO, frame da camera)
@@ -49,26 +50,53 @@ def rotular_cena(prims_por_classe: dict[str, list[str]]) -> dict[str, int]:
     return contagem
 
 
-def _render_product_da_camera(camera_prim: str) -> str | None:
-    """Caminho do render product (`UsdRender.Product`) cuja camera e `camera_prim` (o do grafo ROS da camera);
-    None enquanto o grafo nao avaliou (o produto e criado no 1o tick)."""
+def _candidatos_render_product() -> list[dict[str, Any]]:
+    """Todos os `UsdRender.Product` do stage: `{path, cameras, resolucao}` (a decisao e `cd.escolher_render_product`)."""
     import omni.usd
     from pxr import UsdRender
 
+    out = []
     for prim in omni.usd.get_context().get_stage().Traverse():
-        if prim.GetTypeName() == "RenderProduct":
-            alvos = UsdRender.Product(prim).GetCameraRel().GetTargets()
-            if any(str(a) == camera_prim for a in alvos):
-                return str(prim.GetPath())
-    return None
+        if prim.GetTypeName() != "RenderProduct":
+            continue
+        produto = UsdRender.Product(prim)
+        res = produto.GetResolutionAttr().Get()
+        out.append({"path": str(prim.GetPath()), "cameras": [str(a) for a in produto.GetCameraRel().GetTargets()],
+                    "resolucao": (int(res[0]), int(res[1])) if res is not None else None})
+    return out
+
+
+def _render_product_declarado(graph_path: str) -> str | None:
+    """Caminho que o proprio grafo da camera declara (`<grafo>/RenderProduct.outputs:renderProductPath`, o produto que
+    alimenta o `ROS2CameraHelper` do `image_raw`); None enquanto o grafo nao avaliou (o produto nasce no 1o tick)."""
+    import omni.graph.core as og
+
+    try:
+        valor = og.Controller.attribute(f"{graph_path}/RenderProduct.outputs:renderProductPath").get()
+    except Exception:  # noqa: BLE001 - grafo/atributo ainda inexistente
+        return None
+    return str(valor) if valor else None
+
+
+def _render_product_da_camera(camera_prim: str, graph_path: str, resolucao: tuple[int, int]) -> str | None:
+    """Render product RGB EXPLICITO da camera (#105): o declarado pelo grafo ROS da camera, validado contra o stage
+    (aponta para `camera_prim` e tem a resolucao do `image_raw`). None = ainda nao existe (tenta no proximo quadro);
+    `cd.RenderProductErro` = existe mas e ambiguo ou tem outra resolucao (o anotador se desliga com o motivo)."""
+    declarado = _render_product_declarado(graph_path)
+    if declarado is None:
+        return None
+    return cd.escolher_render_product(_candidatos_render_product(), camera_prim, resolucao, preferido=declarado)
 
 
 class AnotadorInstancias:
     """Cria o annotator na 1a oportunidade e publica a cada `hz` (tempo de simulacao) no callback de render."""
 
     def __init__(self, camera_prim: str, *, frame_id: str, topic: str, hz: float,
-                 raiz_pedestres: str = cd.RAIZ_PEDESTRES_PADRAO) -> None:
+                 raiz_pedestres: str = cd.RAIZ_PEDESTRES_PADRAO, graph_path: str = "/Graph/ROS_Camera",
+                 resolucao: tuple[int, int] = (960, 540)) -> None:
         self._camera = camera_prim
+        self._graph_path = graph_path
+        self._resolucao = (int(resolucao[0]), int(resolucao[1]))
         self._frame_id = frame_id
         self._topic = topic
         self._hz = float(hz)
@@ -90,7 +118,12 @@ class AnotadorInstancias:
         if self._annotator is not None:
             return True
         self._tentativas += 1
-        rp = _render_product_da_camera(self._camera)
+        try:
+            rp = _render_product_da_camera(self._camera, self._graph_path, self._resolucao)
+        except cd.RenderProductErro as exc:
+            print(f"[instancias] ERRO: {exc}; {self._topic} NAO sera publicado", flush=True)
+            self._desligado = True
+            return False
         if rp is None:
             if self._tentativas in (300, 3000):   # ~10 s / ~100 s de quadros sem o grafo da camera
                 print(f"[instancias] AVISO: render product da camera {self._camera} ainda nao existe "
@@ -182,4 +215,6 @@ def setup_instancias(config: dict, camera_prim: str, *,
         return None
     topic = cd.topico_instancias(config)    # a MESMA regra que o gravador e o verificador usam para assinar (#104)
     return AnotadorInstancias(camera_prim, frame_id=str(cam.get("frame_id", "drone_camera")), topic=topic,
-                              hz=float(cfg.get("hz", cd.INSTANCIAS_HZ_PADRAO)), raiz_pedestres=raiz_pedestres)
+                              hz=float(cfg.get("hz", cd.INSTANCIAS_HZ_PADRAO)), raiz_pedestres=raiz_pedestres,
+                              graph_path=str(cam.get("graph_path", "/Graph/ROS_Camera")),
+                              resolucao=(int(cam.get("width", 1280)), int(cam.get("height", 720))))
