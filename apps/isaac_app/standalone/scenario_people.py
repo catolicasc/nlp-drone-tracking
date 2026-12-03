@@ -33,19 +33,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-GROUND_TRUTH_SCHEMA = 2
-
-
-def _gt_mod():
-    """`v2_vlm_drone.ground_truth` (fonte UNICA das seeds, issue #54 item 5): o main.py ja o importa; nos
-    testes o caminho do pacote e acrescentado a partir da raiz do repositorio."""
-    try:
-        from v2_vlm_drone import ground_truth as g
-    except ImportError:
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ros2_ws" / "src" / "v2_vlm_drone"))
-        from v2_vlm_drone import ground_truth as g
-    return g
+# Contrato unico das seeds (issue #54 item 5; R2 do guard permite so contratos). O main.py poe o pacote no
+# sys.path antes de importar este modulo; os testes, o tests/conftest.py.
+from v2_vlm_drone import ground_truth as _gt
 
 CHARACTERS_PREFIX = "People/Characters/"
 
@@ -256,12 +246,13 @@ def sample_zone_points(
 
     As zonas sao percorridas em rodizio (cada zona recebe gente) e, se o rodizio
     nao fechar (zona pequena, filtro de z), ao acaso. Os filtros z_min/z_max so
-    valem com heightmap (descartam o topo do bloco). Com heightmap, ponto sobre celula sem altura
+    valem com heightmap (descartam o topo do bloco) e comparam o z JA arredondado por `decimals`. Com heightmap, ponto sobre celula sem altura
     valida (buraco ou fora da grade) e REJEITADO, nunca resolvido por `default_z` (que so vale sem
     heightmap). Deterministico para o mesmo rng. `avisos` recebe uma linha por zona com rejeicoes por
-    heightmap invalido e uma se faltaram pontos. `decimals` (issue #54, item 7): arredonda x/y (e z) ANTES de
-    validar, para que o ponto enviado ao IRA e o validado sejam o mesmo (um x=0,997 valido que vira 1,00
-    pode cair na celula invalida do buraco ao lado); pontos que saem da zona ao arredondar sao rejeitados.
+    heightmap invalido e uma se faltaram pontos. `decimals` (issue #54, item 7): arredonda x, y e z ANTES de
+    validar (zona, celula do heightmap e filtros z_min/z_max), para que o ponto enviado ao IRA e o validado
+    sejam o mesmo (um x=0,997 valido que vira 1,00 pode cair na celula invalida do buraco ao lado; um z=1,504
+    que vira 1,50 passa de z_max=1,50); pontos que saem da zona ao arredondar sao rejeitados.
     """
     zs = _valid_zones(zones)
     if n <= 0 or not zs:
@@ -286,11 +277,13 @@ def sample_zone_points(
         if z is None:  # heightmap sem altura valida neste ponto
             sem_altura[zone["name"]] = sem_altura.get(zone["name"], 0) + 1
             continue
+        if decimals is not None:
+            z = round(z, decimals)  # valida o z FINAL (o enviado ao IRA), como x/y acima
         if hm is not None and z_min is not None and z < z_min:
             continue
         if hm is not None and z_max is not None and z > z_max:
             continue
-        pts.append(ZonePoint(x, y, round(z, decimals) if decimals is not None else z, zone["name"]))
+        pts.append(ZonePoint(x, y, z, zone["name"]))
         taken.append((x, y))
     if avisos is not None:
         for nome, k in sem_altura.items():
@@ -374,7 +367,7 @@ def plan_pedestrians(people_cfg: dict, hm: dict | None) -> PedestrianPlan:
     zones = _valid_zones(people_cfg.get("spawn_zones"))
     if count <= 0 or not zones:
         return plan
-    rng = random.Random(_gt_mod().seed_pedestres_plano(people_cfg))
+    rng = random.Random(_gt.seed_pedestres_plano(people_cfg))
     pts = sample_zone_points(zones, count, rng, hm,
                              min_distance_m=float(people_cfg.get("min_distance_m", 2.0)),
                              default_z=float(people_cfg.get("z", 0.0)), avisos=plan.avisos,
@@ -434,19 +427,19 @@ class PedestrianCensus:
         return self.efetivos < self.pedidos
 
 
-def census_pedestrians(pedidos: int, tem_personagem: Callable[[str], Any], *, group: str = IRA_GROUP_NAME,
+def census_pedestrians(pedidos: int, rig_de: Callable[[str], str | None], *, group: str = IRA_GROUP_NAME,
                        root: str = IRA_CHARACTERS_ROOT) -> PedestrianCensus:
     """Conta por IDENTIDADE (`<grupo>_i`) as instancias cujo prim tem um `UsdSkel.Root` (rig valido).
-    `tem_personagem(prim_path)` e a consulta ao stage (main.py): devolve falso, verdadeiro (o rig e a propria
-    instancia) ou o CAMINHO do rig (o `UsdSkel.Root` descendente, que o Fabric desloca). O censo guarda os dois
-    caminhos e o nome do grupo; o resto do codigo usa estes caminhos, nunca o padrao reconstruido (issue #54)."""
+    `rig_de(prim_path)` e a consulta ao stage (main.py): devolve o CAMINHO do rig (o `UsdSkel.Root`, a propria
+    instancia ou um descendente, que o Fabric desloca) ou None se a instancia nao tem rig. O censo guarda os
+    dois caminhos e o nome do grupo; o resto do codigo usa estes caminhos, nunca o padrao reconstruido (issue #54)."""
     censo = PedestrianCensus(pedidos=max(int(pedidos), 0), group=group, root=root)
     for i0 in range(censo.pedidos):
         caminho = pedestrian_prim_path(i0, group, root)
-        rig = tem_personagem(caminho)
+        rig = rig_de(caminho)
         if rig:
             censo.caminhos[i0 + 1] = caminho
-            censo.rigs[i0 + 1] = rig if isinstance(rig, str) else caminho
+            censo.rigs[i0 + 1] = rig
     return censo
 
 
@@ -458,14 +451,14 @@ def ira_character_root(ira_data: Mapping[str, Any] | None) -> str:
     return raiz or IRA_CHARACTERS_ROOT
 
 
-def rig_path_under(stage: Any, prim_path: str) -> str | bool:
-    """Caminho do 1o `UsdSkel.Root` sob a instancia (o rig que o Fabric move) ou False. Importa `pxr` so aqui."""
+def rig_path_under(stage: Any, prim_path: str) -> str | None:
+    """Caminho do 1o `UsdSkel.Root` sob a instancia (o rig que o Fabric move) ou None. Importa `pxr` so aqui."""
     from pxr import Usd, UsdSkel
 
     prim = stage.GetPrimAtPath(prim_path)
     if not prim or not prim.IsValid():
-        return False
-    return next((str(p.GetPath()) for p in Usd.PrimRange(prim) if p.IsA(UsdSkel.Root)), False)
+        return None
+    return next((str(p.GetPath()) for p in Usd.PrimRange(prim) if p.IsA(UsdSkel.Root)), None)
 
 
 def census_rigs(census: PedestrianCensus | None) -> list[tuple[int, str]]:
@@ -711,7 +704,7 @@ def plan_victims(people_cfg: dict, hm: dict | None,
     zones = _valid_zones(vic.get("zones"))
     if count <= 0 or not zones:
         return []
-    rng = random.Random(_gt_mod().seed_vitimas(vic))  # `seed: null` = padrao, como no GT
+    rng = random.Random(_gt.seed_vitimas(vic))  # `seed: null` = padrao, como no GT
     assets = victim_assets(people_cfg)
     pose = str(vic.get("pose", "deitada")).strip().lower()
     if pose not in ("deitada", "em_pe"):

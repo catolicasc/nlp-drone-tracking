@@ -242,11 +242,11 @@ def test_exclusao_aceita_prefixo_people_characters_e_normaliza():
 # ------------------------------------------- #47 achado 4: contagem efetiva dos pedestres IRA
 def test_censo_conta_por_identidade_so_instancias_com_rig():
     compostos = {sp.pedestrian_prim_path(i) for i in (0, 1, 3)}                # pedestrians_2 sem rig valido
-    censo = sp.census_pedestrians(4, lambda p: p in compostos)
+    censo = sp.census_pedestrians(4, lambda p: p if p in compostos else None)
     assert (censo.pedidos, censo.efetivos) == (4, 3) and censo.incompleto
     assert censo.faltantes == [3] and censo.caminhos[1] == "/World/Characters/pedestrians/pedestrians_0"
-    assert sp.census_pedestrians(4, lambda p: True).incompleto is False
-    zero = sp.census_pedestrians(10, lambda p: False)                          # grupo sem asset: setup "termina bem"
+    assert sp.census_pedestrians(4, lambda p: p).incompleto is False
+    zero = sp.census_pedestrians(10, lambda p: None)                          # grupo sem asset: setup "termina bem"
     assert zero.efetivos == 0 and zero.faltantes == list(range(1, 11))
 
 
@@ -346,7 +346,7 @@ def test_registros_de_pedestres_trazem_pedido_e_efetivo_por_caminho():
     efetivas = {sp.pedestrian_prim_path(0): (s1.x + 3.0, s1.y, s1.z + 0.4),      # IRA ajustou 3 m a NavMesh
                 sp.pedestrian_prim_path(1): (0.0, 0.0, 0.0),                       # snap falhou: origem
                 sp.pedestrian_prim_path(3): (plan.spawns[3].x, plan.spawns[3].y, plan.spawns[3].z)}
-    censo = sp.census_pedestrians(4, lambda p: p in efetivas)                      # pedestrians_2 nao compos
+    censo = sp.census_pedestrians(4, lambda p: p if p in efetivas else None)                      # pedestrians_2 nao compos
     recs = sp.pedestrian_spawn_records(plan.spawns, censo, lambda p: efetivas.get(p))
     assert [r["indice"] for r in recs] == [1, 2, 3, 4] and [r["composto"] for r in recs] == [True, True, False, True]
     r1 = recs[0]
@@ -361,7 +361,7 @@ def test_vitimas_se_afastam_dos_pedestres_pelas_posicoes_efetivas():
     plan = sp.plan_pedestrians({**PEOPLE_CFG, "spawn_zones": [{"name": "z", "x": [6, 10], "y": [0, 10]}]}, None)
     # IRA moveu todos para longe da zona das vitimas: as PEDIDAS nao representam mais onde eles estao
     efetivas = {sp.pedestrian_prim_path(i): (-50.0 - i, -50.0, 0.0) for i in range(4)}
-    censo = sp.census_pedestrians(4, lambda p: p in efetivas)
+    censo = sp.census_pedestrians(4, lambda p: p if p in efetivas else None)
     recs = sp.pedestrian_spawn_records(plan.spawns, censo, lambda p: efetivas[p])
     avoid_ef = sp.effective_pedestrian_points(recs)
     assert len(avoid_ef) == 4 and all(p[0] < -40 for p in avoid_ef)
@@ -373,7 +373,7 @@ def test_vitimas_se_afastam_dos_pedestres_pelas_posicoes_efetivas():
     for v in com_ef:
         assert all(math.hypot(v.x - p[0], v.y - p[1]) >= 3.0 for p in avoid_ef)
     # instancia nao composta nao entra na lista de afastamento
-    censo2 = sp.census_pedestrians(4, lambda p: p != sp.pedestrian_prim_path(0) and p in efetivas)
+    censo2 = sp.census_pedestrians(4, lambda p: p if p != sp.pedestrian_prim_path(0) and p in efetivas else None)
     recs2 = sp.pedestrian_spawn_records(plan.spawns, censo2, lambda p: efetivas[p])
     assert len(sp.effective_pedestrian_points(recs2)) == 3
 
@@ -457,6 +457,16 @@ def test_zona_inteira_sobre_buraco_rende_zero_pontos_e_aviso():
     # a mesma zona SEM heightmap vale people.z (modo explicito sem mapa)
     sem = sp.sample_zone_points(zonas, 3, random.Random(1), None, default_z=0.4, min_distance_m=0.1)
     assert len(sem) == 3 and all(p.z == 0.4 for p in sem)
+
+
+def test_z_e_arredondado_antes_de_validar_z_max():
+    """#58 achado 10: z=1,504 vira 1,50 ao enviar ao IRA; o filtro compara o valor FINAL, nao o bruto."""
+    hm = {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 3, "ny": 3, "z": [1.504] * 9}
+    zonas = [{"name": "plana", "x": [0.2, 1.8], "y": [0.2, 1.8]}]
+    com = sp.sample_zone_points(zonas, 3, random.Random(1), hm, min_distance_m=0.1, z_max=1.5, decimals=2)
+    assert len(com) == 3 and all(p.z == 1.5 for p in com)
+    sem = sp.sample_zone_points(zonas, 3, random.Random(1), hm, min_distance_m=0.1, z_max=1.5)   # sem arredondar: 1,504 > 1,5
+    assert sem == []
 
 
 def test_vitimas_e_pedestres_nunca_nascem_sobre_buraco_ou_fora_da_grade():
@@ -551,7 +561,7 @@ def test_openusd_em_memoria_so_malha_ativa_compoe_a_vitima():
 def test_fallback_estatico_completo_preserva_pedidos_e_efetivos_e_marca_incompleto():
     gt, _ = _gt_module()
     cfg = {**PEOPLE_CFG, "count": 10}
-    censo = sp.census_pedestrians(10, lambda p: False)                                  # zero rigs: IRA "terminou bem"
+    censo = sp.census_pedestrians(10, lambda p: None)                                  # zero rigs: IRA "terminou bem"
     p = gt.montar_payload(people_cfg=cfg, world_cfg={"terrain": "cenario_deslizamento"}, drone_spawn=None, session_id="s",
                           vitimas=[], pessoas_estaticas=[(1.0, 1.0, 0.0)] * 10, pessoas_pedidas=10, ira_carregado=False,
                           pedestres_pedidos=censo.pedidos, pedestres_efetivos=censo.efetivos, cena_hash=HASH_CENA,
@@ -653,7 +663,7 @@ def test_rig_imovel_com_offset_local_de_2m_nao_aparece_deslocado():
     inst = sp.pedestrian_prim_path(0)
     rig = inst + "/male_01/ManRoot"
     posicoes = {inst: (0.0, 0.0, 0.0), rig: (2.0, 0.0, 0.0)}                            # rig com offset local de 2 m
-    censo = sp.census_pedestrians(1, lambda p: rig if p == inst else False)
+    censo = sp.census_pedestrians(1, lambda p: rig if p == inst else None)
     assert censo.caminhos[1] == inst and censo.rigs[1] == rig
     plan = sp.plan_pedestrians({**PEOPLE_CFG, "count": 1}, None)
     recs = sp.pedestrian_spawn_records(plan.spawns, censo, posicoes.get)
@@ -667,7 +677,7 @@ def test_grupo_renomeado_no_template_preserva_leitura_efetiva_e_afastamento():
     grupo = "caminhantes"
     caminho = sp.pedestrian_prim_path(0, grupo)
     pos = {caminho: (-30.0, -30.0, 0.0)}
-    censo = sp.census_pedestrians(1, lambda p: p in pos, group=grupo)
+    censo = sp.census_pedestrians(1, lambda p: p if p in pos else None, group=grupo)
     assert censo.caminhos == {1: caminho} and censo.group == grupo
     plan = sp.plan_pedestrians({**PEOPLE_CFG, "count": 1}, None)
     recs = sp.pedestrian_spawn_records(plan.spawns, censo, pos.get)                     # sem reconstruir o caminho padrao

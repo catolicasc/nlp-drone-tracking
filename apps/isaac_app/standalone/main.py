@@ -1023,9 +1023,11 @@ def _setup_ira_people(config: dict, project_root) -> bool:
     # UsdSkel.Root sob o prim; o GT grava pedidos x efetivos e marca `spawn.incompleto`.
     stage = _get_stage()
     global _IRA_CENSUS, _IRA_PEOPLE_LOADED, _IRA_PED_RECORDS
+    def _rig_do_personagem(caminho: str) -> str | None:
+        return sp.rig_path_under(stage, caminho)
+
     _IRA_CENSUS = sp.census_pedestrians(
-        int(group["num"]), lambda caminho: sp.rig_path_under(stage, caminho), group=group_name,
-        root=sp.ira_character_root(data))
+        int(group["num"]), _rig_do_personagem, group=group_name, root=sp.ira_character_root(data))
     # Posicao EFETIVA de cada instancia (depois do ajuste do IRA a NavMesh; o `set_prim_pos` do loader grava no
     # USD e o movimento so comeca no PLAY, no Fabric): por caminho `pedestrians_<i>`, com o ponto pedido ao lado.
     _IRA_PED_RECORDS = sp.pedestrian_spawn_records(plan.spawns, _IRA_CENSUS, _read_world_position)
@@ -1051,7 +1053,7 @@ def _checar_colisao_de_exclusao(nomes) -> None:
     try:
         import omni.client
 
-        raiz = f"{get_assets_root_path()}/Isaac/People/Characters"
+        raiz = f"{get_assets_root_path()}/Isaac/{sp.CHARACTERS_PREFIX.rstrip('/')}"
 
         def listar(url: str) -> list[tuple[str, bool]]:
             _r, itens = omni.client.list(url)
