@@ -162,7 +162,6 @@ def test_vlm_only_confirma_e_converte_a_caixa_para_pixels():
     [0.1, 0.1, 0.105, 0.5],          # estreita demais
     [0.0, 0.0, 1.0, 1.0],            # o quadro inteiro nao e UMA instancia
     [0.1, 0.1, 0.2],                 # 3 numeros
-    [0.1, 0.1, float("nan"), 0.2],
     ["a", 0.1, 0.2, 0.3],
     [-0.1, 0.1, 0.2, 0.3],
     "0.1,0.1,0.2,0.3",

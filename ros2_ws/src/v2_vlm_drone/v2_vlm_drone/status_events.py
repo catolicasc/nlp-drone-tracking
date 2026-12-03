@@ -18,8 +18,9 @@ ERROS_TIPO = frozenset({ERRO_TIPO_INFRA_VLM})
 # `instancias` = lista de {prim, classe, bbox}: as instancias de PESSOA visiveis NO MESMO QUADRO da confirmacao.
 # `prim` = caminho USD da pessoa (`/World/Victims/...`, `/World/People/...`), `classe` ao vocabulario abaixo e `bbox` =
 # caixa 2D justa do anotador em PIXELS [x1, y1, x2, y2] do quadro. O `run_manifest` classifica a confirmacao pela
-# instancia de maior IoU com a caixa escolhida (IoU >= `IOU_INSTANCIA_MIN`, pre-registrado). Sem o campo, a
-# classificacao cai no criterio de distancia da c01 (`criterio_classe = distancia_pose`).
+# instancia de maior IoU com a caixa escolhida (IoU >= `IOU_INSTANCIA_MIN`, pre-registrado). Sem o campo (e COM
+# `confirmacao` estruturada), a classificacao usa a PROJECAO do pe da caixa no terreno (`criterio_classe = projecao`, #96):
+# a posicao do drone nunca pontua uma confirmacao estruturada. So manifest SEM `confirmacao` (c01) segue a distancia.
 INSTANCIAS_CAMPO = "instancias"
 INSTANCIA_PRIM = "prim"
 INSTANCIA_CLASSE = "classe"
@@ -36,13 +37,15 @@ CLASSE_INSTANCIA_NENHUMA = "nenhuma"                     # nenhuma instancia do 
 CLASSE_INSTANCIA_SEM_GT = "sem_gt_por_frame"             # a tool nao trouxe `instancias` (c01, ou Isaac sem #93)
 CLASSE_INSTANCIA_SEM_CAIXA = "sem_caixa"                 # confirmacao sem caixa (nao deveria ocorrer na c02)
 CLASSE_INSTANCIA_GT_INVALIDO = "gt_invalido"             # `instancias` malformado (entrada invalida nunca vira vitima)
+CLASSE_INSTANCIA_EMPATE = "empate_iou"                   # classes diferentes empatam no maior IoU (#96): nao verificavel
 CLASSES_INSTANCIA = frozenset({
     CLASSE_INSTANCIA_VITIMA, CLASSE_INSTANCIA_PEDESTRE, CLASSE_INSTANCIA_NENHUMA, CLASSE_INSTANCIA_SEM_GT,
-    CLASSE_INSTANCIA_SEM_CAIXA, CLASSE_INSTANCIA_GT_INVALIDO,
+    CLASSE_INSTANCIA_SEM_CAIXA, CLASSE_INSTANCIA_GT_INVALIDO, CLASSE_INSTANCIA_EMPATE,
 })
 # `deteccao.confirmacoes[].criterio_classe`: de onde veio `classe` (so em confirmacoes com `confirmacao` estruturada)
 CRITERIO_CLASSE_INSTANCIA = "instancia"
-CRITERIO_CLASSE_DISTANCIA = "distancia_pose"
+CRITERIO_CLASSE_PROJECAO = "projecao"                    # sem `instancias`: pe da caixa projetado no terreno, <= 3 m de vitima (#96)
+CRITERIO_CLASSE_DISTANCIA = "distancia_pose"             # LEGADO: o builder nao o emite mais; o validador ainda o aceita
 
 # Campos de /v2/status que identificam o protocolo (nomes de evento/tool/missao e vocabularios fechados): seus
 # VALORES nunca passam pelo redator de segredos (#77); uma chave configurada igual a `finished` nao pode reescrever
