@@ -478,3 +478,14 @@ def test_clock_com_pausa_no_meio_deixa_a_base_indeterminada():
                clock={"mensagens": 90, "regressoes": 0, "congelado_s": 0.1, "pausa_max_s": 40.0})
     assert m["config"]["tempo_base"] == "indeterminado" and m["config"]["clock"]["problema"] == "pausa_no_meio"
     assert m["resultado"]["criterio_tempo"] == "nao_verificavel" and m["valida"] is False
+
+
+# ---------------------------------------------------------------- #55 C10: limite do /clock inclusivo e bruto
+@pytest.mark.parametrize("campo", ["pausa_max_s", "congelado_s"])
+@pytest.mark.parametrize("valor,valida", [(9.996, True), (10.0, False), (10.004, False)])
+def test_pausa_e_congelamento_do_clock_no_limite_do_protocolo(campo, valor, valida):
+    clock = {"mensagens": 90, "regressoes": 0, "congelado_s": 0.1, "pausa_max_s": 0.2, campo: valor}
+    m = _build(eventos_sucesso(), t0_sim=0.0, t1_sim=53.0, clock=clock)
+    assert m["valida"] is valida
+    assert m["config"]["clock"]["problema"] == ("" if valida else ("pausa_no_meio" if campo == "pausa_max_s" else "congelado"))
+    assert m["config"]["tempo_base"] == ("simulacao(/clock)" if valida else "indeterminado")

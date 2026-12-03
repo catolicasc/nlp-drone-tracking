@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 pytest.importorskip("rclpy")
 pytest.importorskip("mavros_msgs")
 
+from v2_vlm_drone.frame_pose import FrameRegistro, PoseBuffer  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.ros_tools import V2RosTools  # noqa: E402
 from v2_vlm_drone.vlm_client import VlmClient  # noqa: E402
@@ -31,7 +32,19 @@ class _State:
     connected = True
 
 
-def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: bool = True):
+def registra_frame(t, image, *, idade_s: float = 0.0, t_wall: float | None = None, t_sim: float | None = None):
+    """Publica o registro de frame como o callback de imagem faz: imagem + recepcao (mono, parede, sim)."""
+    import time as _t
+
+    t_mono = _t.monotonic() - idade_s
+    reg = FrameRegistro(image=image, t_mono=t_mono, t_wall=_t.time() - idade_s if t_wall is None else t_wall, t_sim=t_sim)
+    t._frame_reg = reg
+    t._last_image = image
+    t._image_recv_wall = t_mono
+    return reg
+
+
+def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: bool = True, frame: bool = True):
     """V2RosTools sem ROS: so os atributos usados pelas tools de percepcao."""
     t = V2RosTools.__new__(V2RosTools)
     t._perception_mode = V2RosTools.normalize_perception_mode(mode)
@@ -39,6 +52,12 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
     t._yolo_confirm_vlm = confirm_env
     t._yolo_save_evidence = False
     t._last_image = None
+    t._frame_reg = None
+    t._pose_hist = PoseBuffer()
+    if frame:  # frame recebido agora (a imagem em si e irrelevante para os stubs de YOLO/VLM)
+        from sensor_msgs.msg import Image
+
+        registra_frame(t, Image())
     t._have_state = True
     t._state = _State()
     t._have_pose = False
@@ -203,6 +222,9 @@ def test_pose_so_quando_medida_nunca_o_setpoint():
     t._pose.pose.position.x, t._pose.pose.position.y, t._pose.pose.position.z = 1.0, 2.0, 3.0
     t._pose.pose.orientation.w = 1.0
     t._have_pose = True
+    r = t._perceive_person("x")      # a pose "mais recente" sem amostra no historico NAO e pose do frame (#55 C5)
+    assert r["pose"] is None and r["pose_medida"] is False and "sem historico" in r["pose_motivo"]
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 1.0, 2.0, 3.0, 0.0)
     r = t._perceive_person("x")
     assert r["pose_medida"] is True and (r["pose"]["x"], r["pose"]["y"], r["pose"]["z"]) == (1.0, 2.0, 3.0)
 
@@ -216,10 +238,12 @@ def test_pose_do_frame_nao_e_a_de_depois_da_inferencia():
     t._pose.pose.position.x = 1.0
     t._pose.pose.orientation.w = 1.0
     t._have_pose = True
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 1.0, 0.0, 0.0, 0.0)
     orig = t._run_yolo_detection
 
     def yolo_e_move(image=None):
         t._pose.pose.position.x = 99.0  # o drone anda enquanto o YOLO roda
+        t._pose_hist.add(t._frame_reg.t_mono + 0.5, 99.0, 0.0, 0.0, 0.0)
         return orig(image)
 
     t._run_yolo_detection = yolo_e_move
@@ -274,7 +298,7 @@ def make_real_tools(mode: str, *, yolo_found=True, vlm_resposta=None, confirm_en
     so o YOLO e o cliente VLM sao espioes, e ha uma imagem de verdade (2x2 rgb8)."""
     from sensor_msgs.msg import Image
 
-    t = make_tools(mode, yolo_found=yolo_found, vlm_found=True, confirm_env=confirm_env)
+    t = make_tools(mode, yolo_found=yolo_found, vlm_found=True, confirm_env=confirm_env, frame=False)
     del t._run_yolo_detection, t._vlm_person_confirmation  # volta aos metodos reais
     t.calls = {"yolo": 0}
     t._vlm = _VlmEspia(*([vlm_resposta] if vlm_resposta else []))
@@ -282,7 +306,7 @@ def make_real_tools(mode: str, *, yolo_found=True, vlm_resposta=None, confirm_en
         img = Image()
         img.width, img.height, img.step, img.encoding = 2, 2, 6, "rgb8"
         img.data = bytes(range(12))
-        t._last_image = img
+        registra_frame(t, img)
 
     def yolo(image=None):
         t.calls["yolo"] += 1
@@ -471,13 +495,13 @@ def test_deteccao_recusa_imagem_desatualizada():
     import time as _t
 
     t = make_real_tools("yolo_only")
-    t._image_recv_wall = _t.monotonic() - 30.0
+    registra_frame(t, t._last_image, idade_s=30.0)
     r = json.loads(t.execute("detect_person_in_frame", {}))
     assert r["ok"] is False and "imagem desatualizada" in r["error"] and r["found"] is False
     assert t.calls["yolo"] == 0 and t._vlm.chamadas == []
     # C12: nada rodou, entao `backend` nao e o previsto (yolo/vlm) e a causa vem em `erro_percepcao`
     assert r["backend"] is None and r["erro_percepcao"] == "imagem_desatualizada" and r["perception_mode"] == "yolo_only"
-    t._image_recv_wall = _t.monotonic()
+    registra_frame(t, t._last_image)
     assert json.loads(t.execute("detect_person_in_frame", {}))["found"] is True
 
 
@@ -526,8 +550,7 @@ def test_pose_do_frame_ignora_a_pose_recebida_depois_da_imagem():
     t = make_real_tools("yolo_only")
     t._have_pose = True
     t._pose_hist = PoseBuffer()
-    agora = _t.monotonic()
-    t._image_recv_wall = agora
+    agora = t._frame_reg.t_mono
     t._pose_hist.add(agora - 0.3, 1.0, 2.0, 3.0, 0.0)
     t._pose_hist.add(agora + 0.3, 99.0, 99.0, 3.0, 0.0)      # chegou depois da imagem
     r = t._perceive_person("x")
@@ -543,8 +566,7 @@ def test_pose_do_frame_so_posterior_ou_antiga_demais_vira_sem_pose_com_motivo():
     t = make_real_tools("yolo_only")
     t._have_pose = True
     t._pose_hist = PoseBuffer()
-    agora = _t.monotonic()
-    t._image_recv_wall = agora
+    agora = t._frame_reg.t_mono
     t._pose_hist.add(agora + 0.4, 5.0, 5.0, 5.0, 0.0)
     r = t._perceive_person("x")
     assert r["pose"] is None and r["pose_medida"] is False and "sem pose anterior" in r["pose_motivo"]
@@ -563,6 +585,7 @@ def test_pose_serializada_sem_arredondar_x_y_z():
     t._pose.pose.position.x, t._pose.pose.position.y, t._pose.pose.position.z = 15.0004123, -0.00004, 3.1234567
     t._pose.pose.orientation.w = 1.0
     t._have_pose = True
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 15.0004123, -0.00004, 3.1234567, 0.0)
     r = t._perceive_person("x")
     assert (r["pose"]["x"], r["pose"]["y"], r["pose"]["z"]) == (15.0004123, -0.00004, 3.1234567)
 
@@ -574,3 +597,120 @@ def test_vlm_found_yes_nao_confirma_na_tool():
         "ok": True, **V2RosTools._parse_person_detection('{"found": "yes", "confidence": "high"}')}
     r = t._perceive_person("x")
     assert r["found"] is False and r["vlm_confirmed"] is False
+
+
+# ---------------------------------------------------------------- #55 C5: registro unico imagem + carimbos
+def _imagem(valor: int):
+    from sensor_msgs.msg import Image
+
+    img = Image()
+    img.width, img.height, img.step, img.encoding = 2, 2, 6, "rgb8"
+    img.data = bytes([valor]) * 12
+    return img
+
+
+def test_callback_intercalado_durante_a_selecao_nao_troca_o_frame():
+    """O callback de imagem dispara DENTRO da selecao da pose: imagem, pose e relogios seguem sendo os do frame lido."""
+    t = make_real_tools("yolo_only")
+    reg_a = t._frame_reg
+    t._pose_hist.add(reg_a.t_mono - 0.2, 1.0, 1.0, 3.0, 0.0)      # pose do frame A
+    t._pose_hist.add(reg_a.t_mono + 5.0, 50.0, 50.0, 3.0, 0.0)    # pose do drone ja no frame B
+    orig = t._pose_do_frame
+
+    def pose_e_chega_frame_b(t_frame):
+        registra_frame(t, _imagem(200), t_sim=777.0)               # callback intercala no meio da selecao
+        return orig(t_frame)
+
+    t._pose_do_frame = pose_e_chega_frame_b
+    r = t._perceive_person("x")
+    assert r["pose_medida"] is True and (r["pose"]["x"], r["pose"]["y"]) == (1.0, 1.0)     # pose de A, nao a de B
+    assert r["frame_t_wall"] == reg_a.t_wall and r["frame_t_sim"] == reg_a.t_sim            # relogios de A
+    assert t._analyzed_image is reg_a.image                                                  # e a evidencia e a imagem de A
+
+
+def test_frame_em_cache_mantem_o_carimbo_da_recepcao_e_nao_o_da_consulta():
+    """Imagem recebida em 19,0 s simulados e consultada 0,8 s depois (19,8 s) segue carimbada com 19,0 s."""
+    import time as _t
+
+    t = make_real_tools("yolo_only")
+    registra_frame(t, _imagem(9), idade_s=0.8, t_wall=1000.0, t_sim=19.0)
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 1.0, 2.0, 3.0, 0.0)
+    t._sim_now, t._sim_recv_wall = 19.8, _t.monotonic()           # a consulta ocorre com o /clock em 19,8 s
+    r = t._perceive_person("x")
+    assert r["frame_t_sim"] == 19.0 and r["frame_t_wall"] == 1000.0
+    assert r["image_age_s"] == pytest.approx(0.8, abs=0.05)
+
+
+def test_on_image_publica_um_registro_com_os_tres_carimbos():
+    import time as _t
+
+    t = make_tools("yolo_only", yolo_found=True, vlm_found=False, frame=False)
+    t._sim_now, t._sim_recv_wall = 42.5, _t.monotonic()
+    img = _imagem(1)
+    antes_m, antes_w = _t.monotonic(), _t.time()
+    t._on_image(img)
+    reg = t._frame_reg
+    assert reg.image is img and t._last_image is img
+    assert antes_m <= reg.t_mono <= _t.monotonic() and antes_w <= reg.t_wall <= _t.time() and reg.t_sim == 42.5
+    t._sim_recv_wall = _t.monotonic() - 60.0                       # /clock parado: sem carimbo simulado
+    t._on_image(_imagem(2))
+    assert t._frame_reg.t_sim is None
+
+
+@pytest.mark.parametrize("hist", ["vazio", "so_posterior"])
+def test_sem_amostra_confiavel_a_pose_do_frame_nao_cai_na_mais_recente(hist):
+    t = make_real_tools("yolo_only")
+    t._have_pose = True
+    if hist == "so_posterior":
+        t._pose_hist.add(t._frame_reg.t_mono + 0.5, 9.0, 9.0, 9.0, 0.0)
+    r = t._perceive_person("x")
+    assert r["pose"] is None and r["pose_medida"] is False and r["pose_motivo"]
+    assert r["found"] is True                                      # a deteccao segue valendo, so sem pose confiavel
+
+
+def test_frame_sem_carimbo_de_recepcao_vira_sem_pose_com_motivo():
+    t = make_real_tools("yolo_only")
+    t._pose_hist.add(1.0, 1.0, 1.0, 1.0, 0.0)
+    pose, motivo = t._pose_do_frame(None)
+    assert pose is None and "sem carimbo" in motivo
+
+
+# ---------------------------------------------------------------- #55 C12: erro anterior a inferencia nao atribui backend
+@pytest.mark.parametrize("mode", ["hybrid", "yolo_only", "vlm_only"])
+@pytest.mark.parametrize("tool,args", [
+    ("detect_person_in_frame", {}),
+    ("scan_for_people", {"sweeps": 1, "step_deg": 120}),
+    ("search_for_target", {"target_description": "x", "sweeps": 1, "step_deg": 120}),
+])
+def test_execute_sem_frame_nao_atribui_backend_nos_tres_modos(mode, tool, args):
+    t = make_real_tools(mode, image=False)
+    r = json.loads(t.execute(tool, args))
+    itens = [r] if tool == "detect_person_in_frame" else r["observations"]
+    assert itens and all(o["ok"] is False and o["backend"] is None and o["erro_percepcao"] == "sem_imagem" for o in itens)
+    assert all(o["found"] is False and o["perception_mode"] == mode for o in itens)
+    assert t.calls["yolo"] == 0 and t._vlm.chamadas == []          # zero inferencias
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "vlm_only"])
+def test_imagem_invalida_para_o_vlm_nao_atribui_vlm(mode):
+    from sensor_msgs.msg import Image
+
+    t = make_real_tools(mode)
+    ruim = Image()
+    ruim.width, ruim.height, ruim.step, ruim.encoding = 2, 2, 6, "encoding_inexistente"
+    ruim.data = bytes(12)
+    registra_frame(t, ruim)
+    t._pose_hist.add(t._frame_reg.t_mono - 0.1, 1.0, 2.0, 3.0, 0.0)
+    r = t._perceive_person("x")
+    assert r["ok"] is False and r["found"] is False and r["erro_percepcao"] == "imagem_invalida"
+    assert t._vlm.chamadas == []                                   # o VLM nunca foi chamado
+    # hibrido: so o YOLO executou (o espiao aceita a imagem); vlm_only: nada executou
+    assert r["backend"] == ("yolo" if mode == "hybrid" else None)
+    assert t.calls["yolo"] == (1 if mode == "hybrid" else 0)
+
+
+def test_imagem_invalida_no_yolo_only_nao_atribui_yolo():
+    t = make_real_tools("yolo_only")
+    t._run_yolo_detection = lambda image=None: {"ok": False, "error": "falha ao converter imagem: x", "erro_percepcao": "imagem_invalida"}
+    r = t._perceive_person("x")
+    assert r["ok"] is False and r["backend"] is None and r["erro_percepcao"] == "imagem_invalida"

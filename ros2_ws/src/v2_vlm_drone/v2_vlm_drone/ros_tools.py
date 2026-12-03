@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover
     Clock = None
 
 from .evidence import save_search_evidence
-from .frame_pose import PoseBuffer
+from .frame_pose import FrameRegistro, PoseBuffer
 from .image_utils import png_data_url_from_image
 from .memory import V2Memory
 from .tool_defs import VISUAL_VLM_TOOLS
@@ -62,6 +62,7 @@ class V2RosTools:
     _sim_recv_wall: float = 0.0
     _pose_recv_wall: float = 0.0
     _image_recv_wall: float = 0.0
+    _frame_reg: FrameRegistro | None = None   # ultimo frame recebido (registro unico, #55 C5)
     _mission_t0_mono: float | None = None
     _mission_t0_sim: float | None = None
     _mission_deadline_s: float | None = None
@@ -300,8 +301,14 @@ class V2RosTools:
             self._statustext_history = self._statustext_history[-12:]
 
     def _on_image(self, msg: Image) -> None:
+        t_mono = time.monotonic()
+        # UM registro imutavel com imagem e carimbos de recepcao; a percepcao le a referencia uma vez (#55 C5)
+        self._frame_reg = FrameRegistro(
+            image=msg, t_mono=t_mono, t_wall=time.time(),
+            t_sim=float(self._sim_now) if self._sim_clock_live() else None,
+        )
         self._last_image = msg
-        self._image_recv_wall = time.monotonic()
+        self._image_recv_wall = t_mono
 
     def _on_battery(self, msg: BatteryState) -> None:
         if msg.percentage >= 0.0:
@@ -468,9 +475,12 @@ class V2RosTools:
     def _pose_do_frame(self, t_frame: float | None) -> tuple[dict[str, Any] | None, str]:
         """Pose MEDIDA associada ao FRAME: a mais proxima NAO POSTERIOR ao instante em que a imagem foi recebida
         (nunca uma pose recebida depois dela). Sem historico ou sem instante da imagem, cai na mais recente.
-        Retorna (pose, motivo_sem_pose)."""
-        if self._pose_hist is None or not len(self._pose_hist) or not t_frame:
-            return self._pose_snapshot(), ""
+        Retorna (pose, motivo_sem_pose). Sem carimbo do frame ou sem historico NAO ha fallback para a pose mais
+        recente (seria a de outro instante): `pose_medida=false` com o motivo (#55 C5)."""
+        if not t_frame:
+            return None, "frame sem carimbo de recepcao"
+        if self._pose_hist is None or not len(self._pose_hist):
+            return None, "sem historico de pose"
         amostra, motivo = self._pose_hist.no_frame(t_frame, self._frame_pose_max_age_s)
         if amostra is None:
             return None, motivo
@@ -494,21 +504,26 @@ class V2RosTools:
         return meta
 
     def _capture_frame(self) -> dict[str, Any]:
-        """Imagem + pose + relogios no MESMO instante; a deteccao usa estes, nao o estado de depois da inferencia."""
-        pose, pose_motivo = self._pose_do_frame(self._image_recv_wall or None)
+        """Imagem + pose + relogios do MESMO frame: le o registro do callback UMA vez; a pose e escolhida para o
+        monotonico registrado e os relogios (parede/sim) sao os da RECEPCAO, nunca os do instante da consulta (#55 C5)."""
+        reg = self._frame_reg
+        if reg is None:
+            return {"image": None, "pose": None, "pose_motivo": "sem frame recebido", "t_wall": None,
+                    "t_sim": None, "image_age_s": None}
+        pose, pose_motivo = self._pose_do_frame(reg.t_mono)
         return {
-            "image": self._last_image,
+            "image": reg.image,
             "pose": pose,
             "pose_motivo": pose_motivo,
-            "t_wall": time.time(),
-            "t_sim": self._sim_now if self._sim_clock_live() else None,
-            "image_age_s": round(time.monotonic() - self._image_recv_wall, 2) if self._image_recv_wall else None,
+            "t_wall": reg.t_wall,
+            "t_sim": reg.t_sim,
+            "image_age_s": round(time.monotonic() - reg.t_mono, 2),
         }
 
     def _run_yolo_detection(self, image: Image | None = None) -> dict[str, Any]:
         image = image if image is not None else self._last_image
         if image is None:
-            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw"}
+            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": "sem_imagem"}
         try:
             return self._get_yolo().detect(image)
         except RuntimeError as exc:
@@ -580,6 +595,12 @@ class V2RosTools:
         frame = self._capture_frame()
         image = frame["image"]
         idade = frame["image_age_s"]
+        if image is None:
+            # entrada ausente: nenhum detector executou (C12) -> `backend=None`, nunca o previsto
+            return self._contrato(
+                ok=False, backend=None, erro_percepcao="sem_imagem",
+                error="sem imagem em /drone/camera/image_raw",
+            )
         if image is not None and idade is not None and idade > self._image_max_age_s:
             # nunca reaproveitar o ultimo frame de uma camera que parou
             # NADA rodou: `backend=None` (= cadeia executada vazia), nunca o backend previsto (C12);
@@ -598,7 +619,7 @@ class V2RosTools:
             out["backend"] = "vlm"
             vlm = self._vlm_person_confirmation(target_description, image)
             if not vlm.get("ok"):
-                return self._contrato(ok=False, error=vlm.get("error", "falha do VLM"), backend="vlm", vlm=vlm)
+                return self._falha_percepcao(vlm, "vlm", "falha do VLM", vlm=vlm)
             confirmado = vlm.get("found") is True
             out.update(
                 vlm=vlm,
@@ -612,7 +633,7 @@ class V2RosTools:
         out["backend"] = "yolo"
         yolo = self._run_yolo_detection(image)
         if not yolo.get("ok"):
-            return self._contrato(ok=False, error=yolo.get("error", "falha do YOLO"), backend="yolo")
+            return self._falha_percepcao(yolo, "yolo", "falha do YOLO")
         out["yolo"] = yolo
         out["yolo_conf_limiar"] = self._yolo_conf
         if not yolo.get("found"):
@@ -622,6 +643,9 @@ class V2RosTools:
         if use_vlm:
             out["backend"] = "yolo+vlm"
             vlm = self._vlm_person_confirmation(target_description, image)
+            if not vlm.get("ok") and vlm.get("erro_percepcao"):
+                # imagem invalida para o VLM: so o YOLO executou (C12) -> `backend=yolo`, sem confirmacao
+                return self._falha_percepcao(vlm, "vlm", "falha do VLM", backend_se_entrada="yolo", yolo=yolo, vlm=vlm)
             confirmado = bool(vlm.get("ok") and vlm.get("found") is True)
             out.update(
                 vlm=vlm,
@@ -651,6 +675,18 @@ class V2RosTools:
         base.update(campos)
         return base
 
+    def _falha_percepcao(
+        self, falha: dict[str, Any], backend: str, fallback: str, *, backend_se_entrada: str | None = None, **extra: Any
+    ) -> dict[str, Any]:
+        """Falha da etapa `backend`. Se for de ENTRADA (`erro_percepcao`: imagem ausente/invalida, antes da inferencia),
+        esse backend nao executou: o resultado traz `backend_se_entrada` (outro estagio que ja rodou, ex. `yolo` no
+        hibrido) ou None (cadeia executada vazia) e a causa em `erro_percepcao` (#55 C12)."""
+        erro = falha.get("erro_percepcao")
+        if erro:
+            extra["erro_percepcao"] = erro
+            backend = backend_se_entrada
+        return self._contrato(ok=False, error=falha.get("error", fallback), backend=backend, **extra)
+
     @staticmethod
     def _origem(backend: str | None) -> str:
         return {"yolo": "YOLO", "yolo+vlm": "YOLO+VLM", "vlm": "VLM"}.get(backend or "", "percepcao")
@@ -666,13 +702,14 @@ class V2RosTools:
             return {"ok": False, "error": "backend visual VLM desativado em perception_mode=yolo_only"}
         image = image if image is not None else self._last_image
         if image is None:
-            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw"}
+            return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": "sem_imagem"}
         try:
             data_url = png_data_url_from_image(image)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
                 "error": f"falha ao converter imagem ROS para PNG: {exc}",
+                "erro_percepcao": "imagem_invalida",
                 "image": {
                     "encoding": image.encoding,
                     "width": int(image.width),

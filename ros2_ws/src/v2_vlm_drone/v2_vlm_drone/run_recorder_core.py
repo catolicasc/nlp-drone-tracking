@@ -222,9 +222,9 @@ class RunRecorderCore:
         t1_mono = float(ev.get("_m", time.monotonic()))
         congelado = None
         if self.sim_now is not None and self._clk_ultimo_avanco_mono is not None:
-            congelado = round(max(t1_mono - self._clk_ultimo_avanco_mono, 0.0), 2)
+            congelado = max(t1_mono - self._clk_ultimo_avanco_mono, 0.0)   # bruto: o limite do scorer e inclusivo (#55 C10)
         clock = {"mensagens": self._clk_msgs, "regressoes": self._clk_regress, "congelado_s": congelado,
-                 "pausa_max_s": round(self._clk_pausa_max_s, 2)}
+                 "pausa_max_s": self._clk_pausa_max_s}   # bruto, sem arredondar
         self._fechar_arquivos()
         arquivos = ["pose.csv", "range_down.csv", "status.log"]
         if self._gt is not None:
