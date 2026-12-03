@@ -6,17 +6,31 @@ O agente carimba o quadro que analisou (`instancias_chave_ns` = `header.stamp` d
 pela ponte DDS (imagem antes ou depois do GT) nao muda o criterio com que o quadro e pontuado.
 
 Espera limitada em tempo de SIMULACAO, medida no carimbo do proprio fluxo de GT (a mesma base da chave do quadro, sem
-parede nem /clock): o quadro registrado sem par fica pendente ate (a) chegar a mensagem com o carimbo dele (`casado`),
-(b) o fluxo de GT avancar `espera_s` alem do carimbo do quadro sem que a mensagem aparecesse (`expirado`), ou (c) o run
-fechar (`expirado`). Quadro registrado quando o fluxo ja passou da espera nao fica pendente: a resposta e imediata e e a
-mesma que teria depois (o resultado nao depende de quando o `tool_result` chega).
+parede nem /clock): o quadro registrado sem par fica pendente ate (a) chegar a mensagem exata do carimbo dele (`casado`),
+(b) o fluxo de GT alcancar `K + espera_s` (a janela fecha; elege-se o melhor candidato elegivel, se houver: `casado`; senao
+`expirado`), ou (c) o run fechar (idem (b)). Quadro registrado quando o fluxo ja passou da espera nao fica pendente: a
+resposta e imediata e e a mesma que teria depois (o resultado nao depende de quando o `tool_result` chega).
 
-ELEGIBILIDADE (uma so, `gt_elegivel`; #109, achado 6 da rodada 2 da #93): uma mensagem de GT de carimbo `g` casa o quadro
-`K` se (1) `g` esta entre as chaves candidatas de `K` (exata, +-1, +-2 ns) e (2) a janela do quadro ainda estava ABERTA
-quando a mensagem chegou: o fluxo de GT, medido no carimbo, ainda nao tinha alcancado `K + espera_s` antes dela
-(`visto_ate_ns` = maior carimbo recebido ANTES da mensagem). A MESMA funcao decide na entrada do GT (quadro pendente) e na
-consulta ao buffer (quadro registrado depois): o desfecho de um quadro depende so da sequencia de GT, nunca da posicao do
-`tool_result` entre as mensagens (`avanco -> par -> tool_result` = `tool_result -> avanco -> par` = `expirado`).
+DETERMINISMO (#109, #110): o desfecho de um quadro e funcao so da SEQUENCIA de mensagens de GT, nunca da posicao do
+`tool_result` entre elas. Tres regras, cada uma uma funcao pura aplicada nos DOIS caminhos (mensagem chegando com o quadro
+pendente; quadro registrado depois, consultando o buffer):
+
+1. ELEGIBILIDADE (uma so, `gt_elegivel`): uma mensagem de carimbo `g` e elegivel para o quadro `K` se `g` esta entre as
+   chaves candidatas de `K` (exata, +-1, +-2 ns) E a janela de `K` ainda estava ABERTA quando a mensagem chegou: o fluxo,
+   medido no carimbo, ainda nao tinha alcancado `K + espera_s` (`visto_ate_ns` = maior carimbo recebido ANTES dela).
+2. SELECAO (uma so, `selecionar_gt`): entre as elegiveis vence a chave EXATA; sem exata, a aproximada recebida primeiro
+   (ordem de recepcao). Por isso um quadro so se resolve na hora quando chega a mensagem exata; com apenas aproximadas ele
+   espera o fechamento da janela (ou do run) para que uma exata tardia ainda possa vencer. Mensagem REPETIDA (mesmo
+   carimbo) nao substitui a primeira: conserva conteudo e `visto_ate`, e uma duplicata depois da janela nao invalida um par.
+3. EPOCA E RETENCAO (fronteiras da garantia, documentadas em `docs/gravacao_runs.md`):
+   - Reinicio de epoca: carimbo que recua mais que `REGRESSAO_RELOGIO_S` (Isaac reiniciado) zera o buffer; a PRIMEIRA
+     mensagem da epoca nova e julgada contra o fluxo ANTERIOR (`visto_ate` = o maior carimbo da epoca velha), nao contra
+     "nada": e a mesma coisa que o quadro pendente ja viu quando o fluxo antigo passou da janela dele. O `tool_result` so
+     carrega o carimbo, nao a epoca: um quadro registrado depois do reinicio e atribuido a epoca corrente.
+   - Retencao (`retencao_quadros` carimbos distintos, o mais antigo recebido sai primeiro): quadro cuja candidata ja saiu do
+     buffer e sem exata elegivel e `perdido`, tanto ao registrar quanto quando a saida acontece com o quadro pendente
+     (nunca `casado` num caminho e `perdido` no outro). A independencia da posicao do status vale enquanto as candidatas
+     do quadro estao retidas; um status que chega depois disso e `perdido` por definicao.
 
 `perdido` = nao ha par possivel: o carimbo e mais antigo que a retencao do gravador (o GT pode ter existido e saido do
 buffer antes de o `tool_result` chegar; GT nunca publicado e GT descartado nao se distinguem), ou o quadro foi analisado
@@ -79,6 +93,26 @@ def gt_elegivel(chave_quadro: int, chave_gt: int, visto_ate_ns: int | None, espe
     return visto_ate_ns is None or visto_ate_ns < chave_quadro + espera_ns
 
 
+@dataclass(frozen=True)
+class MensagemGt:
+    """Uma mensagem de GT retida: `chave` (carimbo em ns), `ordem` (ordem de RECEPCAO, desempate da selecao),
+    `visto_ate_ns` (maior carimbo do fluxo recebido ANTES dela; None = primeira do fluxo; na primeira de uma epoca
+    nova e o ultimo da epoca anterior) e as `instancias`."""
+    chave: int
+    ordem: int
+    visto_ate_ns: int | None
+    instancias: list[dict[str, Any]]
+
+
+def selecionar_gt(chave_quadro: int, mensagens: Iterable[MensagemGt], espera_ns: int) -> MensagemGt | None:
+    """Regra UNICA de SELECAO do GT de um quadro (#110, achado 13 da rodada 3 da #93), funcao pura das mensagens retidas:
+    entre as elegiveis (`gt_elegivel`) vence a chave EXATA; sem exata, a aproximada recebida primeiro. Ordem total
+    `(chave != exata, ordem de recepcao)`: nenhuma depende de quando o `tool_result` do quadro chegou. None = nenhuma
+    elegivel. As mensagens sao as RETIDAS (uma por carimbo: a primeira recebida; ver `PareadorGt.on_instancias`)."""
+    elegiveis = [m for m in mensagens if gt_elegivel(chave_quadro, m.chave, m.visto_ate_ns, espera_ns)]
+    return min(elegiveis, key=lambda m: (m.chave != chave_quadro, m.ordem), default=None)
+
+
 class PareadorGt:
     """Buffer de GT por carimbo + pendencias de quadros analisados. Sem relogio proprio (nada de parede): toda decisao
     de tempo sai dos carimbos das mensagens de GT. Estado do run (`pendentes`, `resultados`) e zerado em `iniciar_run`;
@@ -90,10 +124,10 @@ class PareadorGt:
             raise ValueError(f"espera_s >= 0 e retencao_quadros >= 1 (veio {espera_s}, {retencao_quadros})")
         self.espera_ns = round(float(espera_s) * _NS)
         self.retencao = int(retencao_quadros)
-        self._buffer: dict[int, list[dict[str, Any]]] = {}
-        self._visto_ate: dict[int, int | None] = {}  # por chave do buffer: maior carimbo recebido ANTES dela (elegibilidade)
-        self._mais_novo: int | None = None          # maior carimbo recebido
-        self._descartado_ate: int | None = None     # maior carimbo que saiu do buffer por retencao
+        self._buffer: dict[int, MensagemGt] = {}    # uma mensagem por carimbo: a PRIMEIRA recebida (ordem de insercao = recepcao)
+        self._ordem = 0                             # contador de recepcao (nao zera na epoca: so cresce)
+        self._mais_novo: int | None = None          # maior carimbo recebido (o fluxo, na epoca corrente)
+        self._descartado_ate: int | None = None     # maior carimbo que saiu do buffer por retencao (epoca corrente)
         self.mensagens = 0                          # GT recebido (todo o tempo de vida, diagnostico)
         self._pendentes: set[int] = set()
         self._resultados: dict[int, QuadroGt] = {}
@@ -107,27 +141,24 @@ class PareadorGt:
         self._sem_chave = 0
 
     def on_instancias(self, chave_ns: int, instancias: list[dict[str, Any]]) -> None:
-        """Uma mensagem de GT (`cena_dinamica.instancias_da_mensagem` do `header.stamp` = `chave_ns`): guarda, casa a
-        pendencia do mesmo carimbo e expira as pendencias que o fluxo ja deixou para tras."""
+        """Uma mensagem de GT (`cena_dinamica.instancias_da_mensagem` do `header.stamp` = `chave_ns`): guarda (a primeira
+        de cada carimbo; repetida e ignorada), avalia as pendencias que ela alcanca e as que o fluxo ja deixou para tras."""
         chave = int(chave_ns)
         self.mensagens += 1
-        if self._mais_novo is not None and chave < self._mais_novo - round(REGRESSAO_RELOGIO_S * _NS):
+        fluxo_anterior = self._mais_novo           # o fluxo ANTES desta mensagem: e ele que fecha a janela dos quadros
+        if fluxo_anterior is not None and chave < fluxo_anterior - round(REGRESSAO_RELOGIO_S * _NS):
             self._buffer.clear()          # o tempo de simulacao recomecou: chaves antigas nao valem mais
-            self._visto_ate.clear()
             self._mais_novo = self._descartado_ate = None
-        visto_ate = self._mais_novo               # o fluxo ANTES desta mensagem: e ele que fecha a janela dos quadros
-        self._buffer[chave] = list(instancias)
-        self._visto_ate[chave] = visto_ate
-        self._mais_novo = chave if self._mais_novo is None else max(self._mais_novo, chave)
-        while len(self._buffer) > self.retencao:
-            velho = next(iter(self._buffer))      # o mais antigo recebido (o fluxo e crescente no carimbo)
-            del self._buffer[velho]
-            self._visto_ate.pop(velho, None)
-            self._descartado_ate = velho if self._descartado_ate is None else max(self._descartado_ate, velho)
-        for cand in chaves_candidatas(chave):
-            if cand in self._pendentes and self._elegivel(cand, chave):
-                self._resolver(cand, QuadroGt(cand, GT_ESTADO_CASADO, list(instancias)))
-        self._expirar()
+            # `fluxo_anterior` fica como `visto_ate` DESTA mensagem: ela e julgada contra o fluxo que a precedeu
+        if chave not in self._buffer:
+            self._buffer[chave] = MensagemGt(chave, self._ordem, fluxo_anterior, list(instancias))
+            self._ordem += 1
+            self._mais_novo = chave if self._mais_novo is None else max(self._mais_novo, chave)
+            while len(self._buffer) > self.retencao:
+                velho = next(iter(self._buffer))      # o mais antigo recebido
+                del self._buffer[velho]
+                self._descartado_ate = velho if self._descartado_ate is None else max(self._descartado_ate, velho)
+        self._avaliar_pendentes()
 
     def registrar_quadro(self, chave_ns: int | None) -> QuadroGt | None:
         """Um quadro analisado pelo agente (`instancias_chave_ns` do `tool_result`; None = sem carimbo). Devolve o
@@ -141,21 +172,18 @@ class PareadorGt:
             return self._resultados[chave]
         if chave in self._pendentes:
             return None
-        achada = next((c for c in chaves_candidatas(chave) if c in self._buffer and self._elegivel(chave, c)), None)
-        if achada is not None:
-            return self._resolver(chave, QuadroGt(chave, GT_ESTADO_CASADO, list(self._buffer[achada])))
-        if self._mais_novo is not None and self._mais_novo >= chave + self.espera_ns:
-            if self._descartado_ate is not None and chave <= self._descartado_ate:
-                return self._resolver(chave, QuadroGt(chave, GT_ESTADO_PERDIDO))
-            return self._resolver(chave, QuadroGt(chave, GT_ESTADO_EXPIRADO))
+        desfecho = self._avaliar(chave)
+        if desfecho is not None:
+            return self._resolver(chave, desfecho)
         self._pendentes.add(chave)
         return None
 
     def fechar_run(self) -> list[QuadroGt]:
-        """Fim do run: o que ainda esperava expira (nao ha mais o que esperar). Devolve todos os desfechos, na ordem em
-        que foram resolvidos, e depois os quadros sem carimbo (`perdido`, `chave_ns` None)."""
+        """Fim do run: o que ainda esperava decide agora, como se a janela tivesse fechado (o melhor candidato elegivel
+        casa; sem nenhum, expira). Devolve todos os desfechos, na ordem em que foram resolvidos, e depois os quadros sem
+        carimbo (`perdido`, `chave_ns` None)."""
         for chave in sorted(self._pendentes):
-            self._resolver(chave, QuadroGt(chave, GT_ESTADO_EXPIRADO))
+            self._resolver(chave, self._avaliar(chave, fechando=True))
         return [*self._resultados.values(), *(QuadroGt(None, GT_ESTADO_PERDIDO) for _ in range(self._sem_chave))]
 
     # ------------------------------------------------------------ internos
@@ -164,15 +192,31 @@ class PareadorGt:
         self._resultados[chave] = quadro
         return quadro
 
-    def _elegivel(self, chave_quadro: int, chave_gt: int) -> bool:
-        """`gt_elegivel` aplicada a uma mensagem de GT que esta no buffer (ou que acabou de entrar nele)."""
-        return gt_elegivel(chave_quadro, chave_gt, self._visto_ate.get(chave_gt), self.espera_ns)
+    def _avaliar(self, chave: int, fechando: bool = False) -> QuadroGt | None:
+        """Desfecho do quadro `chave` com o buffer de AGORA, ou None (aguarda). A MESMA funcao decide no registro do
+        quadro, a cada mensagem de GT e no fechamento do run: a selecao (`selecionar_gt`) e a elegibilidade nao dependem
+        de qual caminho chegou primeiro.
+        1. exata elegivel retida: `casado` (nada a esperar: nenhuma outra a supera);
+        2. uma candidata ja saiu do buffer por retencao: `perdido` (o vencedor poderia ter sido ela);
+        3. janela aberta: aguarda;
+        4. janela fechada: a melhor aproximada elegivel (`casado`) ou `expirado`."""
+        candidatas = (self._buffer[c] for c in chaves_candidatas(chave) if c in self._buffer)
+        eleita = selecionar_gt(chave, candidatas, self.espera_ns)
+        if eleita is not None and eleita.chave == chave:
+            return QuadroGt(chave, GT_ESTADO_CASADO, list(eleita.instancias))
+        if self._descartado_ate is not None and min(chaves_candidatas(chave)) <= self._descartado_ate:
+            return QuadroGt(chave, GT_ESTADO_PERDIDO)
+        if not fechando and not (self._mais_novo is not None and self._mais_novo >= chave + self.espera_ns):
+            return None
+        if eleita is not None:
+            return QuadroGt(chave, GT_ESTADO_CASADO, list(eleita.instancias))
+        return QuadroGt(chave, GT_ESTADO_EXPIRADO)
 
-    def _expirar(self) -> None:
-        if self._mais_novo is None:
-            return
-        for chave in [c for c in self._pendentes if self._mais_novo >= c + self.espera_ns]:
-            self._resolver(chave, QuadroGt(chave, GT_ESTADO_EXPIRADO))
+    def _avaliar_pendentes(self) -> None:
+        for chave in sorted(self._pendentes):
+            desfecho = self._avaliar(chave)
+            if desfecho is not None:
+                self._resolver(chave, desfecho)
 
     @property
     def pendentes(self) -> int:

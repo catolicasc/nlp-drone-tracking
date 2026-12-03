@@ -24,12 +24,21 @@ def conf_dict(found=True, posture="lying", box=CAIXA, origem="yolo", abstain=Fal
             "motivo": motivo, **extra}
 
 
-def assoc_quadro(pose="origem", camera_info="origem", base="simulacao", pose_dt=0.02, ci_dt=0.0) -> dict:
-    """`associacao_quadro` do resultado de percepcao (#102): por padrao pose e CameraInfo associadas ao quadro."""
+# intrinsecos do modelo de camera dos testes de projecao (`sensors.camera` 960x540, 18 mm, aberturas 20,955 x 11,785 mm)
+INTRINSECOS_960 = {"width": 960, "height": 540, "fx": 18.0 / 20.955 * 960, "fy": 18.0 / 11.785 * 540, "cx": 480.0, "cy": 270.0}
+
+
+def assoc_quadro(pose="origem", camera_info="origem", base="simulacao", pose_dt=0.02, ci_dt=0.0, intrinsecos=...) -> dict:
+    """`associacao_quadro` do resultado de percepcao (#102): por padrao pose e CameraInfo associadas ao quadro; a CameraInfo
+    associada leva os intrinsecos validados do quadro (`intrinsecos=None` os omite, como um resultado anterior a #110)."""
     def bloco(valor, dt):
         return {"associacao": valor, "base": base, "dt_s": dt if valor == "origem" else None, "tol_s": 0.1,
                 "motivo": "" if valor == "origem" else f"{valor}: nao associada"}
-    return {"pose": bloco(pose, pose_dt), "camera_info": bloco(camera_info, ci_dt)}
+    ci = bloco(camera_info, ci_dt)
+    intr = INTRINSECOS_960 if intrinsecos is ... else intrinsecos
+    if camera_info == "origem" and intr is not None:
+        ci["intrinsecos"] = dict(intr)
+    return {"pose": bloco(pose, pose_dt), "camera_info": ci}
 
 
 def obs_c02(step=3, *, x=4.0, y=3.0, confirmacao=None, instancias=None, backend="yolo+vlm", associacao=None, **kw) -> dict:
