@@ -14,6 +14,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import reconstruir_manifest as rec  # noqa: E402
 from v2_vlm_drone.run_manifest import validar_sequencia  # noqa: E402
 from v2_vlm_drone.run_recorder_core import RunRecorderCore  # noqa: E402
 
@@ -218,3 +221,51 @@ def test_pausa_do_clock_no_limite_e_inclusiva_e_sem_arredondar(tmp_path, pausa_s
     assert abs(clock["pausa_max_s"] - pausa_s) < 1e-6                              # bruto, nao 10.0
     assert m["valida"] is valida
     assert clock["problema"] == ("" if valida else "pausa_no_meio")
+
+
+# ---------------------------------------------------------------- #63 itens 6 e 8: reconstrucao equivalente ao recorder
+def _pausa_de(tmp_path, pausa_s):
+    ticks = [(101.0 + i, 1001.0 + i) for i in range(10)]
+    ticks += [(110.0 + pausa_s, 1011.0)]
+    ticks += [(111.0 + pausa_s + i, 1012.0 + i) for i in range(80)]
+    return _run_com_clock(tmp_path, ticks), tmp_path / "c" / "run_001_7"
+
+
+def test_reconstrucao_sem_manifest_anterior_declara_relogio_indeterminado_em_vez_de_aceitar(tmp_path):
+    m0, run = _pausa_de(tmp_path, 10.0)
+    assert m0["valida"] is False and m0["config"]["clock"]["problema"] == "pausa_no_meio"   # o original
+    # com a telemetria (manifest anterior) a reconstrucao preserva o limite inclusivo de 10 s
+    com = rec.reconstruir(run)
+    assert com["valida"] is False and com["config"]["clock"]["problema"] == "pausa_no_meio"
+    (run / "manifest.json").unlink()
+    sem = rec.reconstruir(run, condicao="hibrido")
+    assert sem["valida"] is False and sem["config"]["tempo_base"] == "indeterminado"
+    assert sem["config"]["clock"]["problema"] == "sem_telemetria" and "clock_sim: sem_telemetria" in sem["motivo_invalida"]
+    assert sem["config"]["reconstrucao"]["clock_de"] == "sem_telemetria"
+
+
+def test_reconstrucao_sem_clock_nenhum_continua_parede_e_valida(tmp_path):
+    core = novo(tmp_path)
+    core.on_status(started("A"), 100.0, 100.0)
+    core.on_status(stats("A"), 100.5, 100.5)
+    core.on_status(fim("A"), 130.0, 130.0)
+    run = tmp_path / "c" / "run_001_7"
+    (run / "manifest.json").unlink()
+    m = rec.reconstruir(run, condicao="hibrido")
+    assert m["config"]["tempo_base"] == "parede" and m["valida"] is True
+
+
+def test_agl_min_igual_no_recorder_e_na_reconstrucao_com_leitura_de_0_2996(tmp_path):
+    core = novo(tmp_path)
+    core.on_clock(1000.0, 99.0)
+    core.on_status(started("A"), 100.0, 100.0)
+    core.on_status(stats("A"), 100.5, 100.5)
+    for i in range(98):
+        core.on_clock(1001.0 + i, 101.0 + i)
+    core.on_range(0.2996, 120.0)
+    core.on_range(2.5, 121.0)
+    core.on_status(fim("A"), 200.0, 200.0)
+    run = tmp_path / "c" / "run_001_7"
+    original = manifest(tmp_path, "run_001_7")
+    recon = rec.reconstruir(run)
+    assert original["seguranca"]["agl_min_m"] == recon["seguranca"]["agl_min_m"] == 0.3

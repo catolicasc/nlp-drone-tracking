@@ -31,6 +31,10 @@ CLOCK_CONGELADO_S = 10.0
 # Falha de infraestrutura do VLM (issue #62): prefixo do `motivo_invalida`; o agregador lista essas runs
 # em "re-executar". O sufixo e o desfecho da ultima tentativa (`http_503`, `timeout`, `url_error`).
 MOTIVO_INFRA_VLM = "infra: vlm indisponivel"
+# Reconstrucao sem a telemetria original do /clock (#63 item 6): havia /clock, mas regressoes/congelamento/pausa nao
+# podem ser verificados -> relogio `indeterminado`, problema `sem_telemetria`. A chave marca o dict `clock` do builder.
+CLOCK_CHAVE_SEM_TELEMETRIA = "telemetria_ausente"
+PROBLEMA_CLOCK_SEM_TELEMETRIA = "sem_telemetria"
 
 
 # ---------------------------------------------------------------- utilitarios
@@ -245,6 +249,8 @@ def avaliar_clock(
     visto = int(clock.get("mensagens", 0) or 0) > 0 or t0_sim is not None
     if not visto:
         return "parede", ""
+    if clock.get(CLOCK_CHAVE_SEM_TELEMETRIA):
+        return "indeterminado", PROBLEMA_CLOCK_SEM_TELEMETRIA
     if int(clock.get("regressoes", 0) or 0) > 0:
         return "indeterminado", "regressivo"
     if t0_sim is None or t1_sim is None or t1_sim <= t0_sim:
