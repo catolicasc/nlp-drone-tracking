@@ -73,7 +73,7 @@ def test_gt_antes_ou_depois_do_tool_result_pontua_o_quadro_pela_instancia(tmp_pa
     c = conf0(m)
     assert (c["classe"], c["classe_instancia"], c["criterio_classe"]) == ("verdadeira", "vitima", "instancia")
     assert c["instancia_prim"] == VITIMA["prim"] and m["deteccao"]["gt_por_frame"] == {
-        "analisados": 1, "casados": 1, "perdidos": 0, "expirados": 0}
+        "analisados": 1, "casados": 1, "perdidos": 0, "expirados": 0, "reinicios": 0}
     assert GT_FRAMES_ARQUIVO in m["arquivos"] and (run / GT_FRAMES_ARQUIVO).is_file()
     assert ler_gt_frames(run / GT_FRAMES_ARQUIVO) == [{"chave_ns": K, "estado": "casado", "instancias": [VITIMA, FUNDO_FORA]}]
 
@@ -90,7 +90,7 @@ def test_gt_que_nao_chega_expira_e_a_confirmacao_e_pontuada_pela_projecao_declar
     _, run, m = missao(tmp_path, [com_chave(obs_c02())], quando="nunca")
     c = conf0(m)
     assert (c["classe_instancia"], c["criterio_classe"]) == ("sem_gt_por_frame", "projecao")
-    assert m["deteccao"]["gt_por_frame"] == {"analisados": 1, "casados": 0, "perdidos": 0, "expirados": 1}
+    assert m["deteccao"]["gt_por_frame"] == {"analisados": 1, "casados": 0, "perdidos": 0, "expirados": 1, "reinicios": 0}
     assert ler_gt_frames(run / GT_FRAMES_ARQUIVO) == [{"chave_ns": K, "estado": "expirado", "instancias": None}]
 
 
@@ -105,7 +105,7 @@ def test_expira_pelo_proprio_fluxo_de_gt_com_a_espera_configuravel(tmp_path):
     """GT dos quadros vizinhos chega (o fluxo anda), mas o do quadro analisado nao: expira apos `espera_gt_s` de simulacao."""
     vizinhos = [(K + i * PERIODO, []) for i in range(1, 40)]            # ~2,6 s depois do quadro
     _, _, m = missao(tmp_path / "a", [com_chave(obs_c02())], gt=vizinhos, espera_gt_s=2.0)
-    assert m["deteccao"]["gt_por_frame"] == {"analisados": 1, "casados": 0, "perdidos": 0, "expirados": 1}
+    assert m["deteccao"]["gt_por_frame"] == {"analisados": 1, "casados": 0, "perdidos": 0, "expirados": 1, "reinicios": 0}
     # com espera maior que o fluxo recebido, o quadro ainda esperava: expira so no fechamento do run (mesmo desfecho)
     _, _, m2 = missao(tmp_path / "b", [com_chave(obs_c02())], gt=vizinhos, espera_gt_s=30.0)
     assert m2["deteccao"]["gt_por_frame"]["expirados"] == 1
@@ -127,7 +127,7 @@ def test_gt_por_frame_conta_casados_expirados_e_sem_carimbo_em_uma_varredura(tmp
     gt = [(K, [VITIMA]), (k3, [])] + [(k3 + i * PERIODO, []) for i in range(1, 40)]    # k2 nunca publicado; fluxo passa de k2+2 s
     _, run, m = missao(tmp_path, obs3, gt=gt)
     n = m["deteccao"]["gt_por_frame"]
-    assert n == {"analisados": 4, "casados": 2, "perdidos": 1, "expirados": 1}
+    assert n == {"analisados": 4, "casados": 2, "perdidos": 1, "expirados": 1, "reinicios": 0}
     assert n["analisados"] == n["casados"] + n["perdidos"] + n["expirados"]
     estados = [(q["chave_ns"], q["estado"]) for q in ler_gt_frames(run / GT_FRAMES_ARQUIVO)]
     assert sorted(estados, key=str) == sorted([(K, "casado"), (k2, "expirado"), (k3, "casado"), (None, "perdido")], key=str)
@@ -141,7 +141,7 @@ def test_run_sem_percepcao_tem_gt_por_frame_zerado_e_arquivo_vazio(tmp_path):
         core.on_status({k: v for k, v in ev.items() if not k.startswith("_")}, 100.0 + i, 100.0 + i)
     run = tmp_path / "c" / "run_001_7"
     m = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
-    assert m["deteccao"]["gt_por_frame"] == dict.fromkeys(se.GT_POR_FRAME_CAMPOS, 0)
+    assert m["deteccao"]["gt_por_frame"] == dict.fromkeys((*se.GT_POR_FRAME_CAMPOS, *se.GT_POR_FRAME_CAMPOS_ADITIVOS), 0)
     assert (run / GT_FRAMES_ARQUIVO).read_text(encoding="utf-8") == ""
 
 

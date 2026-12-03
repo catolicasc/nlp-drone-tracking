@@ -19,7 +19,9 @@ from .projecao_alvo import ContextoProjecao
 from .run_manifest import (
     CLOCK_CAMPOS, CONF_MIN_C01, ORCAMENTO_S_C01, TOOLS_DETECCAO, build_manifest, decodificar_resultado, proximo_run,
 )
-from .status_events import GT_ESTADO_CASADO, GT_ESTADOS, GT_POR_FRAME_CAMPO
+from .status_events import (
+    GT_ESTADO_CASADO, GT_ESTADOS, GT_POR_FRAME_CAMPO, RECUO_CLOCK_MAX_REGISTROS, RECUO_T_ANTES_S, RECUO_T_DEPOIS_S,
+)
 
 CarregarGt = Callable[[], "tuple[dict[str, Any] | None, Path | None, str]"]
 
@@ -205,6 +207,12 @@ class RunRecorderCore:
         self._clk_regress = 0
         self._clk_ultimo_avanco_mono: float | None = None
         self._clk_pausa_max_s = 0.0   # maior intervalo sem avanco do /clock DENTRO da run (C10)
+        self._recuos_clock: list[dict[str, float]] = []   # `anomalias.recuo_clock` da run aberta (#112): {t_antes_s, t_depois_s}
+        # EPOCA do pareamento (#112): a missao e a epoca. `_ultima_missao` = `mission_id` da ultima run aberta (sobrevive ao
+        # fechamento); `_agente_novo` = chegou um `ready` desde entao (outro processo do agente: outra sessao).
+        self._abriu_run = False
+        self._ultima_missao: str | None = None
+        self._agente_novo = False
         self._last_pose_t = 0.0
         self._status_log = None
         self._pose_f = None
@@ -226,6 +234,9 @@ class RunRecorderCore:
             self._clk_msgs += 1
             if self.sim_now is not None and sim_s < self.sim_now - 1e-9:
                 self._clk_regress += 1
+                if len(self._recuos_clock) < RECUO_CLOCK_MAX_REGISTROS:   # a contagem total fica em `clock.regressoes`
+                    self._recuos_clock.append({RECUO_T_ANTES_S: round(self.sim_now, 3), RECUO_T_DEPOIS_S: round(sim_s, 3)})
+                    self._log(f"AVISO: /clock recuou dentro da run {self.run_dir.name}: {self.sim_now:.3f} s -> {sim_s:.3f} s")
         if self.sim_now is None or sim_s > self.sim_now + 1e-9:
             if self.run_dir is not None and self._clk_ultimo_avanco_mono is not None:
                 # pausa no meio da run: o clock parou e voltou; so o fim congelado nao basta
@@ -290,6 +301,8 @@ class RunRecorderCore:
         ev[CARIMBO_SIM] = self.sim_now  # tempo de simulacao na recepcao (None sem /clock)
         kind = ev.get("event")
         mid = ev.get("mission_id")
+        if kind == "ready":
+            self._agente_novo = True    # outro processo do agente: o proximo `started` abre outra epoca de pareamento (#112)
         if kind == "started":
             if self.run_dir is not None:
                 # missao nova sem terminal da anterior: o erro sintetico entra NOS EVENTOS do run fechado
@@ -355,7 +368,9 @@ class RunRecorderCore:
         self.pose_rows = []
         self.range_rows = []
         self.pedestres_rows = []
+        self._recuos_clock = []
         self.pareador.iniciar_run()
+        self._reiniciar_epoca_se_missao_nova(ev.get("mission_id"))
         self.mission_id = ev.get("mission_id")
         self.t0_wall = float(ev[CARIMBO_PAREDE])
         self.t0_mono = float(ev[CARIMBO_MONOTONICO])
@@ -381,6 +396,25 @@ class RunRecorderCore:
         self._range_csv.writerow(RANGE_CSV_CAMPOS)
         self._log(f"run aberto: {self.run_dir}")
 
+    def _reiniciar_epoca_se_missao_nova(self, mission_id: Any) -> None:
+        """A missao e a epoca do pareamento quadro x GT (#112, achado 18 da rodada 4 da #93). O carimbo do quadro nao
+        identifica a epoca; um buffer de GT que atravessa duas missoes pode casar o quadro da segunda com GT da primeira
+        quando o `/clock` recua (5 s: o GT novo vira "duplicata"; 11 s: reinicio julgado contra o fluxo anterior), e a
+        posicao do status passa a decidir classe/sucesso/TTD. Por isso `started` de uma missao DIFERENTE da anterior (ou
+        sem `mission_id`, identidade ambigua), ou depois de um `ready` (agente novo), descarta buffer, pendentes e epoca
+        (`PareadorGt.reiniciar_epoca`, contado em `gt_por_frame.reinicios`) e avisa no log. A primeira run do gravador
+        nao tem epoca anterior: o GT recebido antes do `started` fica (o quadro analisado logo depois ainda o usa)."""
+        motivo = ""
+        if self._abriu_run:
+            if self._agente_novo:
+                motivo = "agente novo (`ready`)"
+            elif mission_id is None or mission_id != self._ultima_missao:
+                motivo = f"missao nova (mission_id {self._ultima_missao!r} -> {mission_id!r})"
+        if motivo:
+            self.pareador.reiniciar_epoca()
+            self._log(f"AVISO: epoca do pareamento GT reiniciada ({motivo}): buffer, pendentes e desfechos descartados")
+        self._abriu_run, self._ultima_missao, self._agente_novo = True, mission_id, False
+
     def _fechar_arquivos(self) -> None:
         for f in (self._status_log, self._pose_f, self._range_f, self._pedestres_f):
             if f:
@@ -399,7 +433,7 @@ class RunRecorderCore:
         clock = dict(zip(CLOCK_CAMPOS, (self._clk_msgs, self._clk_regress, congelado, self._clk_pausa_max_s)))   # bruto
         self._fechar_arquivos()
         arquivos = ["pose.csv", "range_down.csv", "status.log"]
-        gt_frames = self._gravar_gt_frames(run_dir)
+        gt_frames, gt_reinicios = self._gravar_gt_frames(run_dir)
         arquivos.append(GT_FRAMES_ARQUIVO)
         if self.pedestres_rows:
             arquivos.append(PEDESTRES_CSV_ARQUIVO)
@@ -434,6 +468,8 @@ class RunRecorderCore:
             arquivos=arquivos,
             projecao=self.projecao,
             gt_frames=gt_frames,
+            gt_reinicios=gt_reinicios,
+            recuo_clock=list(self._recuos_clock),
         )
         (run_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         r = manifest["resultado"]
@@ -457,15 +493,17 @@ class RunRecorderCore:
             config["topico_instancias"] = self.topico_instancias
         return config
 
-    def _gravar_gt_frames(self, run_dir: Path) -> list[dict[str, Any]]:
-        """Fecha o pareamento do run (o que ainda esperava expira), grava `gt_frames.jsonl` e devolve as linhas."""
+    def _gravar_gt_frames(self, run_dir: Path) -> tuple[list[dict[str, Any]], int]:
+        """Fecha o pareamento do run (o que ainda esperava expira), grava `gt_frames.jsonl` e devolve as linhas e os
+        descartes de epoca que valeram para a run (`gt_por_frame.reinicios`, #112)."""
         quadros = [_linha_gt_frame(q) for q in self.pareador.fechar_run()]
         with (run_dir / GT_FRAMES_ARQUIVO).open("w", encoding="utf-8") as f:
             for q in quadros:
                 f.write(json.dumps(q, ensure_ascii=False) + "\n")
-        contagem = contagem_gt_por_frame(quadros)
+        reinicios = self.pareador.retirar_reinicios()
+        contagem = contagem_gt_por_frame(quadros, reinicios)
         self._log(f"{GT_POR_FRAME_CAMPO}: {contagem} ({self.pareador.mensagens} mensagens de GT recebidas)")
-        return quadros
+        return quadros, reinicios
 
     def shutdown(self) -> None:
         """Encerramento com run aberto: grava o manifest parcial do PROPRIO run, marcado invalido."""

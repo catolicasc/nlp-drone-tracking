@@ -23,10 +23,14 @@ pendente; quadro registrado depois, consultando o buffer):
    espera o fechamento da janela (ou do run) para que uma exata tardia ainda possa vencer. Mensagem REPETIDA (mesmo
    carimbo) nao substitui a primeira: conserva conteudo e `visto_ate`, e uma duplicata depois da janela nao invalida um par.
 3. EPOCA E RETENCAO (fronteiras da garantia, documentadas em `docs/gravacao_runs.md`):
-   - Reinicio de epoca: carimbo que recua mais que `REGRESSAO_RELOGIO_S` (Isaac reiniciado) zera o buffer; a PRIMEIRA
-     mensagem da epoca nova e julgada contra o fluxo ANTERIOR (`visto_ate` = o maior carimbo da epoca velha), nao contra
-     "nada": e a mesma coisa que o quadro pendente ja viu quando o fluxo antigo passou da janela dele. O `tool_result` so
-     carrega o carimbo, nao a epoca: um quadro registrado depois do reinicio e atribuido a epoca corrente.
+   - Reinicio de epoca por carimbo: carimbo que recua mais que `REGRESSAO_RELOGIO_S` (Isaac reiniciado) zera o buffer; a
+     PRIMEIRA mensagem da epoca nova e julgada contra o fluxo ANTERIOR (`visto_ate` = o maior carimbo da epoca velha), nao
+     contra "nada": e a mesma coisa que o quadro pendente ja viu quando o fluxo antigo passou da janela dele. O
+     `tool_result` so carrega o carimbo, nao a epoca: um quadro registrado depois do reinicio e atribuido a epoca corrente.
+   - Reinicio de epoca por MISSAO (#112): a missao e a epoca. O gravador (`RunRecorderCore`) chama `reiniciar_epoca` ao abrir
+     a run de uma missao DIFERENTE da anterior (ou de um agente novo): buffer, `visto_ate`, retencao, pendentes e desfechos
+     sao descartados, de modo que nenhum quadro da missao nova case com GT da anterior, qualquer que seja o recuo do `/clock`
+     (5 s, abaixo do limiar de `REGRESSAO_RELOGIO_S`, ou 11 s) ou a posicao do status. Cada descarte conta em `reinicios`.
    - Retencao (`retencao_quadros` carimbos distintos, o mais antigo recebido sai primeiro): quadro cuja candidata ja saiu do
      buffer e sem exata elegivel e `perdido`, tanto ao registrar quanto quando a saida acontece com o quadro pendente
      (nunca `casado` num caminho e `perdido` no outro). A independencia da posicao do status vale enquanto as candidatas
@@ -46,7 +50,7 @@ from typing import Any, Iterable
 from .cena_dinamica import chaves_candidatas
 from .status_events import (
     GT_ESTADO_CASADO, GT_ESTADO_EXPIRADO, GT_ESTADO_PERDIDO, GT_ESTADOS, GT_FRAMES_ANALISADOS, GT_FRAMES_CASADOS,
-    GT_FRAMES_EXPIRADOS, GT_FRAMES_PERDIDOS, INSTANCIAS_CHAVE_NS_CAMPO,
+    GT_FRAMES_EXPIRADOS, GT_FRAMES_PERDIDOS, GT_FRAMES_REINICIOS, INSTANCIAS_CHAVE_NS_CAMPO,
 )
 
 ESPERA_S_PADRAO = 2.0              # espera (s de SIMULACAO) pelas instancias de um quadro ja registrado
@@ -116,8 +120,9 @@ def selecionar_gt(chave_quadro: int, mensagens: Iterable[MensagemGt], espera_ns:
 class PareadorGt:
     """Buffer de GT por carimbo + pendencias de quadros analisados. Sem relogio proprio (nada de parede): toda decisao
     de tempo sai dos carimbos das mensagens de GT. Estado do run (`pendentes`, `resultados`) e zerado em `iniciar_run`;
-    o buffer de GT atravessa runs (quadros logo antes do `started` ainda podem ser analisados), mas e zerado se o
-    carimbo recua mais que `REGRESSAO_RELOGIO_S` (Isaac reiniciado: o tempo de simulacao recomecou)."""
+    o buffer de GT atravessa runs da MESMA missao/agente (quadros logo antes do `started` ainda podem ser analisados), mas e
+    zerado se o carimbo recua mais que `REGRESSAO_RELOGIO_S` (Isaac reiniciado: o tempo de simulacao recomecou) ou quando o
+    gravador abre a run de uma missao nova (`reiniciar_epoca`, #112)."""
 
     def __init__(self, espera_s: float = ESPERA_S_PADRAO, retencao_quadros: int = RETENCAO_QUADROS_PADRAO) -> None:
         if espera_s < 0 or retencao_quadros < 1:
@@ -132,13 +137,34 @@ class PareadorGt:
         self._pendentes: set[int] = set()
         self._resultados: dict[int, QuadroGt] = {}
         self._sem_chave = 0
+        self._reinicios = 0                         # descartes de epoca desde a ultima `retirar_reinicios` (#112)
 
     # ------------------------------------------------------------ entradas
     def iniciar_run(self) -> None:
-        """Run novo: zera pendencias e desfechos; o buffer de GT fica."""
+        """Run novo: zera pendencias e desfechos; o buffer de GT fica (a menos que o gravador chame `reiniciar_epoca`:
+        missao diferente da anterior)."""
         self._pendentes = set()
         self._resultados = {}
         self._sem_chave = 0
+
+    def reiniciar_epoca(self) -> None:
+        """Descarta TUDO o que pertence a epoca anterior (#112, achado 18 da rodada 4 da #93): buffer de GT, o fluxo visto
+        (`_mais_novo`), a marca de retencao, pendentes e desfechos. O chamador (o gravador) o faz ao abrir a run de uma missao
+        nova: o carimbo do quadro nao identifica a epoca, entao um buffer que atravessa a missao pode casar um quadro novo
+        com GT antigo (recuo do `/clock` menor que `REGRESSAO_RELOGIO_S` vira "duplicata"; maior que ele e julgado contra o
+        fluxo anterior). A ordem de recepcao (`_ordem`) e o contador de mensagens nao zeram. Conta em `reinicios`."""
+        self._buffer.clear()
+        self._mais_novo = self._descartado_ate = None
+        self._pendentes = set()
+        self._resultados = {}
+        self._sem_chave = 0
+        self._reinicios += 1
+
+    def retirar_reinicios(self) -> int:
+        """Descartes de epoca (por missao, agente novo ou recuo de carimbo) desde a ultima chamada: o gravador a faz ao fechar
+        cada run, de modo que `deteccao.gt_por_frame.reinicios` = os que valeram para ESSA run (inclui o do proprio `started`)."""
+        n, self._reinicios = self._reinicios, 0
+        return n
 
     def on_instancias(self, chave_ns: int, instancias: list[dict[str, Any]]) -> None:
         """Uma mensagem de GT (`cena_dinamica.instancias_da_mensagem` do `header.stamp` = `chave_ns`): guarda (a primeira
@@ -149,6 +175,7 @@ class PareadorGt:
         if fluxo_anterior is not None and chave < fluxo_anterior - round(REGRESSAO_RELOGIO_S * _NS):
             self._buffer.clear()          # o tempo de simulacao recomecou: chaves antigas nao valem mais
             self._mais_novo = self._descartado_ate = None
+            self._reinicios += 1
             # `fluxo_anterior` fica como `visto_ate` DESTA mensagem: ela e julgada contra o fluxo que a precedeu
         if chave not in self._buffer:
             self._buffer[chave] = MensagemGt(chave, self._ordem, fluxo_anterior, list(instancias))
@@ -224,9 +251,10 @@ class PareadorGt:
 
 
 # ------------------------------------------------------------------ o que o gravador persiste e o manifest le
-def contagem_gt_por_frame(quadros: Iterable[dict[str, Any] | QuadroGt]) -> dict[str, int]:
+def contagem_gt_por_frame(quadros: Iterable[dict[str, Any] | QuadroGt], reinicios: int | None = None) -> dict[str, int]:
     """`deteccao.gt_por_frame` = {analisados, casados, perdidos, expirados} a partir dos desfechos (objetos ou as
-    linhas lidas de `gt_frames.jsonl`). Estado desconhecido e erro: nunca vira contagem silenciosa."""
+    linhas lidas de `gt_frames.jsonl`) e, com `reinicios` (#112; None = run anterior a #112, o campo fica ausente), o
+    numero de descartes de epoca. Estado desconhecido e erro: nunca vira contagem silenciosa."""
     n = {GT_FRAMES_CASADOS: 0, GT_FRAMES_PERDIDOS: 0, GT_FRAMES_EXPIRADOS: 0}
     chave_de = {GT_ESTADO_CASADO: GT_FRAMES_CASADOS, GT_ESTADO_PERDIDO: GT_FRAMES_PERDIDOS, GT_ESTADO_EXPIRADO: GT_FRAMES_EXPIRADOS}
     for q in quadros:
@@ -234,7 +262,7 @@ def contagem_gt_por_frame(quadros: Iterable[dict[str, Any] | QuadroGt]) -> dict[
         if estado not in GT_ESTADOS:
             raise ValueError(f"estado de quadro de GT desconhecido: {estado!r} (esperado um de {sorted(GT_ESTADOS)})")
         n[chave_de[estado]] += 1
-    return {GT_FRAMES_ANALISADOS: sum(n.values()), **n}
+    return {GT_FRAMES_ANALISADOS: sum(n.values()), **n, **({} if reinicios is None else {GT_FRAMES_REINICIOS: int(reinicios)})}
 
 
 def instancias_por_chave(quadros: Iterable[dict[str, Any] | QuadroGt]) -> dict[int, list[dict[str, Any]]]:

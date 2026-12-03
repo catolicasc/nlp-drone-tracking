@@ -25,6 +25,8 @@ from .projecao_alvo import (
     RAIO_ALVO_PADRAO_M, ContextoProjecao, contexto_com_intrinsecos_do_quadro, motivo_sem_associacao, projetar_pe,
 )
 from .status_events import (
+    ANOMALIA_RECUO_CLOCK,
+    ANOMALIAS_CAMPO,
     ASSOCIACAO_QUADRO_CAMPO,
     CLASSE_INSTANCIA_EMPATE,
     CLASSE_INSTANCIA_GT_INVALIDO,
@@ -929,12 +931,14 @@ def _confirmacao_do_manifest(c: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _bloco_deteccao(cls: _Confirmacoes, fp_raio_m: float, gt_frames: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _bloco_deteccao(
+    cls: _Confirmacoes, fp_raio_m: float, gt_frames: list[dict[str, Any]] | None = None, gt_reinicios: int | None = None,
+) -> dict[str, Any]:
     """Bloco `deteccao` do manifest: contagens por classe, erro de posicao, evidencias e listas; `gt_por_frame` (#104)
-    so quando o gravador casou o GT (`gt_frames`)."""
+    so quando o gravador casou o GT (`gt_frames`), com `reinicios` (#112) quando o gravador o contou."""
     confirmacoes, candidatos = cls.confirmacoes, cls.candidatos
     return {
-        **({} if gt_frames is None else {GT_POR_FRAME_CAMPO: contagem_gt_por_frame(gt_frames)}),
+        **({} if gt_frames is None else {GT_POR_FRAME_CAMPO: contagem_gt_por_frame(gt_frames, gt_reinicios)}),
         "confirmadas": len(confirmacoes),
         "verdadeiras": cls.verdadeiras,
         "falsos_positivos": cls.fp,
@@ -972,6 +976,17 @@ def _agl_minima_m(range_rows: list[dict[str, float]]) -> float | None:
     return round(min(agl_voo), 2) if agl_voo else None
 
 
+def _bloco_seguranca(range_rows: list[dict[str, float]], stats: dict[str, Any]) -> dict[str, Any]:
+    """Bloco `seguranca` do manifest (AGL minimo medido; obstaculo/colisao ainda nao instrumentados)."""
+    return {
+        "agl_min_m": _agl_minima_m(range_rows),
+        "obst_min_m": None,
+        "colisoes": None,
+        "setpoints_recusados": 0,
+        "setpoints_clampados": int(stats.get("setpoints_clamped", 0) or 0),
+    }
+
+
 def build_manifest(
     *,
     campanha: str,
@@ -999,6 +1014,8 @@ def build_manifest(
     arquivos: list[str] | None = None,
     projecao: ContextoProjecao | None = None,
     gt_frames: list[dict[str, Any]] | None = None,  # pareamento do gravador (`gt_frames.jsonl`, #104); None = run legada
+    gt_reinicios: int | None = None,                # descartes de epoca do pareador nesta run (#112); None = nao medido (legada)
+    recuo_clock: list[dict[str, float]] | None = None,   # recuos do /clock DENTRO da run (#112); None = nao medido (legada)
 ) -> dict[str, Any]:
     """Monta o manifest. `eventos`: dicts de /v2/status com `_t` (parede, s) e, com /clock, `_ts` (simulacao).
     `projecao` (camera + heightmap, do recorder/reconstrucao) so vale p/ confirmacao estruturada sem GT por frame (#96)."""
@@ -1081,13 +1098,8 @@ def build_manifest(
         "tools": {"contagem": _contagem_de_tools(eventos)},
         "vlm": _bloco_vlm(stats),
         "trajetoria": {"distancia_m": distancia_trajetoria(pose_rows), "arquivo": "pose.csv", "amostras": len(pose_rows)},
-        "seguranca": {
-            "agl_min_m": _agl_minima_m(range_rows),
-            "obst_min_m": None,
-            "colisoes": None,
-            "setpoints_recusados": 0,
-            "setpoints_clampados": int(st.get("setpoints_clamped", 0) or 0),
-        },
-        "deteccao": _bloco_deteccao(cls, fp_raio_m, gt_frames),
+        "seguranca": _bloco_seguranca(range_rows, st),
+        "deteccao": _bloco_deteccao(cls, fp_raio_m, gt_frames, gt_reinicios),
         "arquivos": arquivos or ["pose.csv", "range_down.csv", "status.log"],
+        **({} if recuo_clock is None else {ANOMALIAS_CAMPO: {ANOMALIA_RECUO_CLOCK: list(recuo_clock)}}),
     }

@@ -210,13 +210,15 @@ def _resumo(m):
             m["deteccao"]["verdadeiras"], m["resultado"]["sucesso"], m["resultado"]["t_primeira_verdadeira_s"])
 
 
-def _contagem(estado):
-    return {"analisados": 1, "casados": estado == CASADO, "perdidos": estado == PERDIDO, "expirados": estado == EXPIRADO}
+def _contagem(estado, reinicios=0):
+    return {"analisados": 1, "casados": estado == CASADO, "perdidos": estado == PERDIDO, "expirados": estado == EXPIRADO,
+            "reinicios": reinicios}
 
 
-def _esperado_no_manifest(estado, instancias):
-    """O que o manifest deve registrar para o desfecho `(estado, instancias)` do pareador (quadro com a caixa da vitima)."""
-    n = {k: int(v) for k, v in _contagem(estado).items()}
+def _esperado_no_manifest(estado, instancias, reinicios=0):
+    """O que o manifest deve registrar para o desfecho `(estado, instancias)` do pareador (quadro com a caixa da vitima);
+    `reinicios` = descartes de epoca por recuo de carimbo na sequencia (#112)."""
+    n = {k: int(v) for k, v in _contagem(estado, reinicios).items()}
     if estado == CASADO and instancias == [VITIMA]:
         return (n, "verdadeira", "vitima", "instancia", VITIMA["prim"], 1, True)
     if estado == CASADO and instancias == [PED]:                 # a caixa da vitima sobre um pedestre do GT
@@ -232,7 +234,7 @@ def test_o_manifest_do_gravador_real_nao_depende_da_posicao_do_status(tmp_path, 
     resumos = {pos: _resumo(_manifest(tmp_path / f"p{pos}", gt, pos, espera_gt_s=espera_s)) for pos in range(len(gt) + 1)}
     assert len(set(map(repr, resumos.values()))) == 1, (nome, resumos)
     r = resumos[0]
-    assert r[:7] == _esperado_no_manifest(estado, instancias), (nome, r)
+    assert r[:7] == _esperado_no_manifest(estado, instancias, int(nome.startswith("reinicio_de_epoca"))), (nome, r)
     assert (r[7] is not None) == (r[1] == "verdadeira")                       # `t_primeira_verdadeira_s` so com verdadeira
 
 

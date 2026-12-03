@@ -104,7 +104,7 @@ def test_sondagem_do_codex_no_gravador_real_a_classe_do_manifest_nao_depende_da_
     resumos = [_resumo(_missao(tmp_path / f"p{pos}", gt, pos)) for pos in range(3)]
     assert resumos[0] == resumos[1] == resumos[2], resumos
     gt_por_frame, classe, classe_instancia, criterio, *_ = resumos[0]
-    assert gt_por_frame == {"analisados": 1, "casados": 0, "perdidos": 0, "expirados": 1}
+    assert gt_por_frame == {"analisados": 1, "casados": 0, "perdidos": 0, "expirados": 1, "reinicios": 0}
     assert (classe_instancia, criterio) == ("sem_gt_por_frame", "projecao") and classe != "verdadeira"
 
 
@@ -112,4 +112,4 @@ def test_par_dentro_da_janela_pontua_pela_instancia_no_gravador_real_em_qualquer
     gt = [(K + 2, [VITIMA]), (K + 2 * NS, [])]
     resumos = [_resumo(_missao(tmp_path / f"p{pos}", gt, pos)) for pos in range(3)]
     assert resumos[0] == resumos[1] == resumos[2], resumos
-    assert resumos[0][:4] == ({"analisados": 1, "casados": 1, "perdidos": 0, "expirados": 0}, "verdadeira", "vitima", "instancia")
+    assert resumos[0][:4] == ({"analisados": 1, "casados": 1, "perdidos": 0, "expirados": 0, "reinicios": 0}, "verdadeira", "vitima", "instancia")

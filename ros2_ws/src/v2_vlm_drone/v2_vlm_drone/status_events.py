@@ -50,6 +50,24 @@ GT_FRAMES_CASADOS = "casados"
 GT_FRAMES_PERDIDOS = "perdidos"
 GT_FRAMES_EXPIRADOS = "expirados"
 GT_POR_FRAME_CAMPOS = (GT_FRAMES_ANALISADOS, GT_FRAMES_CASADOS, GT_FRAMES_PERDIDOS, GT_FRAMES_EXPIRADOS)
+# EPOCA DO PAREAMENTO (#112, achado 18 da rodada 4 da #93): `deteccao.gt_por_frame.reinicios` = quantas vezes o gravador
+# DESCARTOU o buffer de GT (a epoca) desde o fechamento da run anterior ate o fechamento desta: `started` de missao com
+# `mission_id` diferente da anterior, `started` depois de um `ready` (agente novo) ou carimbo de GT que recuou mais que
+# `pareamento_gt.REGRESSAO_RELOGIO_S`. ADITIVO (fora de `GT_POR_FRAME_CAMPOS`, que sao os quatro contadores da soma
+# `analisados = casados + perdidos + expirados`); ausente em run anterior a #112 (aceito).
+GT_FRAMES_REINICIOS = "reinicios"
+GT_POR_FRAME_CAMPOS_ADITIVOS = (GT_FRAMES_REINICIOS,)
+
+# ANOMALIAS DA RUN (#112): bloco `anomalias` do manifest, aditivo, escrito pelo gravador. `recuo_clock` = lista de
+# `{t_antes_s, t_depois_s}`: cada vez que o `/clock` recuou DENTRO da run (a mesma missao), com as duas leituras do
+# `/clock` em s de simulacao absolutos. A run com recuo nao e invalidada por este campo (a regressao do `/clock` ja marca
+# `config.clock.problema = regressivo`); o agregador a lista como SUSPEITA em `--validar`.
+ANOMALIAS_CAMPO = "anomalias"
+ANOMALIA_RECUO_CLOCK = "recuo_clock"
+RECUO_T_ANTES_S = "t_antes_s"
+RECUO_T_DEPOIS_S = "t_depois_s"
+RECUO_CLOCK_CAMPOS = (RECUO_T_ANTES_S, RECUO_T_DEPOIS_S)
+RECUO_CLOCK_MAX_REGISTROS = 20     # teto da lista (a contagem total fica em `config.clock.regressoes`)
 
 # ISOLAMENTO DO GROUND TRUTH (#101): campos que existem so para o GRAVADOR/manifest e NUNCA podem chegar ao VLM (nem no
 # historico de mensagens, nem na memoria que vira prompt). `/v2/status` carrega o resultado COMPLETO da tool (o recorder

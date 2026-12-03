@@ -448,6 +448,15 @@ Run com `relogio=parede` é válida (o fallback é legítimo), mas **não compar
 `config.relogio: "sim"`, `t_missao_sim_s` ≈ `sim_rate × t_missao_parede_s` e que o app e o
 `[rate]` do log concordam com `sim_rate`. Testes puros: `tests/test_clock_sim.py`.
 
+**Smoke da #105: continuidade do `/clock` entre missões do mesmo boot (#112, pendente de Isaac).** Com o Isaac ligado **uma vez** e uma
+campanha de várias condições (um gravador por condição, `scripts/win/campanha.sh`), verificar e anotar aqui o que o boot fez com o tempo
+entre as missões: (1) `ros2 topic echo /clock` (ou o `status.log`: `_ts` do `started` de cada run) **sobe** de uma missão para a
+seguinte, sem voltar a 0 nem recuar; (2) nenhuma run do lote tem `anomalias.recuo_clock` não vazio, `config.clock.regressoes > 0` ou
+`gt_por_frame.reinicios > 0` (com gravador novo por condição, `reinicios` deve ser 0 em todas; 1 numa run indica missão repetida no
+mesmo gravador, agente reiniciado ou recuo de carimbo); (3) se houver recuo ou reinício do Isaac, abrir uma sessão limpa (boot novo,
+gravador novo) e **repetir a run afetada**. Resultado do smoke: _(a preencher: base `/clock` contínua entre missões? sim/não, runs
+conferidas, data)_.
+
 ## Re-pontuação por projeção (issues #84 e #85, decisão do pesquisador em #46)
 
 O critério do manifest mede a distância do **drone** à vítima (≤ 15 m); perto da origem, qualquer confirmação
@@ -819,12 +828,35 @@ continua sendo o de `status_events.py`).
        o fluxo velho passou de `K+2 s`; com espera de 20 s é `casado` em qualquer posição. O custo, documentado: o primeiro carimbo depois do
        reinício é inelegível para um quadro de mesmo carimbo, se a janela for menor que o recuo. O `tool_result` carrega só o carimbo, não a
        época: **um quadro registrado depois do reinício é atribuído à época corrente** (a independência da posição vale dentro de uma época).
+     - **Missão = época (#112, achado 18 da rodada 4 da #93).** O carimbo do quadro não identifica a época, então o buffer de GT **não
+       atravessa missões**: ao receber `started` com `mission_id` **diferente** do da run anterior (ou sem `mission_id`, identidade
+       ambígua), ou `started` depois de um `ready` (agente novo, outro processo), o gravador (`RunRecorderCore._abrir_run` →
+       `PareadorGt.reiniciar_epoca`) descarta buffer, fluxo visto, marca de retenção, pendentes e desfechos, **conta em
+       `deteccao.gt_por_frame.reinicios`** e escreve `AVISO: epoca do pareamento GT reiniciada (...)` no log. Antes, num mesmo gravador, o GT
+       da missão A atravessava o `started` de B: com o `/clock` recuado 5 s (abaixo de `REGRESSAO_RELOGIO_S`) o GT novo de B era tratado
+       como duplicata do antigo e o quadro casava com o de A; com 11 s o reinício era julgado contra o fluxo de A; nos dois casos a posição do
+       status mudava classe, `resultado.sucesso` e `t_primeira_verdadeira_s`. Agora a segunda missão tem o **mesmo desfecho que em gravador
+       novo** (`tests/test_epoca_pareamento_112.py`: recuo de 5 s e de 11 s, status em todas as posições). `reinicios` conta os descartes desde o
+       fechamento da run anterior (o do próprio `started`, um `ready` entre as runs e um recuo de carimbo > 10 s dentro da run); vale 0 numa
+       run de gravador novo. Fronteiras: (a) a **primeira** run do gravador não tem época anterior, então o GT recebido antes do seu
+       `started` fica (o quadro analisado logo depois ainda o usa); (b) numa run de missão nova, o GT recebido **antes do `started`** (entre o
+       fim da missão anterior e o início desta) pertence à época descartada; um quadro da missão nova cujo GT chegou antes do `started`
+       vira `expirado` (projeção declarada), nunca casa com GT da missão anterior; (c) mesmo `mission_id` e nenhum `ready`: o buffer atravessa
+       como antes. A operação por processo continua valendo (`scripts/win/campanha.sh` relança o gravador por condição), mas a garantia não
+       depende mais dela.
+     - **Recuo do `/clock` dentro da MESMA missão** (#112): não reinicia a época (a missão é a mesma) e não é corrigido em silêncio; é
+       **registrado**: `anomalias.recuo_clock = [{t_antes_s, t_depois_s}]` no manifest (leituras do `/clock` em s de simulação, até 20
+       registros; a contagem total fica em `config.clock.regressoes`, que já marca `config.clock.problema = regressivo` e invalida a run
+       pelo relógio). `agregar_runs.py --validar` lista a run como **SUSPEITA** nos avisos (sem reprová-la nem excluí-la por si). O recuo
+       **entre** missões não entra em `anomalias`: o `/clock` só é vigiado com run aberta; o efeito dele no pareamento é o reinício acima.
      - **Retenção** (`retencao_quadros`, 4096 carimbos distintos; sai o mais antigo recebido): quadro cuja candidata já saiu do buffer e que
        não tem exata elegível retida é **`perdido`**, tanto ao ser registrado quanto quando a saída ocorre com ele pendente (janela longa),
        nunca `casado` num caminho e `perdido` no outro. Um status que chega **depois** de a mensagem sair do buffer é `perdido` por
        definição (fora da retenção); dentro da retenção a posição não importa.
      Testes: `tests/test_selecao_gt_110.py` permuta o `tool_result` sobre sequências com duplicata, aproximada × exata, reinício de época,
-     retenção estourada e `espera_gt_s=0`, no pareador e no `RunRecorderCore` real até o `build_manifest`.
+     retenção estourada e `espera_gt_s=0`, no pareador e no `RunRecorderCore` real até o `build_manifest`;
+     `tests/test_epoca_pareamento_112.py` cobre duas missões no mesmo gravador (recuo de 5 s e 11 s, com um controle que reproduz a
+     divergência sem o reinício), `ready`, `mission_id` ausente, `anomalias.recuo_clock` e o cruzamento com o agregador.
   O desfecho de cada quadro (uma linha por carimbo distinto) vai para **`gt_frames.jsonl`** da run (`run_recorder_core.
   GT_FRAMES_ARQUIVO`/`ler_gt_frames`: `{chave_ns, estado, instancias}`), criado em todo run do recorder (vazio sem
   percepção) e listado em `arquivos`. `build_manifest(gt_frames=...)` lê dele as `instancias` de cada confirmação (pela

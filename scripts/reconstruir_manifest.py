@@ -9,7 +9,8 @@ Entradas (todas dentro do diretorio da run, que NUNCA e alterado alem do manifes
   gt_frames.jsonl   (opcional) pareamento quadro analisado <-> instancias do GT feito pelo gravador (#104): sem ele
                     (run anterior a #104) vale o `instancias` do proprio `tool_result` e o manifest nao tem `gt_por_frame`
   manifest.json     (opcional) manifest anterior: so a configuracao que o status.log nao guarda
-                    (`config`, `commit_tracking`, `condicao`, qualidade do /clock) e reaproveitada;
+                    (`config`, `commit_tracking`, `condicao`, qualidade do /clock, e a telemetria do gravador que o
+                    status.log nao guarda: `gt_por_frame.reinicios` e `anomalias.recuo_clock`, #112) e reaproveitada;
                     `config.ground_truth.problema` e `config.yolo_conf_min` (#66) sao LIDOS dele; manifest anterior
                     a #66 sem os campos: problema do GT pelo prefixo de `motivo_invalida`, piso = padrao do
                     protocolo (ou --yolo-conf-min); a origem de cada um fica em `config.reconstrucao`
@@ -42,6 +43,9 @@ from v2_vlm_drone.projecao_alvo import contexto_do_repositorio  # noqa: E402
 from v2_vlm_drone.run_manifest import (  # noqa: E402
     CLOCK_CAMPOS, CLOCK_RECONSTRUIDO_SEM_TELEMETRIA, CLOCK_SEM_MENSAGENS, CONF_MIN_C01, ORCAMENTO_S_C01, PREFIXO_MOTIVO_GT,
     SEPARADOR_MOTIVOS, build_manifest, gt_motivo_recalculavel, seed_do_run,
+)
+from v2_vlm_drone.status_events import (  # noqa: E402
+    ANOMALIA_RECUO_CLOCK, ANOMALIAS_CAMPO, GT_FRAMES_REINICIOS, GT_POR_FRAME_CAMPO,
 )
 from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run tem UM parser, ao lado do escritor)
     CARIMBO_MONOTONICO, CARIMBO_PAREDE, CARIMBO_SIM, GT_FRAMES_ARQUIVO, FormatoRunErro,
@@ -131,6 +135,16 @@ def _gt_problema_legado(antigo: dict[str, Any]) -> str:
     return ""
 
 
+def _telemetria_do_gravador(antigo: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]] | None]:
+    """(`gt_por_frame.reinicios`, `anomalias.recuo_clock`) do manifest anterior (#112): so o gravador os observa (descarte de
+    epoca do pareador, recuo do /clock), o status.log nao os guarda; None = o manifest anterior nao os tinha (run anterior a
+    #112) e o manifest reconstruido tambem nao os declara."""
+    reinicios = ((antigo.get("deteccao") or {}).get(GT_POR_FRAME_CAMPO) or {}).get(GT_FRAMES_REINICIOS)
+    recuos = (antigo.get(ANOMALIAS_CAMPO) or {}).get(ANOMALIA_RECUO_CLOCK)
+    return (reinicios if isinstance(reinicios, int) and not isinstance(reinicios, bool) else None,
+            recuos if isinstance(recuos, list) else None)
+
+
 def _piso_yolo(antigo: dict[str, Any], argumento: Any) -> tuple[float | None, str]:
     """(piso, origem) de `yolo_conf_min`: o argumento (explicito, 0/None = sem piso) vence; senao `config.yolo_conf_min`
     do manifest anterior (`null` = sem piso); manifest anterior a #66: o padrao do protocolo c01."""
@@ -172,6 +186,7 @@ def reconstruir(
         origem_clock = ORIGEM_SEM_TELEMETRIA
         clock = {**CLOCK_SEM_MENSAGENS, CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True}
     config.pop("clock", None)  # o builder recompoe `config.clock` a partir de `clock` + problema
+    gt_reinicios, recuo_clock = _telemetria_do_gravador(antigo)
     gt_problema, gt_problema_de = _problema_do_gt(antigo)
     if gt_problema_de == ORIGEM_GT_MOTIVO:  # sem o campo da #66: so o motivo que o builder nao recalcula
         gt_problema = _gt_problema_legado(antigo)
@@ -215,6 +230,8 @@ def reconstruir(
         yolo_conf_min=piso,
         arquivos=arquivos,
         gt_frames=_lendo(ler_gt_frames, run_dir / GT_FRAMES_ARQUIVO),
+        gt_reinicios=gt_reinicios,
+        recuo_clock=recuo_clock,
         projecao=_projecao(Path(raiz), str(config.get("terrain") or ""), str(config.get("sim_yaml_sha256") or "")),
         **t,
     )

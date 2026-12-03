@@ -180,7 +180,7 @@ def test_o_modelo_nunca_le_o_gt_por_instancia_mas_o_gravador_casa(nome, args, mo
 
     # (iv) o GRAVADOR recebe o GT do Isaac, casa pelo carimbo do quadro analisado e o manifest pontua POR INSTANCIA
     m = gravador_recebe(tmp_path, node.eventos)
-    assert m["deteccao"]["gt_por_frame"] == {"analisados": 1, "casados": 1, "perdidos": 0, "expirados": 0}
+    assert m["deteccao"]["gt_por_frame"] == {"analisados": 1, "casados": 1, "perdidos": 0, "expirados": 0, "reinicios": 0}
     assert {c["criterio_classe"] for c in m["deteccao"]["confirmacoes"]} <= {"instancia"}
     if mode == "hybrid":
         assert m["deteccao"]["confirmacoes"] and all(c["classe_instancia"] == "nenhuma" for c in m["deteccao"]["confirmacoes"])
