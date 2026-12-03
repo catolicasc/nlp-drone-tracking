@@ -25,7 +25,11 @@ from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.ros_tools import (  # noqa: E402
     ABORT_ACAO_LAND, ABORT_ACAO_NENHUMA, ABORT_ACAO_RTL, MODO_LAND, MODO_RTL, V2RosTools,
 )
+from v2_vlm_drone.run_manifest import (  # noqa: E402
+    TERMINO_ABORT_NAO_CONFIRMADO, TERMINO_ABORT_RECUSADO, TERMINO_LAND_SEGURANCA, build_manifest,
+)
 from v2_vlm_drone.tool_defs import (  # noqa: E402
+    ABORT_CAMPOS_ACEITO,
     ERRO_DETECTOR_INDISPONIVEL,
     ERRO_IMAGEM_DESATUALIZADA,
     ERRO_IMAGEM_INVALIDA,
@@ -541,6 +545,41 @@ def test_safe_abort_so_e_ok_com_modo_observado_no_px4(rtl, rtl_conf, land, land_
     assert t.task_result["abort_recusado"] is (not ok) and r["rtl_aceito"] is rtl
     assert r["rtl_confirmado_px4"] is rtl_conf
     assert pedidos == ([MODO_RTL] if rtl_conf else [MODO_RTL, MODO_LAND])
+
+
+@pytest.mark.parametrize("rtl,rtl_conf,land,land_conf,termino", [
+    (True, True, None, None, TERMINO_LAND_SEGURANCA),                       # RTL confirmado no PX4
+    (True, False, True, True, TERMINO_LAND_SEGURANCA),                      # RTL sem confirmacao, LAND confirmado
+    (True, False, True, False, TERMINO_ABORT_NAO_CONFIRMADO),               # ambos aceitos, nenhum observado
+    (True, False, False, False, TERMINO_ABORT_NAO_CONFIRMADO),              # so o RTL foi aceito
+    (False, False, True, False, TERMINO_ABORT_NAO_CONFIRMADO),              # so o LAND foi aceito
+    (False, False, False, False, TERMINO_ABORT_RECUSADO),                   # nada aceito
+])
+def test_resultado_real_do_safe_abort_vira_termino_no_manifest(rtl, rtl_conf, land, land_conf, termino):
+    """Efeito observavel (#74): escritor (`safe_abort`) e leitor (`_abort_aceito`) so concordam via `ABORT_CAMPOS_ACEITO`."""
+    t = make_tools("yolo_only", yolo_found=False, vlm_found=False)
+    aceita = {MODO_RTL: rtl, MODO_LAND: land}
+    confirma = {MODO_RTL: rtl_conf, MODO_LAND: land_conf}
+
+    def set_mode(mode):
+        if confirma[mode]:
+            t._state.mode = mode
+        return aceita[mode], "mode_sent=True" if aceita[mode] else "recusado"
+
+    t._set_mode = set_mode
+    resultado = t.safe_abort({"reason": "teste"})  # string JSON, como o agente a publica em /v2/status
+    assert {k for k in json.loads(resultado) if k in ABORT_CAMPOS_ACEITO} == set(ABORT_CAMPOS_ACEITO)
+    t0 = 1_000_000.0
+    eventos = [
+        {"event": "started", "task": "teste", "max_steps": 5, "perception_mode": "yolo_only", "_t": t0},
+        {"event": "tool_result", "tool": "safe_abort", "result": resultado, "_t": t0 + 1},
+        {"event": "finished", "success": False, "aborted": True, "terminal_tool": "safe_abort", "_t": t0 + 2},
+    ]
+    m = build_manifest(
+        campanha="c00_piloto", run="run_001_7", seed=7, condicao="yolo_only", eventos=eventos, pose_rows=[],
+        range_rows=[], ground_truth=None, config={}, commit_tracking="abc1234", t0_wall=t0, t1_wall=t0 + 2,
+    )
+    assert m["resultado"]["termino"] == termino and m["resultado"]["sucesso"] is False
 
 
 def test_safe_abort_tenta_land_quando_o_servico_rtl_lanca_excecao():

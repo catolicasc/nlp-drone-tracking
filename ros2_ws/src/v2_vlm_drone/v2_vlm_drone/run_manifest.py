@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 
 from .ground_truth import pessoas_alvo, problema_de_spawn
 from .status_events import ERRO_TIPO_INFRA_VLM
+from .tool_defs import ABORT_CAMPOS_ACEITO
 from .vlm_client import eh_desfecho_infra
 
 SCHEMA = 1
@@ -371,13 +372,13 @@ def infra_vlm_tipo(finished: dict[str, Any], stats: dict[str, Any] | None) -> st
 
 
 def _abort_aceito(resultados: list[dict[str, Any]]) -> bool:
-    """True se algum `safe_abort` registrou um comando ACEITO pelo servico (`rtl_aceito`/`land_aceito`/
-    `aceito_pelo_servico` verdadeiros), mesmo sem o PX4 confirmar o modo. Resultado ilegivel/sem campos = nao."""
+    """True se algum `safe_abort` registrou um comando ACEITO pelo servico (`ABORT_CAMPOS_ACEITO` de `tool_defs`
+    verdadeiros), mesmo sem o PX4 confirmar o modo. Resultado ilegivel/sem campos = nao."""
     for e in resultados:
         if e.get("tool") != "safe_abort":
             continue
         r = _json_result(e)
-        if any(r.get(k) is True for k in ("rtl_aceito", "land_aceito", "aceito_pelo_servico")):
+        if any(r.get(k) is True for k in ABORT_CAMPOS_ACEITO):
             return True
     return False
 
