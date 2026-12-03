@@ -35,6 +35,8 @@ done
 [ -n "$SEEDS" ] || { echo "--seeds obrigatorio" >&2; exit 2; }
 DIR="$ROOT/runs/$CAMPANHA"; mkdir -p "$DIR"
 LOG="$DIR/campanha.log"; ISAAC_LOG_DIR="$DIR/logs"; mkdir -p "$ISAAC_LOG_DIR"
+# shellcheck source=../lib/isaac_boot.sh
+source "$ROOT/scripts/lib/isaac_boot.sh"
 log() { printf '%s %s\n' "$(date +%FT%T)" "$*" | tee -a "$LOG"; }
 
 # (seed, condicao) ja tem run valida? -> 0
@@ -59,12 +61,13 @@ derrubar_tudo() {
   $WSL 'pkill -f "v2_run_recorde[r]"; pkill -f "v2_vlm_agen[t]"; pkill -f "baseline_varredur[a]"; pkill -9 -f "px[4]"; pkill -9 -f "mavro[s]"; pkill -9 -f "ros2 launc[h]"; sleep 1' >/dev/null 2>&1
 }
 
-subir_isaac() {  # $1 = seed
-  local L="$ISAAC_LOG_DIR/isaac_seed$1.log"
+subir_isaac() {  # $1 = seed; falha rapido se o app aborta (saida fatal no log) ou o processo termina (issue #59)
+  local L="$ISAAC_LOG_DIR/isaac_seed$1.log" pid
   ( cd "$ROOT" && RATE_LOG_S=60 PEOPLE_DIAG_S=0 HEADLESS=1 \
-      powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400 > "$L" 2>&1 & )
-  for i in $(seq 1 120); do grep -aq "aguardando PX4 externo" "$L" 2>/dev/null && return 0; sleep 3; done
-  log "ERRO: Isaac nao chegou ao PLAY (seed $1); ver $L"; return 1
+      exec powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400 > "$L" 2>&1 ) &
+  pid=$!
+  esperar_boot_isaac "$L" "$pid" 120 3 && return 0
+  log "ERRO: Isaac nao chegou ao PLAY (seed $1): $ISAAC_BOOT_MOTIVO; ver $L"; return 1
 }
 
 subir_px4_mavros() {
