@@ -44,20 +44,28 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
   inteira sobre buraco = 0 pontos + aviso (spawn incompleto). O drone sobre buraco cai no plano z=0 com aviso.
 - **Seed efetiva (nome do arquivo)**: com vítimas configuradas vale `people.victims.seed` (default **7**,
   o mesmo do RNG); senão `people.seed`. Sem nenhuma, o arquivo é `..._semseed.json` e o
-  recorder o recusa (defina a seed no `sim.yaml`).
+  recorder o recusa (defina a seed no `sim.yaml`). `victims.seed` ausente **ou `null`** (`seed: null`) =
+  default 7 (`ground_truth.seed_vitimas`, `seed_origem=victims.seed(default)`); `people.seed` nulo no
+  plano de pedestres = 7 (`seed_pedestres_plano`). É **uma** resolução só, usada pelo planejador e pelo GT
+  (#54): `null` não dá `TypeError` nem seed diferente entre o plano e o arquivo. No cenário B `people.seed`
+  é obrigatória (sem ela o boot aborta com `[config] ERRO DE CONFIGURACAO`, saída 2).
 - **Sessão corrente** (issue #47): no **primeiro instante do processo** do Isaac (antes do
   `SimulationApp`, do bootstrap do IRA e do `_setup_world`) o app publica
   `sessao_atual.json` (`{session_id, completo=false, pid, iniciado_em_epoch}`) no mesmo
   diretório dos snapshots; só depois que o snapshot final do GT foi gravado ele vira
   `completo=true`. O app grava também um marcador `completo=false` do próprio GT no início
   do `_setup_people` e o snapshot final (`completo=true`, `session_id`) no fim, com escrita
-  atômica (tmp + rename). Falha ao publicar a sessão remove o marcador anterior (o GT do
-  boot passado deixa de valer) e imprime `[ground_truth] ERRO`. Spawn com menos pessoas que
+  atômica (tmp + rename). Falha ao publicar a sessão é **fatal** (#54):
+  `publicar_sessao_obrigatoria` remove o marcador anterior (o GT do boot passado deixa de valer) e levanta
+  `SessaoGtErro`; no início do boot o app imprime `[ground_truth] ERRO FATAL` e sai com `SystemExit(2)`
+  (a falha ao publicar o `completo=true` final também aborta o boot). Não existe "GT antigo aceitável":
+  o `sim.yaml`/diretório do GT precisa ser gravável antes de o Isaac subir. Spawn com menos pessoas que
   o pedido grava `spawn.incompleto=true` e `spawn.diagnostico`.
 - **Contagem efetiva dos pedestres IRA** (#47): o `setup_simulation` do IRA termina sem
   erro mesmo com menos personagens que o pedido (grupo sem asset, rig inválido). Depois do
-  setup o app conta, por identidade (`/World/Characters/pedestrians/pedestrians_<i>`), as
-  instâncias com `UsdSkel.Root` e grava `spawn.pedestres_pedidos`, `spawn.pedestres_efetivos`
+  setup o app conta, por identidade (`<raiz>/<grupo>/<grupo>_<i>`, por padrão
+  `/World/Characters/pedestrians/pedestrians_<i>`), as instâncias com `UsdSkel.Root` (o **rig**, que pode
+  ser a própria instância ou um descendente; `scenario_people.census_pedestrians`) e grava `spawn.pedestres_pedidos`, `spawn.pedestres_efetivos`
   e `people_animated_count` = **efetivos** (nunca o pedido); efetivos < pedidos →
   `spawn.incompleto=true`. Zero personagens compostos = IRA falhou (cai no fallback
   degradado abaixo).
@@ -66,19 +74,28 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
   `spawn.degradado_motivo`; os substitutos levam `classe: pedestre_substituto` (as demais
   pessoas estáticas `pessoa_estatica`, as vítimas `vitima`). No cenário B (terreno
   configurado) o GT degradado é **recusado** (run inválida); os substitutos nunca são alvo.
+  O fallback **preserva o censo do IRA** (#54): `spawn.pedestres_pedidos`/`pedestres_efetivos`,
+  `spawn.incompleto` e `pedestrians_spawn[]` continuam refletindo o que o IRA realmente compôs (ex.: 10
+  pedidos, 0 efetivos → `incompleto=true`), em vez de zerar; `degradado` e `incompleto` são campos
+  independentes, e `people_animated_count` = efetivos (0 no fallback total).
 - **Só personagens compostos contam** (#48): depois do spawn o app lê cada prim de vítima/pessoa
-  estática no stage; só conta o que tem geometria composta (`UsdSkel.Root` ou `Mesh`
-  descendente) — um `Xform` válido porém vazio (camada USD sem `defaultPrim`) não é pessoa.
+  estática no stage; só conta o que tem geometria composta = um `UsdGeom.Mesh` **ativo**
+  descendente (inclusive sob o `SkelRoot` e através de instâncias; `scenario_people.first_active_mesh`/`read_prim`,
+  #54). Um `UsdSkel.Root` sozinho, um rig cuja malha o asset desativou e um `Xform` válido porém vazio
+  (camada USD sem `defaultPrim`) **não** são pessoa.
   O GT grava o **caminho real** (`prim`, com o índice original: `victim_3` continua `victim_3`
   num spawn parcial), a **posição no mundo** lida do stage (`ComputeLocalToWorldTransform`; `x,y,z`),
   o ponto planejado (`plano`) e o caminho da geometria (`geometria`); falhas entram em
   `spawn.diagnostico` (`falha de composicao: ...`) e em `spawn.incompleto`.
 - **Pedestres: pedido × efetivo** (#48): o IRA ajusta cada ponto à NavMesh (origem se falhar) e
   sorteia posição para índices sem ponto. Logo após o setup (antes do PLAY, quando o `set_prim_pos`
-  do loader ainda é a pose de nascimento) o app lê a posição de cada instância
-  `/World/Characters/pedestrians/pedestrians_<i>` e grava `pedestrians_spawn[]` com
-  `pedido {x,y,z}` (plano; `null` se o IRA sorteou), `efetivo {x,y,z}`, `composto`,
-  `deslocamento_m` e `x,y,z` = **efetivo** (instância não composta: `null`). As vítimas se
+  do loader ainda é a pose de nascimento) o app lê a posição do **rig** (o `UsdSkel.Root` que o
+  Fabric move; não o `Xform` da instância, que tem offset local) de cada instância do censo e grava
+  `pedestrians_spawn[]` com `prim` (caminho da instância **devolvido pelo censo**: o nome do grupo vem do
+  template do IRA e pode ter sido renomeado, então o padrão `.../pedestrians/pedestrians_<i>` não é
+  reconstruído), `rig` (caminho do rig lido; `null` se não composto), `pedido {x,y,z}` (plano; `null` se o IRA
+  sorteou), `efetivo {x,y,z}`, `composto`, `deslocamento_m` e `x,y,z` = **efetivo** (instância não composta:
+  `null`). As vítimas se
   afastam dos pedestres pelas posições **efetivas**; o diagnóstico `[diag]` (`PEOPLE_DIAG_S`)
   compara cada pedestre com o **seu** ponto inicial, identificado pelo caminho
   (`nome[índice]` na linha), e não pelo ordinal da travessia USD.
@@ -93,7 +110,12 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
   `F_Medical_01/F_Medical_01.usd`; para os rigs de demonstração, só o arquivo). O app converte
   cada nome em agulha `/<pasta>/<arquivo>.usd` para o setting do IRA (que testa `agulha in url`);
   substring solta (`Medical`) é **erro de configuração**. Sem a chave, vale os assets de
-  `people.victims.assets` + os rigs `biped_demo_meters.usd`/`Biped_Setup.usd`.
+  `people.victims.assets` + os rigs `biped_demo_meters.usd`/`Biped_Setup.usd`. A semântica é de **nome
+  exato** (`scenario_people.exact_excludes`, #54): `F_Medical_01.usd` **não** exclui `F_Medical_01.usda`
+  (para excluir os dois, liste os dois). Como o filtro do IRA é por substring (`agulha in url`), ao ligar o
+  IRA o app lista os personagens do catálogo (`omni.client.list`) e **recusa a configuração** (`ValueError`,
+  o boot falha) se alguma URL for excluída sem ser o nome exato pedido (`needle_collisions`); sem a
+  listagem (offline) só avisa no log.
 - **Diretório** (igual nos dois processos): env `V2_GROUND_TRUTH_DIR` >
   `world.ground_truth_dir` (relativo à raiz do projeto) > `runs/ground_truth`. Use
   caminhos que o Windows (Isaac) e o WSL (recorder) enxerguem como o mesmo arquivo; ou
@@ -101,14 +123,17 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
 - O recorder **relê e valida o arquivo em cada `started`**: `sessao_atual.json` presente e
   `completo=true`; GT **da sessão ativa** (`session_id` igual; o snapshot do boot anterior ou a
   cópia da campanha de outro boot nunca vale, em nenhum candidato); seed, terreno, `completo`,
-  spawn (incompleto/degradado em B). O `sessao_atual.json` é lido ao lado do snapshot
-  (`-p ground_truth:=<arquivo>` → pasta do arquivo; senão o diretório resolvido abaixo).
+  spawn (incompleto/degradado em B). O `sessao_atual.json` é **sempre o canônico** (diretório
+  resolvido abaixo), inclusive com `-p ground_truth:=<arquivo>`, que só escolhe o snapshot candidato; a
+  sessão nunca é procurada ao lado dele, senão um par antigo (marcador + snapshot) valeria enquanto o marcador
+  do boot novo está pendente (#54).
   Falha de qualquer um → `valida=false`, `motivo_invalida="ground_truth: ..."`,
   `sucesso=false` (falha de infraestrutura: excluída da c01, nunca pontuada pelo
   autorrelato). O snapshot usado é copiado para `ground_truth.json` no run e a
   proveniência vai em `config.ground_truth` (`session_id`, `seed`, `terrain`, `arquivo`).
-- Falha ao gravar o arquivo no app imprime `[ground_truth] ERRO` explícito (não derruba o
-  simulador); o recorder então invalida as runs por GT ausente.
+- Falha ao gravar o **snapshot** do GT no app imprime `[ground_truth] ERRO` explícito (não derruba o
+  simulador); o recorder então invalida as runs por GT ausente. (Falha no marcador da **sessão** é outra
+  coisa: aborta o boot, ver acima.)
 
 ## Pool de chaves do VLM e fallback declarado (issue #38)
 
@@ -223,7 +248,9 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   tempo (para análise de runs em parede). Run `relogio=parede` segue **válida** (fallback declarado), mas com
   `sucesso=false` e `criterio` terminado em `tempo_nao_verificavel`.
   O recorder também mede a **maior pausa do `/clock` dentro da run** (`config.clock.pausa_max_s`): pausa
-  > 10 s (mesmo que o clock retome) = `clock_sim: pausa_no_meio`, base `indeterminado`, run inválida.
+  **≥ 10 s** (valor bruto, limite inclusivo; mesmo que o clock retome) = `clock_sim: pausa_no_meio`, base
+  `indeterminado`, run inválida. Os valores `congelado_s` e `pausa_max_s` vão **sem arredondar** ao scorer
+  (`CLOCK_CONGELADO_S = 10.0`; 10,000 s e 10,004 s invalidam, 9,996 s não; #55 C10).
 - **Orçamento**: o agente (`mission_deadline_s`, padrão 600) e o baseline
   (`--deadline-s`, padrão 600) encerram com `timeout_tempo` na base `/clock` quando vivo
   (parede senão), com teto de parede de segurança (`mission_wall_cap_s`/`--wall-cap-s`,
@@ -235,6 +262,12 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
 - **Segurança**: `agl_min_m` do range (só valores finitos ≥ 0,3 m, ignora o solo antes da
   decolagem); `setpoints_clampados` (limites aplicados por projeção);
   `obst_min_m`/`colisoes` ficam `null` até o guard de obstáculos (RF-20).
+- **Assinante de `/v2/status` no baseline** (#53): antes de publicar `ready`, o baseline espera o match DDS
+  com o assinante de `/v2/status` (o recorder; `get_subscription_count() >= 1`) por até
+  `--espera-assinante-s` (padrão 15 s), porque mensagens publicadas antes do match se perdem (QoS volátil) e a
+  run sairia órfã. Se o prazo estoura, avisa no log, segue e o evento `started` do baseline leva
+  **`sem_assinante_status: true`** (campo opcional: **ausente** quando o assinante casou; só o baseline o
+  emite, o agente não; o recorder não o consome, é diagnóstico em `status.log`).
 - **YOLO**: `YOLO_CONF` padrão passou a **0,5** (protocolo c01); o limiar efetivo vai em
   `started.yolo_conf` e `manifest.config.yolo_conf`.
 
@@ -269,7 +302,7 @@ orçamentos e TTD; timers/esperas continuam em tempo de parede.
   no início da missão/busca; senão, **parede** (fallback declarado). O motivo do aborto diz a
   base (`180s simulacao` | `180s parede`).
 - `mission_wall_cap_s` (3600 s) segue como teto de parede para `/clock` congelado (publicando
-  um valor parado); o recorder marca `/clock` congelado (> 10 s) ou regressivo como run
+  um valor parado); o recorder marca `/clock` congelado (**≥ 10 s**, valor bruto, limite inclusivo) ou regressivo como run
   inválida.
 - `scripts/v2_agent.sh` e `scripts/v2_recorder.sh` imprimem na partida se `/clock` está ativo
   (`v2_print_clock_status`; informativo, nunca aborta — a descoberta DDS pode levar > 4 s).
@@ -288,6 +321,7 @@ orçamentos e TTD; timers/esperas continuam em tempo de parede.
 | `resultado.t_missao_parede_s` | duração de parede (relógio monotônico); sempre presente |
 | `resultado.t_missao_s` | duração **na base de `relogio`** (a que decide o orçamento de 600 s) |
 | `resultado.t_primeira_deteccao_sim_s` | TTD da 1ª confirmação elegível em tempo simulado (instante do *frame*, `frame_t_sim`); `null` sem `/clock` |
+| `resultado.t_primeira_deteccao_sim_motivo_nulo` | por que `t_primeira_deteccao_sim_s` é `null` **havendo confirmação elegível e `relogio=sim`** (#56 C5): `null` (sem o que explicar) \| `frame_sem_t_sim` (o frame da confirmação não tem `frame_t_sim`: foi carimbado sem `/clock`) \| `t0_sim_ausente` (o frame tem `t_sim`, mas a run não tem `t0_sim`; ramo defensivo: com `relogio=sim` o `avaliar_clock` já exige `t0_sim`). Sempre `null` quando `t_primeira_deteccao_sim_s` não é `null`, sem confirmação ou com `relogio≠sim`; o `agregar_runs.py --validar` confere o vocabulário (`MOTIVOS_TTD_SIM_NULO`) |
 | `resultado.t_primeira_deteccao_s` | idem, na base de `relogio` |
 | `resultado.t_primeira_deteccao_parede_s` | idem, em parede |
 | `config.sim_rate` | taxa média sim/parede da run = `t_missao_sim_s / t_missao_parede_s`; `null` sem `/clock` |
@@ -337,8 +371,12 @@ O baseline `varredura_fixa` não tem planejador: 0 chamadas de qualquer tipo.
 **Contrato das saídas de detecção** (positivo, negativo e erro, no nível da tool e em cada
 observação): `ok`, `found`, `vlm_confirmed`, `perception_mode` (modo **configurado**) e
 `backend` (o que **executou**: `yolo` | `yolo+vlm` | `vlm` | `null` se nada rodou). Em erro,
-`found=false`, `vlm_confirmed=false` e `error`. Imagem vencida (nenhum detector rodou): `backend=null`
-e `erro_percepcao="imagem_desatualizada"` (#50 C12). A **pose do frame** (`pose`, `pose_medida`) é a medida
+`found=false`, `vlm_confirmed=false` e `error`. Erro **antes da inferência** (nenhum detector rodou): `backend=null` e `erro_percepcao` com a causa (#50
+C12, #55, #56). Vocabulário completo: `sem_imagem` (nenhuma imagem recebida em `/drone/camera/image_raw`),
+`imagem_desatualizada` (idade do frame > `image_max_age_s`; leva `image_age_s`), `imagem_invalida` (falha ao
+converter a imagem ROS) e `detector_indisponivel` (a **inicialização** do detector falhou:
+`DetectorIndisponivel`). Exceção declarada: no `hybrid`, se o YOLO já executou e só a etapa VLM recebe
+imagem inválida, vale `backend=yolo` (o YOLO rodou) com `erro_percepcao="imagem_invalida"` e sem confirmação. A **pose do frame** (`pose`, `pose_medida`) é a medida
 mais próxima **não posterior** à recepção da imagem (`pose.idade_s` = atraso da pose em relação ao frame;
 sem pose anterior ou com atraso > 1 s: `pose=null` + `pose_motivo`); x/y/z vão **sem arredondar** (#50 C5). Candidato híbrido sem confirmação:
 `backend="yolo"`, `found=true`, `vlm_confirmed=false`, `candidato_sem_confirmacao=true`. A
