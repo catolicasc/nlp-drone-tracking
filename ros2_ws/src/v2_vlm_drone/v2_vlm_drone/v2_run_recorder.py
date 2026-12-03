@@ -152,12 +152,8 @@ class RunRecorder(Node):
         return vistos
 
     def _caminho_sessao(self) -> Path:
-        """`sessao_atual.json` CANONICO (env > sim.yaml > runs/ground_truth), sempre. Um `ground_truth` explicito
-        so escolhe o snapshot candidato: a sessao ativa nunca e procurada ao lado dele, senao um par antigo
-        (marcador + snapshot) ali valeria enquanto o marcador canonico do boot novo esta pendente (issue #54)."""
-        return gt_mod.caminho_sessao(
-            os.environ.get("V2_GROUND_TRUTH_DIR"), self._sim_cfg.get("ground_truth_dir"), self._root
-        )
+        """Marcador canonico da sessao ativa; a regra vive em `ground_truth.caminho_sessao_ativa` (#60)."""
+        return gt_mod.caminho_sessao_ativa(self._sim_cfg.get("ground_truth_dir"), self._root)
 
     def _carregar_ground_truth(self) -> tuple[dict[str, Any] | None, Path | None, str]:
         terrain = self._sim_cfg.get("terrain")

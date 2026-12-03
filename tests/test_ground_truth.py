@@ -496,7 +496,6 @@ def test_people_seed_ausente_no_cenario_b_e_erro_de_configuracao():
     assert any("configuracao:" in d for d in p["spawn"]["diagnostico"])
     src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
     assert src.index("_gt.erro_de_configuracao(") < src.index("simulation_app = SimulationApp(")
-    assert "_fatal_boot(" in src                                      # aborta por boot_markers.fatal() (#66), nao por texto de log
 
 
 # ------------------------------------------------------------------- #54 item 1: sessao canonica obrigatoria
@@ -518,9 +517,29 @@ def test_falha_ao_publicar_ou_remover_o_marcador_aborta_o_boot(tmp_path, monkeyp
     assert json.loads(antigo.sessao_path.read_text(encoding="utf-8"))["session_id"] == "nova"
 
 
-def test_main_aborta_o_boot_quando_o_marcador_nao_publica():
-    src = (ROOT / "apps" / "isaac_app" / "standalone" / "main.py").read_text(encoding="utf-8")
-    assert "publicar_sessao_obrigatoria" in src and "except _gt.SessaoGtErro" in src and "_fatal_boot(" in src
+def test_marcador_que_nao_publica_aborta_o_boot_via_boot_markers_fatal(tmp_path):
+    """Efeito, em processo real: `SessaoGtErro` real (diretorio da sessao e um ARQUIVO) -> `boot_markers.fatal`
+    -> codigo 2 e linha `[boot] FATAL` com a causa. Mesma sequencia do preambulo de main.py (sem grep no fonte)."""
+    import subprocess
+    app = ROOT / "apps" / "isaac_app" / "standalone"
+    bloqueio = tmp_path / "gt_arquivo"
+    bloqueio.write_text("nao e diretorio", encoding="utf-8")
+    codigo = "\n".join([
+        "import sys",
+        f"sys.path.insert(0, {str(ROOT / 'ros2_ws' / 'src' / 'v2_vlm_drone')!r})",
+        f"sys.path.insert(0, {str(app)!r})",
+        "from pathlib import Path",
+        "from v2_vlm_drone import ground_truth as g",
+        "from boot_markers import fatal",
+        "p = g.caminho_sessao_ativa(None, Path('.'), env_dir=sys.argv[1] + '/sub')",
+        "try:",
+        "    g.publicar_sessao_obrigatoria(p, 's', completo=False)",
+        "except g.SessaoGtErro as e:",
+        "    fatal(f'[ground_truth] {e}')",
+    ])
+    r = subprocess.run([sys.executable, "-c", codigo, str(bloqueio)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2
+    assert r.stdout.startswith("[boot] FATAL: [ground_truth]") and "boot do Isaac foi abortado" in r.stdout
 
 
 def test_gt_explicito_com_par_antigo_ao_lado_nao_vale_com_marcador_canonico_pendente(tmp_path):
@@ -539,7 +558,12 @@ def test_gt_explicito_com_par_antigo_ao_lado_nao_vale_com_marcador_canonico_pend
     assert lido is None and "andamento" in prob
 
 
-def test_recorder_resolve_a_sessao_sempre_no_marcador_canonico():
-    src = (ROOT / "ros2_ws" / "src" / "v2_vlm_drone" / "v2_vlm_drone" / "v2_run_recorder.py").read_text(encoding="utf-8")
-    metodo = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "_caminho_sessao")
-    assert "_gt_explicito" not in ast.unparse(metodo) and "caminho_sessao" in ast.unparse(metodo)
+def test_caminho_sessao_ativa_e_sempre_o_canonico(tmp_path, monkeypatch):
+    """Efeito da funcao pura que o recorder chama: env > sim.yaml > runs/ground_truth; nada a ver com o GT explicito."""
+    monkeypatch.delenv("V2_GROUND_TRUTH_DIR", raising=False)
+    assert gt.caminho_sessao_ativa(None, tmp_path) == tmp_path / "runs" / "ground_truth" / gt.SESSAO_ARQUIVO
+    assert gt.caminho_sessao_ativa("gtcfg", tmp_path) == tmp_path / "gtcfg" / gt.SESSAO_ARQUIVO
+    assert gt.caminho_sessao_ativa("gtcfg", tmp_path, env_dir="amb") == tmp_path / "amb" / gt.SESSAO_ARQUIVO
+    monkeypatch.setenv("V2_GROUND_TRUTH_DIR", "viaenv")
+    assert gt.caminho_sessao_ativa("gtcfg", tmp_path) == tmp_path / "viaenv" / gt.SESSAO_ARQUIVO
+    assert gt.caminho_sessao_ativa(None, tmp_path) == gt.caminho_sessao("viaenv", None, tmp_path)
