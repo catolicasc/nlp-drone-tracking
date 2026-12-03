@@ -11,10 +11,15 @@ as regras de `.zcode/skills/_shared/regras-arquitetura.md`:
   R5  funções ≤ MAX_LINHAS_FUNCAO linhas e módulos ≤ MAX_LINHAS_MODULO linhas (coesão);
   R6  sem `except:` nu e sem `except Exception: pass` (falha silenciosa é vetada na V2);
   R7  todo módulo do núcleo puro tem teste que o nomeia em tests/;
-  R8  isolamento do GT (#101): em `v2_vlm_agent_node.py`, todo `messages.append(...)` (e `json_messages`) cujo conteúdo
-      use `result` (o resultado de tool COMPLETO, com `status_events.CAMPOS_SO_GRAVADOR`) só o pode usar como argumento de
-      `self._para_o_modelo(...)`; o helper precisa existir e chamar o filtro de `status_events`. Verificação por AST: nenhum
-      `Name` cujo identificador comece por `result` fica fora de uma chamada a `_para_o_modelo` dentro do `append`.
+  R8  isolamento do GT (#101, #107): o resultado de tool COMPLETO (com `status_events.CAMPOS_SO_GRAVADOR`) so chega ao prompt
+      do VLM filtrado. Por AST, `_r8` segue `result*` e seus ALIAS (atribuicoes simples, ate o ponto fixo) e exige o filtro em
+      TODO sumidouro: (a) `v2_vlm_agent_node.py`: `messages`/`json_messages` (`append`/`extend`/`insert`, `=` e `+=`) so
+      recebem `result` dentro de `self._para_o_modelo(...)`, que precisa existir e chamar `json_sem_campos_so_gravador`
+      (helper ausente = violacao, nao excecao); (b) `ros_tools.py`: `add_action`/`add_finding` da memoria (vira prompt)
+      so recebem `result` dentro de `json_sem_campos_so_gravador(...)`. Limite declarado: so atribuicao simples (`x = result`,
+      `x = f(result)`, `d[k] = result`); `for r in ...`, `*args`, `self.attr = result` e fluxo por outra funcao nao sao seguidos.
+      Esses caminhos sao a guarda do teste de comportamento `tests/test_isolamento_gt.py`, que roda o agente/tool de verdade.
+      Auto-teste da regra com modulos sinteticos: `tests/test_guard_r8.py`.
 
 Violação conhecida entra em ALLOWLIST com a issue que a resolve; a lista deve
 encolher, nunca crescer sem issue. Saída: uma linha por violação, `arquivo:linha regra — detalhe`.
@@ -24,6 +29,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "ros2_ws" / "src" / "v2_vlm_drone" / "v2_vlm_drone"
@@ -148,32 +154,101 @@ def _checar() -> list[str]:
     return v
 
 
-# R8 — o resultado de tool só chega ao histórico do VLM pelo filtro de campos só-gravador (#101).
+# R8 — o resultado de tool so chega ao prompt do VLM pelo filtro de campos so-gravador (#101, #107).
 AGENTE = PKG / "v2_vlm_agent_node.py"
+FERRAMENTAS = PKG / "ros_tools.py"
 HELPER_FILTRO = "_para_o_modelo"
 FILTRO_PURO = "json_sem_campos_so_gravador"
 
 
+class AlvoR8(NamedTuple):
+    """Onde o R8 vale: `metodos` chamados em `receptores` (None = qualquer receptor) sao sumidouros; so passa `result`
+    dentro de uma chamada a um dos `filtros`. `helper`: funcao que deve existir e chamar `FILTRO_PURO`."""
+    arquivo: Path
+    metodos: frozenset[str]
+    receptores: frozenset[str] | None
+    filtros: frozenset[str]
+    helper: str | None
+
+
+ALVOS_R8 = (
+    AlvoR8(AGENTE, frozenset({"append", "extend", "insert"}), frozenset({"messages", "json_messages"}),
+           frozenset({HELPER_FILTRO}), HELPER_FILTRO),
+    AlvoR8(FERRAMENTAS, frozenset({"add_action", "add_finding"}), None, frozenset({FILTRO_PURO}), None),
+)
+
+
+def _chama(no: ast.AST, nomes: frozenset[str] | set[str]) -> bool:
+    return isinstance(no, ast.Call) and (getattr(no.func, "id", "") in nomes or getattr(no.func, "attr", "") in nomes)
+
+
+def _usos_sem_filtro(no: ast.AST, tainted: set[str], filtros: frozenset[str]) -> list[ast.Name]:
+    """`Name`s de `result*` (ou alias em `tainted`) lidos em `no` fora de uma chamada a um dos `filtros`."""
+    if _chama(no, filtros):
+        return []
+    if isinstance(no, ast.Name) and isinstance(no.ctx, ast.Load) and (no.id.startswith("result") or no.id in tainted):
+        return [no]
+    return [u for filho in ast.iter_child_nodes(no) for u in _usos_sem_filtro(filho, tainted, filtros)]
+
+
+def _aliases_de_result(fn: ast.AST, filtros: frozenset[str]) -> set[str]:
+    """Nomes que recebem `result` sem filtro por atribuicao simples dentro de `fn` (ponto fixo: `a = result; b = a`)."""
+    tainted: set[str] = set()
+    while True:
+        novos: set[str] = set()
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign):
+                alvos, valor = n.targets, n.value
+            elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and n.value is not None:
+                alvos, valor = [n.target], n.value
+            else:
+                continue
+            if _usos_sem_filtro(valor, tainted, filtros):
+                novos |= {x.id for t in alvos for x in ast.walk(t) if isinstance(x, ast.Name)}
+        if novos <= tainted:
+            return tainted
+        tainted |= novos
+
+
+def _sumidouros_r8(fn: ast.AST, alvo: AlvoR8):
+    """(nó, expressoes que chegam ao prompt): `receptor.metodo(...)` e, com receptores nomeados, `receptor = ...`/`+= ...`."""
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in alvo.metodos:
+            if alvo.receptores is None or getattr(n.func.value, "id", "") in alvo.receptores:
+                yield n, [*n.args, *(k.value for k in n.keywords)]
+        elif alvo.receptores and isinstance(n, (ast.Assign, ast.AugAssign)):
+            alvos = n.targets if isinstance(n, ast.Assign) else [n.target]
+            if any(isinstance(t, ast.Name) and t.id in alvo.receptores for t in alvos):
+                yield n, [n.value]
+
+
+def _r8(tree: ast.Module, alvo: AlvoR8) -> list[tuple[int, str]]:
+    """(linha, detalhe) das violacoes do R8 em `tree` para `alvo`. Pura: nao le arquivo (testada em `test_guard_r8.py`)."""
+    out: list[tuple[int, str]] = []
+    if alvo.helper:
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == alvo.helper]
+        if not helpers:
+            out.append((1, f"helper `{alvo.helper}` ausente: o resultado de tool iria sem filtro ao VLM"))
+        elif not any(_chama(c, {FILTRO_PURO}) for c in ast.walk(helpers[0])):
+            out.append((helpers[0].lineno, f"`{alvo.helper}` não chama `{FILTRO_PURO}` (status_events)"))
+    filtro = " ou ".join(sorted(alvo.filtros))
+    vistos: set[tuple[int, str]] = set()
+    for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        tainted = _aliases_de_result(fn, alvo.filtros)
+        for no, expressoes in _sumidouros_r8(fn, alvo):
+            for nome in (u for e in expressoes for u in _usos_sem_filtro(e, tainted, alvo.filtros)):
+                if (nome.lineno, nome.id) in vistos:
+                    continue
+                vistos.add((nome.lineno, nome.id))
+                origem = "" if nome.id.startswith("result") else " (alias de `result`)"
+                out.append((nome.lineno, f"`{nome.id}`{origem} chega ao prompt do VLM sem `{filtro}(...)` (GT só-gravador vazaria)"))
+    return sorted(out)
+
+
 def _r8_resultado_de_tool_filtrado(v: list[str]) -> None:
-    t = _tree(AGENTE)
-    helpers = [n for n in ast.walk(t) if isinstance(n, ast.FunctionDef) and n.name == HELPER_FILTRO]
-    if not helpers:
-        _violacao(v, AGENTE, 1, "R8", f"helper `{HELPER_FILTRO}` ausente: o resultado de tool iria sem filtro ao VLM")
-    elif not any(isinstance(c, ast.Call) and getattr(c.func, "id", "") == FILTRO_PURO for c in ast.walk(helpers[0])):
-        _violacao(v, helpers[0], helpers[0].lineno, "R8", f"`{HELPER_FILTRO}` não chama `{FILTRO_PURO}` (status_events)")
-    pai = {id(f): p for p in ast.walk(t) for f in ast.iter_child_nodes(p)}
-    for n in ast.walk(t):
-        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "append"
-                and getattr(n.func.value, "id", "") in ("messages", "json_messages")):
-            continue
-        for nome in (x for a in n.args for x in ast.walk(a) if isinstance(x, ast.Name) and x.id.startswith("result")):
-            anc, filtrado = pai.get(id(nome)), False
-            while anc is not None and anc is not n:
-                filtrado = filtrado or (isinstance(anc, ast.Call) and getattr(anc.func, "attr", "") == HELPER_FILTRO)
-                anc = pai.get(id(anc))
-            if not filtrado:
-                _violacao(v, AGENTE, nome.lineno, "R8",
-                          f"`{nome.id}` anexado ao histórico do VLM sem `self.{HELPER_FILTRO}(...)` (GT só-gravador vazaria)")
+    for alvo in ALVOS_R8:
+        for linha, detalhe in _r8(_tree(alvo.arquivo), alvo):
+            _violacao(v, alvo.arquivo, linha, "R8", detalhe)
 
 
 def _tamanho_e_excecoes(v: list[str], p: Path, t: ast.Module) -> None:

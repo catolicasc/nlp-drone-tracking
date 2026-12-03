@@ -762,7 +762,8 @@ continua sendo o de `status_events.py`).
   - **`expirado`**: a espera esgotou sem elas. A espera é de tempo de **simulação** medido no carimbo do próprio fluxo de GT
     (o quadro expira quando chega uma mensagem de GT com carimbo ≥ quadro + `espera_gt_s`), sem relógio de parede nem
     `/clock` (a `publish_clock` pode estar desligada); ao fechar o run, o que ainda esperava expira. Parâmetro do recorder
-    `-p espera_gt_s:=2.0` (**padrão 2 s**; `pareamento_gt.ESPERA_S_PADRAO`); o resultado não depende de quando o `tool_result`
+    `-p espera_gt_s:=2.0` (**padrão 2 s**; `pareamento_gt.ESPERA_S_PADRAO`), **registrado em `config.amostragem.espera_gt_s`**
+    (#107: sem ele não se sabe sob qual regra a run foi pontuada; lotes com esperas diferentes não são comparáveis); o resultado não depende de quando o `tool_result`
     chega (testado com todas as ordens, `tests/test_pareamento_gt.py`);
   - **`perdido`**: não há par possível: o carimbo é mais antigo que a **retenção** do gravador (4096 mensagens ≈ 4,5 min a
     15 Hz; GT nunca publicado e GT descartado não se distinguem) ou o quadro foi analisado sem carimbo (uma vez por análise).
@@ -778,9 +779,10 @@ continua sendo o de `status_events.py`).
   `tests/test_pareamento_gt.py`, `tests/test_gt_pareado_gravador.py`.
 - **Tópico (#104)**: `cena_dinamica.topico_instancias(cfg)` = `/<sensors.camera.namespace>/<instances.topic>` do `sim.yaml`
   efetivo (padrão `/drone/camera/instances`), a **mesma** função no escritor (`anotador_instancias.setup_instancias`) e nos
-  leitores (`v2_run_recorder`, que grava o tópico em `config.topico_instancias` e aceita `-p instances_topic:=` para
-  sobrepor; `scripts/v2_gt_dinamico_check.py`, com `--topico`). Mudar `instances.topic` não deixa mais o GT publicado sem
-  leitor (`tests/test_topico_instancias.py`). `main.py` usa as constantes de classe do contrato (`cena_dinamica.CLASSE_*`).
+  leitores (`v2_run_recorder`, que aceita `-p instances_topic:=` para sobrepor e grava em `config.topico_instancias` o tópico
+  **efetivamente assinado** — não o do `sim.yaml` quando diferem; se o `sim.yaml` não for lido, o gravador cai no padrão e
+  avisa no log, #107; `scripts/v2_gt_dinamico_check.py`, com `--topico`). Mudar `instances.topic` não deixa mais o GT
+  publicado sem leitor (`tests/test_topico_instancias.py`). `main.py` usa as constantes de classe do contrato (`cena_dinamica.CLASSE_*`).
 - `sensors.camera.instances: {enabled, topic, hz}`; `hz > 0` decima por tempo de simulação (quadros sem par ficam sem
   GT e saem `expirado`); desligado = o anotador nem é criado (c01).
 

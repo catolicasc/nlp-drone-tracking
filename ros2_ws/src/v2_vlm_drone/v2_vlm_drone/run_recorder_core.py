@@ -168,6 +168,7 @@ class RunRecorderCore:
         log: Callable[[str], None] | None = None,
         projecao: ContextoProjecao | None = None,
         espera_gt_s: float = ESPERA_S_PADRAO,
+        topico_instancias: str | None = None,
     ) -> None:
         self.campanha_dir = Path(campanha_dir)
         self.campanha = campanha
@@ -184,7 +185,9 @@ class RunRecorderCore:
         self.projecao = projecao    # camera + heightmap para projetar o pe da caixa no manifest (#96); None = indisponivel
         # casa cada quadro analisado (`instancias_chave_ns` do tool_result) com o GT do mesmo carimbo, com espera limitada
         # (`espera_gt_s` de tempo de SIMULACAO medido no proprio fluxo de GT, #104)
-        self.pareador = PareadorGt(espera_gt_s)
+        self.espera_gt_s = float(espera_gt_s)
+        self.topico_instancias = topico_instancias    # o assinado de fato; None = o chamador nao assina (testes puros)
+        self.pareador = PareadorGt(self.espera_gt_s)
 
         self.run_dir: Path | None = None
         self.eventos: list[dict[str, Any]] = []
@@ -403,7 +406,7 @@ class RunRecorderCore:
         if self._gt is not None:
             (run_dir / "ground_truth.json").write_text(json.dumps(self._gt, ensure_ascii=False, indent=2), encoding="utf-8")
             arquivos.append("ground_truth.json")
-        config = dict(self.config)
+        config = self._config_do_manifest()
         config["ground_truth"] = proveniencia(self._gt, self._gt_path)
         manifest = build_manifest(
             campanha=self.campanha,
@@ -442,6 +445,17 @@ class RunRecorderCore:
         self.mission_id = None
         self._gt, self._gt_path, self._gt_problema = None, None, ""
         return run_dir
+
+    def _config_do_manifest(self) -> dict[str, Any]:
+        """`config` do run: o do `sim.yaml` MAIS os parametros do GT por frame que o gravador usou de fato (fonte unica,
+        #107): `config.amostragem.espera_gt_s` (decide `casado` x `expirado`, logo instancia x projecao) e
+        `config.topico_instancias` (o topico assinado, que pode diferir do `sim.yaml` com `-p instances_topic:=`)."""
+        config = dict(self.config)
+        amostragem = config.get("amostragem")
+        config["amostragem"] = {**(amostragem if isinstance(amostragem, dict) else {}), "espera_gt_s": self.espera_gt_s}
+        if self.topico_instancias:
+            config["topico_instancias"] = self.topico_instancias
+        return config
 
     def _gravar_gt_frames(self, run_dir: Path) -> list[dict[str, Any]]:
         """Fecha o pareamento do run (o que ainda esperava expira), grava `gt_frames.jsonl` e devolve as linhas."""

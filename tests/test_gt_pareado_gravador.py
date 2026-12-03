@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import reconstruir_manifest as rec  # noqa: E402
 from test_manifest_confirmacao import CAIXA, FUNDO_FORA, VITIMA, obs_c02  # noqa: E402
 from test_run_manifest import GT, _agregador, _com_deteccao, eventos_sucesso  # noqa: E402
+from v2_vlm_drone import cena_dinamica as cd  # noqa: E402
 from v2_vlm_drone import status_events as se  # noqa: E402
 from v2_vlm_drone.run_recorder_core import (  # noqa: E402
     GT_FRAMES_ARQUIVO, FormatoRunErro, RunRecorderCore, ler_gt_frames,
@@ -31,8 +32,9 @@ PERIODO = 66_666_667
 
 
 def novo(tmp_path, **kw) -> RunRecorderCore:
+    config = kw.pop("config", {"terrain": ""})
     return RunRecorderCore(
-        campanha_dir=tmp_path / "c", campanha="c", seed=7, condicao="hibrido", config={"terrain": ""}, commit="abc",
+        campanha_dir=tmp_path / "c", campanha="c", seed=7, condicao="hibrido", config=config, commit="abc",
         carregar_gt=lambda: (GT, tmp_path / "gt.json", ""), **kw,
     )
 
@@ -232,3 +234,51 @@ def test_agregador_valida_o_gt_por_frame_do_manifest_gerado(tmp_path):
     ruim4 = json.loads(json.dumps(m))
     ruim4["deteccao"]["gt_por_frame"] = [1, 2]
     assert any("gt_por_frame" in p for p in ar.validar_aditivos(ruim4)[0])
+
+
+# ------------------------------------------------------------------ parametros do GT por frame no manifest (#107)
+def test_manifest_registra_a_espera_do_gt_e_o_topico_assinado_de_fato(tmp_path):
+    """`espera_gt_s` decide casado x expirado (instancia x projecao) e o topico pode diferir do `sim.yaml`: ambos no manifest."""
+    sim = {"terrain": "", "topico_instancias": "/drone/camera/instances", "amostragem": {"camera_hz": 15, "render_hz": 30}}
+    core = novo(tmp_path / "a", espera_gt_s=0.5, topico_instancias="/outro/topico", config=sim)
+    for i, ev in enumerate(_com_deteccao([obs_c02()])):
+        core.on_status({k: v for k, v in ev.items() if not k.startswith("_")}, 100.0 + i, 100.0 + i)
+    m = json.loads((tmp_path / "a" / "c" / "run_001_7" / "manifest.json").read_text(encoding="utf-8"))
+    assert m["config"]["amostragem"] == {"camera_hz": 15, "render_hz": 30, "espera_gt_s": 0.5}     # soma, nao substitui o do sim.yaml
+    assert m["config"]["topico_instancias"] == "/outro/topico"                                       # o assinado, nao o do sim.yaml
+    assert sim["amostragem"] == {"camera_hz": 15, "render_hz": 30}                                   # a config do chamador intacta
+
+
+def test_manifest_registra_a_espera_padrao_e_mantem_o_topico_do_sim_yaml_sem_override(tmp_path):
+    from v2_vlm_drone.pareamento_gt import ESPERA_S_PADRAO
+
+    _, _, m = missao(tmp_path, [obs_c02()], quando="nunca")
+    assert m["config"]["amostragem"]["espera_gt_s"] == ESPERA_S_PADRAO == 2.0
+    assert "topico_instancias" not in m["config"]          # chamador que nao assina (teste puro) nao inventa topico
+
+
+@pytest.mark.parametrize("sobreposto,do_sim_yaml,esperado", [
+    ("/x/gt", "/drone/camera/instances", "/x/gt"),          # `-p instances_topic:=` vence o sim.yaml
+    ("", "/drone/camera/gt", "/drone/camera/gt"),           # sem override: o do sim.yaml efetivo
+    ("", None, cd.TOPICO_INSTANCIAS),                       # sim.yaml ilegivel: o padrao (o no avisa no log)
+    (None, "", cd.TOPICO_INSTANCIAS),
+])
+def test_topico_assinado_parametro_vence_sim_yaml_vence_padrao(sobreposto, do_sim_yaml, esperado):
+    assert cd.topico_assinado(sobreposto, do_sim_yaml) == esperado
+
+
+def test_agregador_valida_a_espera_e_o_topico_do_manifest_gerado(tmp_path):
+    ar = _agregador()
+    assert "espera_gt_s" in ar.AMOSTRAGEM_NUMEROS
+    _, _, m = missao(tmp_path, [obs_c02()], quando="nunca", espera_gt_s=1.5, topico_instancias="/drone/camera/instances")
+    assert ar.validar_aditivos(m)[0] == []
+    for caminho, valor, trecho in (("amostragem", {"espera_gt_s": "2 s"}, "config.amostragem.espera_gt_s"),
+                                   ("topico_instancias", 7, "config.topico_instancias"),
+                                   ("topico_instancias", "drone/sem_barra", "config.topico_instancias")):
+        ruim = json.loads(json.dumps(m))
+        ruim["config"][caminho] = valor
+        assert any(trecho in p for p in ar.validar_aditivos(ruim)[0]), (caminho, valor)
+    antigo = json.loads(json.dumps(m))                     # run anterior a #107: sem os dois campos e aceita
+    antigo["config"].pop("topico_instancias")
+    antigo["config"]["amostragem"].pop("espera_gt_s")
+    assert ar.validar_aditivos(antigo)[0] == []

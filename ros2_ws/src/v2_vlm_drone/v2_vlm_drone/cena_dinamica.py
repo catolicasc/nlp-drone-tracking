@@ -136,6 +136,13 @@ def topico_instancias(config: Mapping[str, Any] | None) -> str:
     return f"/{ns}/{nome}"
 
 
+def topico_assinado(sobreposto: str | None, do_sim_yaml: str | None) -> str:
+    """Topico que o gravador ASSINA de fato: o parametro `-p instances_topic:=` (se nao vazio) vence, depois o do `sim.yaml`
+    efetivo (`topico_instancias`), depois `TOPICO_INSTANCIAS`. E este valor, nao o do `sim.yaml`, que o manifest registra
+    em `config.topico_instancias` (#107)."""
+    return str(sobreposto or "") or str(do_sim_yaml or "") or TOPICO_INSTANCIAS
+
+
 def instancias_da_mensagem(deteccoes: Iterable[Any]) -> list[dict[str, Any]]:
     """Lado LEITOR do `Detection2DArray` de `/drone/camera/instances`: `msg.detections` (duck-typed: `id`,
     `results[0].hypothesis.class_id`, `bbox.center.position.x/y`, `bbox.size_x/y`) -> lista `instancias` do contrato de

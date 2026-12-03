@@ -125,6 +125,11 @@ class RunRecorder(Node):
         if not projecao.disponivel:
             self.get_logger().warn(f"projecao do pe da caixa indisponivel ({projecao.motivo}): confirmacoes sem GT por "
                                    "frame ficarao nao_verificaveis no manifest")
+        # o topico EFETIVAMENTE assinado (parametro > sim.yaml > padrao) e o que o manifest registra (`config.topico_instancias`, #107)
+        sobreposto = str(self.get_parameter("instances_topic").value)
+        topico_gt = cena_dinamica.topico_assinado(sobreposto, config.get("topico_instancias"))
+        if config.get("aviso") and not sobreposto:
+            self.get_logger().warn(f"{config['aviso']}: o topico do GT por instancia cai no padrao {topico_gt}")
         self._core = RunRecorderCore(
             campanha_dir=campanha_dir,
             campanha=campanha,
@@ -140,10 +145,9 @@ class RunRecorder(Node):
             log=self.get_logger().info,
             projecao=projecao,
             espera_gt_s=float(self.get_parameter("espera_gt_s").value),
+            topico_instancias=topico_gt,
         )
 
-        topico_gt = str(self.get_parameter("instances_topic").value) or str(
-            config.get("topico_instancias") or cena_dinamica.TOPICO_INSTANCIAS)
         # RELIABLE com fila longa (a mesma assinatura que o agente tinha): GT perdido no transporte viraria quadro `expirado`
         self.create_subscription(Detection2DArray, topico_gt, self._on_instancias,
                                  QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE))
