@@ -37,4 +37,6 @@ v2_print_clock_status
 # em "$@" vem depois e prevalece.
 RAIO_VOO_M="$(python3 "$PROJECT_ROOT/scripts/lib/simcfg.py" raio_voo_m)" || { echo "Erro: scenario.flight_radius_m ilegivel no sim.yaml (perfil invalido?)" >&2; exit 1; }
 echo "    Raio de voo: ${RAIO_VOO_M} m (perfil do sim.yaml)"
-exec ros2 run v2_vlm_drone v2_vlm_agent --ros-args -p use_sim_time:=false -p max_radius_m:="$RAIO_VOO_M" "$@"
+# Inclinacao da camera do sim.yaml: a geometria da postura dos bracos sem VLM (#111) a exige; `-p camera_pitch_down_deg:=...` em "$@" prevalece.
+PITCH_CAMERA_DEG="$(python3 "$PROJECT_ROOT/scripts/lib/simcfg.py" sensors.camera.pitch_down_deg)" || { echo "Erro: sensors.camera.pitch_down_deg ilegivel no sim.yaml" >&2; exit 1; }
+exec ros2 run v2_vlm_drone v2_vlm_agent --ros-args -p use_sim_time:=false -p max_radius_m:="$RAIO_VOO_M" -p camera_pitch_down_deg:="$PITCH_CAMERA_DEG" "$@"

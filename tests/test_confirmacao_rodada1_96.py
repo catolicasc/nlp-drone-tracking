@@ -13,10 +13,13 @@ from v2_vlm_drone import confirmacao_instancia as ci
 from v2_vlm_drone import evidence as ev
 from test_manifest_confirmacao import assoc_quadro
 from v2_vlm_drone import frame_pose as fp
+from v2_vlm_drone.postura_caixa import classificar_postura
 from v2_vlm_drone.tool_defs import (
     BOX_ORIGEM_VLM, BOX_ORIGEM_YOLO, MOTIVO_BOX_ID_INVALIDO, MOTIVO_CAIXA_INVALIDA, MOTIVO_RESPOSTA_INVALIDA,
     MOTIVO_SEM_VEREDITO_VLM, MOTIVO_VLM_ABSTEVE, MOTIVOS_CONFIRMACAO, POSTURA_LYING,
 )
+
+pytestmark = pytest.mark.usefixtures("politica_classificador")    # mecanica do classificador (b); o default (a): test_postura_politica.py
 
 FRAME = (960.0, 540.0)
 DEITADA = [300.0, 300.0, 420.0, 340.0]
@@ -84,7 +87,7 @@ def test_inteiro_gigante_nao_levanta_overflow_e_abstem():
     h = ci.por_vlm_hibrido(resp(), [det([100, 100, 10 ** 310, 200])], FRAME)
     nao_confirma(h, MOTIVO_CAIXA_INVALIDA)
     assert ci.caixa_px_valida([0, 0, 10 ** 310, 5]) is None
-    assert ci.postura_por_caixa([100, 100, 10 ** 310, 200], FRAME) == "unknown"
+    assert classificar_postura([100, 100, 10 ** 310, 200], FRAME)[0] == "unknown"
 
 
 @pytest.mark.parametrize("caixa", [
@@ -123,8 +126,8 @@ def test_vlm_only_nao_converte_escala_nem_aceita_formato_ambiguo(box):
     nao_confirma(ci.por_vlm_caixa(json.dumps({"posture": "lying", "abstain": False, "box": box}), FRAME), MOTIVO_CAIXA_INVALIDA)
 
 
-def test_postura_por_caixa_fora_do_quadro_nao_decide():
-    assert ci.postura_por_caixa([900, 100, 1100, 140], FRAME) == "unknown"
+def test_postura_caixa_fora_do_quadro_nao_decide():
+    assert classificar_postura([900, 100, 1100, 140], FRAME)[0] == "unknown"
     assert ci.por_yolo([det([900, 100, 1100, 140])], FRAME).found is False
 
 

@@ -11,3 +11,17 @@ _RAIZ = Path(__file__).resolve().parents[1]
 for _caminho in (_RAIZ / "ros2_ws" / "src" / "v2_vlm_drone", _RAIZ / "apps" / "isaac_app" / "standalone"):
     if str(_caminho) not in sys.path:
         sys.path.insert(0, str(_caminho))
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def politica_classificador(monkeypatch):
+    """Politica (b) `classificador` dos bracos sem VLM (#111): os testes da MECANICA do classificador de caixa
+    (`por_yolo` pela postura) a fixam; o default do repositorio (`POLITICA_POSTURA_SEM_VLM`) e coberto em
+    `test_postura_politica.py`."""
+    from v2_vlm_drone import confirmacao_instancia as ci
+    from v2_vlm_drone.tool_defs import POLITICA_POSTURA_CLASSIFICADOR
+
+    monkeypatch.setattr(ci, "POLITICA_POSTURA_SEM_VLM", POLITICA_POSTURA_CLASSIFICADOR)

@@ -8,12 +8,15 @@ import numpy as np
 import pytest
 
 from v2_vlm_drone import anotacao_caixas, confirmacao_instancia as ci
+from v2_vlm_drone.postura_caixa import classificar_postura
 from v2_vlm_drone.tool_defs import (
     BOX_ORIGEM_VLM, BOX_ORIGEM_YOLO, CONFIRMACAO_CAMPOS, CONFIRMACAO_CAMPOS_OPCIONAIS, MOTIVO_BOX_ID_INVALIDO,
     MOTIVO_CAIXA_INVALIDA, MOTIVO_NAO_DEITADA, MOTIVO_POSTURA_INCERTA, MOTIVO_POSTURA_INVALIDA,
     MOTIVO_RESPOSTA_INVALIDA, MOTIVO_SEM_CAIXA, MOTIVO_SEM_DETECCAO, MOTIVO_VLM_ABSTEVE, MOTIVOS_CONFIRMACAO,
     POSTURA_CONFIRMADORA, POSTURA_LYING, POSTURA_STANDING, POSTURA_UNKNOWN,
 )
+
+pytestmark = pytest.mark.usefixtures("politica_classificador")    # mecanica do classificador (b); o default (a): test_postura_politica.py
 
 FRAME = (960.0, 540.0)
 DEITADA = [300.0, 300.0, 420.0, 340.0]    # 120 x 40: r = 3,0
@@ -25,29 +28,33 @@ def det(box, conf=0.8):
     return {"confidence": conf, "bbox_xyxy": list(box)}
 
 
-# ---------------------------------------------------------------- postura por caixa
+# ---------------------------------------------------------------- postura por caixa (razao; a geometria: test_postura_caixa.py)
+def _postura(box, frame=FRAME):
+    return classificar_postura(box, frame)[0]
+
+
 @pytest.mark.parametrize("box,esperado", [
     (DEITADA, POSTURA_LYING), (EM_PE, POSTURA_STANDING), (AMBIGUA, POSTURA_UNKNOWN),
     ([0, 0, 0, 0], POSTURA_UNKNOWN), ([10, 10, 5, 20], POSTURA_UNKNOWN), ([1, 2, 3], POSTURA_UNKNOWN),
     ([1, 2, float("nan"), 4], POSTURA_UNKNOWN),
 ])
 def test_postura_por_caixa(box, esperado):
-    assert ci.postura_por_caixa(box, FRAME) == esperado
+    assert _postura(box) == esperado
 
 
 def test_postura_limiares_inclusivos():
-    assert ci.postura_por_caixa([0 + 100, 100, 100 + 120, 200], FRAME) == POSTURA_LYING      # r = 1,2 exato
-    assert ci.postura_por_caixa([100, 100, 180, 200], FRAME) == POSTURA_STANDING             # r = 0,8 exato
-    assert ci.postura_por_caixa([100, 100, 219, 200], FRAME) == POSTURA_UNKNOWN              # r = 1,19
+    assert _postura([0 + 100, 100, 100 + 120, 200]) == POSTURA_LYING      # r = 1,2 exato
+    assert _postura([100, 100, 180, 200]) == POSTURA_STANDING             # r = 0,8 exato
+    assert _postura([100, 100, 219, 200]) == POSTURA_UNKNOWN              # r = 1,19
 
 
 def test_postura_caixa_cortada_nao_decide():
     # corpo em pe cortado embaixo parece largo: lying vira unknown (nao confirma)
-    assert ci.postura_por_caixa([300, 480, 480, 540], FRAME) == POSTURA_UNKNOWN
+    assert _postura([300, 480, 480, 540]) == POSTURA_UNKNOWN
     # deitada cortada na lateral parece estreita: standing vira unknown
-    assert ci.postura_por_caixa([0, 200, 40, 300], FRAME) == POSTURA_UNKNOWN
+    assert _postura([0, 200, 40, 300]) == POSTURA_UNKNOWN
     # sem o quadro nao ha como saber da borda: regra da razao pura
-    assert ci.postura_por_caixa([300, 480, 480, 540]) == POSTURA_LYING
+    assert _postura([300, 480, 480, 540], None) == POSTURA_LYING
 
 
 def test_unica_postura_que_confirma_e_lying():

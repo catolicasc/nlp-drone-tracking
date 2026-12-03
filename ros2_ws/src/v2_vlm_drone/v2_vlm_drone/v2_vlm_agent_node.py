@@ -14,6 +14,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from .confirmacao_instancia import regra_confirmacao
+from .postura_caixa import CAMERA_PITCH_DOWN_DEG_PADRAO
 from .frame_pose import CAMERA_INFO_DT_MAX_S_PADRAO, POSE_DT_MAX_S_PADRAO
 from .memory import V2Memory
 from .ros_tools import V2RosTools
@@ -55,6 +56,9 @@ class V2VlmAgentNode(Node):
         # `started.amostragem`.
         self.declare_parameter("pose_dt_max_s", POSE_DT_MAX_S_PADRAO)
         self.declare_parameter("camera_info_dt_max_s", CAMERA_INFO_DT_MAX_S_PADRAO)
+        # inclinacao da camera (sim.yaml `sensors.camera.pitch_down_deg`; `v2_agent.sh` passa o valor efetivo): a geometria
+        # da postura dos bracos sem VLM a exige (#111)
+        self.declare_parameter("camera_pitch_down_deg", CAMERA_PITCH_DOWN_DEG_PADRAO)
 
         try:
             self._vlm = VlmClient.from_env()
@@ -84,6 +88,7 @@ class V2VlmAgentNode(Node):
             perception_mode=str(self.get_parameter("perception_mode").value),
             pose_dt_max_s=float(self.get_parameter("pose_dt_max_s").value),
             camera_info_dt_max_s=float(self.get_parameter("camera_info_dt_max_s").value),
+            camera_pitch_down_deg=float(self.get_parameter("camera_pitch_down_deg").value),
         )
 
         self._lock = threading.Lock()

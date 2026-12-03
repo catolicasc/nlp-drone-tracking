@@ -603,7 +603,7 @@ de pixels ou 0–1000). Qualquer desvio, inclusive inteiro gigante (overflow), v
 
 | Condição | Fonte da caixa (`box_origem`) | Quem decide a postura |
 | --- | --- | --- |
-| `yolo_only`, `varredura_fixa` | `yolo` | razão largura/altura da caixa (`postura_por_caixa`): `r ≥ 1,2` lying, `r ≤ 0,8` standing, entre os dois unknown (abstém); caixa **cortada** pela borda não decide (cortada em cima/embaixo, lying → unknown; nas laterais, standing → unknown). Confirma a caixa lying de maior confiança. Sem classificador treinado nesta versão (declarado). |
+| `yolo_only`, `varredura_fixa` | `yolo` | `postura_caixa.classificar_postura` (#111; ver "Postura nos braços sem VLM" abaixo): razão largura/altura (`r ≥ 1,2` lying, `r ≤ 0,8` standing, entre os dois unknown; caixa **cortada** pela borda não decide) ou, com pose 6-DoF e intrínsecos do quadro associados, a geometria (altura equivalente e extensão no solo). Política (b) `classificador`: confirma a caixa lying de maior confiança; política (a) `qualquer_pessoa`: confirma a caixa válida de maior confiança sem avaliar a postura (`motivo=postura_nao_avaliada`). A efetiva é `POLITICA_POSTURA_SEM_VLM` (hoje (a), provisória). |
 | `hybrid` | `yolo` | o VLM recebe o quadro com as caixas do YOLO **numeradas** 1..N e responde `{box_id, posture, abstain, ...}`; confirma só `posture=lying` + `box_id` inteiro em 1..N com caixa válida. `confirm_vlm=false` (ou `YOLO_CONFIRM_VLM=false`): a regra de razão acima só gera **candidato** (`found=false`, `candidato_sem_confirmacao`, não pontuado, `target_found` continua `false`). |
 | `vlm_only` | `vlm` | o VLM responde `{posture, box: [x1,y1,x2,y2] normalizada 0–1, abstain, ...}`; caixa inválida (fora de 0–1, degenerada, lado < 0,01, área > 0,9) → abstém. A caixa vai a pixels em `box` e fica em `box_norm`. |
 
@@ -613,10 +613,36 @@ abstain, motivo}` + opcionais `box_id` (1..N), `box_norm` (0–1, vlm), `box_con
 `n_candidatos`. `box` em **pixels** do quadro analisado, `null` sem instância. Vocabulário em `tool_defs.py`:
 `POSTURA_{LYING,STANDING,UNKNOWN}`, `BOX_ORIGEM_{YOLO,VLM}`, `CONFIRMACAO_CAMPOS`, `MOTIVO_*` (`sem_deteccao`,
 `sem_percepcao`, `nao_deitada`, `postura_incerta`, `vlm_absteve`, `resposta_invalida`, `postura_invalida`,
-`box_id_invalido`, `caixa_invalida`, `sem_caixa`). `found` do resultado e `vlm_confirmed` derivam dela. O formato de
+`box_id_invalido`, `caixa_invalida`, `sem_caixa`, `sem_veredito_vlm`, `postura_nao_avaliada`). `found` do resultado e `vlm_confirmed` derivam dela. O formato de
 resposta da c01 (`{"found": true}` sem postura) **não confirma mais**. A regra efetiva (`razao_deitada_min`, `razao_em_pe_max`,
-`fracao_borda`, `lado_min_norm`, `area_max_norm`, `iou_instancia_min`) vai em `started.amostragem` →
+`fracao_borda`, `altura_pe_min_m`, `extensao_deitada_min_m`, `extensao_deitada_max_m`, `politica_postura_sem_vlm`, `lado_min_norm`,
+`area_max_norm`, `iou_instancia_min`, e a inclinação da câmera `camera_pitch_down_deg`) vai em `started.amostragem` →
 `manifest.config.amostragem` (agente e baseline).
+
+### Postura nos braços sem VLM (issue #111, decisão (b) do §0 do protocolo c02)
+
+`postura_caixa.classificar_postura(box_px, frame_wh, pose_6dof, intrinsecos)` → `(postura, confianca, motivo)` é a **única** regra de
+postura de `yolo_only` e da `varredura_fixa` (`por_yolo` e o baseline passam por ela; núcleo puro, sem ROS). Sem pose, a razão
+largura/altura; com `pose_6dof` e `intrinsecos` **associados ao quadro** (`associacao_quadro`, #102) e a inclinação da câmera
+(`camera_pitch_down_deg`, parâmetro do nó / `--camera-pitch-down-deg` do baseline; os scripts de lançamento leem
+`sensors.camera.pitch_down_deg` do `sim.yaml`), a geometria: o pé da caixa vira um ponto no solo (plano z = 0 do ponto de
+decolagem, ou o terreno quando injetado), o topo lido na vertical dá a **altura equivalente** `h` e o raio do topo, interceptado
+com o solo, a **extensão** `s` no sentido da visada. Em pé = `h ≥ 1,2 m`, `s` longe de um corpo (> 2,4 m) e largura ≤ 1,5 m; deitada =
+`h < 1,2 m`, extensão do corpo entre 1,0 e 2,4 m e caixa não cortada em cima/embaixo; o resto é `unknown` (abstenção). Constantes
+antropométricas a priori (não ajustadas na c01). Geometria pedida e inutilizável (pose/intrínsecos ausentes ou não associados,
+pé sem solo) cai na razão com o detalhe no `motivo` (`razao_caixa|sem_pose`, ...). **O classificador nunca lê `instancias`** (R8;
+`tests/test_postura_caixa.py` confere por AST).
+
+**Política (a) × (b)**: `confirmacao_instancia.POLITICA_POSTURA_SEM_VLM` (uma constante; `politica_postura_sem_vlm()` a lê a cada
+chamada). (b) `classificador`: só `lying` confirma; (a) `qualquer_pessoa`: a caixa válida de maior confiança confirma com
+`posture=lying` atribuída pela política e `motivo=postura_nao_avaliada` (o campo `posture` leva o valor confirmador da política, não uma
+medida). A constante só vale `classificador` com `docs/validacao_postura.json` em `status=validada`
+(`tests/test_postura_politica.py` confere). Valida-se com `python3 scripts/validar_postura.py [runs/c01_deslizamento | --conjunto
+frames_isaac.jsonl]`, que imprime acurácia, matriz de confusão e quebras por condição (braço, borda, distância), mede a cobertura do
+detector e grava `docs/validacao_postura.{md,json}`. Regra do §0: acurácia ≥ 90 % → (b); < 90 % → (a); lida por classe (≥ 90 % de
+recall em `lying` e em `standing`, ≥ 30 amostras por classe) porque a acurácia agregada esconde uma classe sem acerto. Com a c01 (só
+pedestres; o YOLOv8n enquadrou 1 de 25 vítimas deitadas no campo) a validação é **inconclusiva** e vale (a) até haver frames do Isaac com
+o anotador (#93); o formato do `--conjunto` e as pendências estão em `docs/validacao_postura.md`.
 
 **Evidência (`target_step_NNN.json`, `person_found.json`, `step_NNN_found.json`)**, campos aditivos: `mission_id`;
 `frame_t_wall`/`frame_t_sim` (carimbos do quadro); `pose_6dof` = `{x, y, z, quat_xyzw, yaw_deg, idade_s, convencao}` — a
