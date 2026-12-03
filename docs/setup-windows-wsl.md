@@ -186,9 +186,63 @@ Testes da lógica da GUI (sem janela): `python3 -m pytest gui/tests -q`.
 - `pkill -f v2_run_recorder` mata o próprio shell que contém a string; usar
   `pkill -f "v2_run_recorde[r]"` (idem `v2_vlm_agen[t]`, `px[4]`, `mavro[s]`).
 - Entre missões, esperar `/mavros/state` com `armed: false` antes de enviar a
-  tarefa seguinte (o pouso leva ~1 min de parede com a simulação a 0,2×).
+  tarefa seguinte (o pouso leva ~15 s de parede com a simulação a ~0,65×).
 - Isaac headless pelo Git Bash: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout N > log 2>&1`
   (o `2>&1` dentro do PowerShell 5.1 derruba o script com NativeCommandError).
   Env úteis: `RATE_LOG_S` (taxa sim/parede), `PEOPLE_DIAG_S` (pedestres), `PROFILE_S` (cProfile do loop).
+  Veja "Taxa simulação/parede" abaixo para ler o `[rate]` e medir voo (`v2_flight_check.sh`).
 - Se o PX4 cair com o Isaac em PLAY, o Isaac fica bloqueado no lockstep: reiniciar Isaac → PX4 → MAVROS.
 - Exemplo completo (piloto c00): `runs/c00_deslizamento/diario.md`.
+
+## Taxa simulação/parede (issue #44)
+
+Medida no app completo (terreno `cenario_deslizamento` + 10 pedestres IRA animados + câmera 960×540 +
+range + PX4 em lockstep, RTX 5090, headless): **0,21× → 0,63–0,65×** (voo, 250 Hz de física; 0,93–0,96× com
+125 Hz). Tabela por mudança no comentário final da issue #44 (repositório pai).
+
+**Onde o tempo ia** (nesta ordem; achados medidos, não suposições):
+
+1. **O quadro, não o passo de física.** `simulation_app.update()` custa ~20 ms de parede (RTX, pedestres,
+   ponte ROS) e o padrão do Isaac avança só 1/60 s de simulação por quadro; o passo de física custa ~2,5 ms.
+   Com `world.render_hz: 30` o app roda 8 passos de 250 Hz por quadro (1/31,25 s) e a taxa dobra. Detalhes e
+   limites (o PhysX executa no máximo ~1/30 s de física por quadro; `RenderingManager.set_dt` deixa a timeline
+   parada em 0 se o intervalo não for restaurado) em `apps/isaac_app/standalone/sim_timing.py` e
+   `_apply_timesteps`.
+2. **Drone acordado e articulação.** O solver de articulação do Iris vem com 32 iterações de posição (padrão
+   do schema) e colisão `convexDecomposition` de 39 mil faces; no chão, contra a malha do terreno, custava
+   metade do tempo. `drones[0].physics` no `sim.yaml` (`collision: simple`, `solver_position_iterations: 16`,
+   `self_collisions: false`) corta isso sem mudar o voo (hover igual ao original). 8 iterações ganham mais
+   (+8 %) mas já deixam o hover mais ruidoso (desvio xy 4 cm, inclinação 0,9°); 4 iterações: 10 cm / 1,5°.
+3. **Python do Pegasus por passo** (~4,6 ms/passo a 250 Hz, `PROFILE_S=15`): 6 chamadas
+   `apply_forces_and_torques_at_pos`, `get_world_poses`/`get_velocities` via `RigidPrim`, USD
+   (`get_world_transform_xform`) e ~13 `scipy Rotation` por passo. Patch `scripts/patches/pegasus-fast-step.patch`
+   (README na mesma pasta): um wrench único no `/body`, tensores diretos com buffers pré-alocados, numpy puro.
+
+**Armadilhas de medição**
+
+- `[rate] razao_fis` (tempo de física do `SimulationManager` / parede) é a taxa que vale; `razao` usa o tempo
+  da timeline, que anda à frente se `rendering_dt` passar de 1/30 s. `quadros`/`passos` dão ms por quadro.
+- Um drone **parado e sem forças dorme** (articulação em sleep): a taxa parece 0,8×. Qualquer chamada da API de
+  tensores o acorda. Meça sempre com o drone ativo (PX4 conectado) e, de preferência, em voo.
+- Medir em **intervalos** (a taxa acumulada inclui a carga inicial de ~20 s e esconde a taxa estacionária).
+- O cProfile do loop só vê ~20 % do tempo de parede (o resto é C++ do Kit): não conclua só dele.
+
+**Medir voo em malha fechada** (tempo de subida, overshoot, erro/desvio da altitude no hover, deriva xy,
+inclinação máxima, pouso, taxa sim/parede) com PX4+MAVROS de pé e o Isaac em PLAY:
+`./scripts/v2_flight_check.sh --alt 3 --hover-s 40` (usa `/clock`: `ros2.publish_clock: true` ou `PUBLISH_CLOCK=1`).
+
+**Frequência da física.** `world.physics_hz` (padrão 250, o do PX4 SITL/Pegasus). Com **125 Hz** (4 passos por
+quadro; o `rendering_dt` e o IMU seguem sozinhos; `px4.update_rate` acompanha) o PX4 em lockstep voa igual:
+hover de 3 m com desvio de z 9 mm / xy 17 mm e inclinação máx. 0,4° (250 Hz: 7 mm / 15 mm / 0,4°) e perna de
+8 m em +x com 2,6 s, overshoot 0,45 m e 48° de inclinação (250 Hz: 2,5 s, 0,47 m, 46°); taxa **0,93×** contra
+0,65×. Não foi exercitado com missão completa (VLM, guinadas, pouso longo): valide uma missão do c01 antes de
+adotar na campanha. O Pegasus mantém 250 Hz por padrão em todo o resto.
+
+**Câmera.** Publica a cada quadro renderizado (a chave `sensors.camera.frequency` não decima): com `render_hz: 30`
+são 31,25 Hz de simulação (~20 Hz de parede a 0,65×); antes eram 60 Hz de simulação (~15 Hz de parede a 0,25×).
+
+**`/clock` e `sim_rate`.** `ros2.publish_clock: true` (ou `PUBLISH_CLOCK=1`) publica o tempo de física em `/clock`.
+Sem ele os nós seguem em tempo de parede e o manifest do c01 grava `sim_rate: null`; com ele o recorder, o agente
+e o baseline passam à base `simulacao(/clock)` (duração, TTD e orçamento em segundos de simulação, `sim_rate`
+no manifest) — é a base do protocolo c01 ("600 s de simulação"), por isso o flag não vem ligado: ligue-o
+deliberadamente ao iniciar a campanha.

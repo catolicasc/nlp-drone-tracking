@@ -10,11 +10,17 @@ world:
   # Área menor (±20 m) para as pessoas ficarem visíveis da posição do drone
   # (era 80 m — pessoas viravam pontinhos). Ajustar conforme o experimento.
   spawn_area_half_extent_m: 20.0
-  # Tempo de simulação que cada frame renderizado avança (física fica a 250 Hz
-  # em substeps). O RTX rende ~10 fps com o cenário completo: a 1/60 por frame o
-  # PX4 (lockstep) anda a 0,17x do tempo real e o drone "não sobe" nos testes;
-  # a 1/10 anda ~0,9x. A câmera não publica acima disso. 0 = padrão do Isaac.
-  render_hz: 0
+  # Frequencia da FISICA (PhysX) e do IMU enviado ao PX4. 250 Hz = padrao do Pegasus/PX4.
+  physics_hz: 250
+  # (125 Hz validado em voo: hover e perna de 8 m iguais aos de 250 Hz, taxa 0,93x contra 0,65x; ver
+  # docs/setup-windows-wsl.md "Taxa simulacao/parede". 250 segue o padrao por ser o do PX4 SITL/Pegasus.)
+  # Taxa de quadros renderizados, em tempo de SIMULACAO. O padrao do Isaac avanca 1/60 s por
+  # quadro e cada quadro custa ~20 ms de parede (RTX, pedestres, ponte ROS) -> ~0,3x do tempo
+  # real. Com 30, o app roda 8 passos de fisica (a 250 Hz) por quadro = 1/31,25 s por quadro
+  # e a taxa dobra (issue #44; ver apps/isaac_app/standalone/sim_timing.py). O PhysX nao executa
+  # mais que ~1/30 s de fisica por quadro, entao menos que ~30 nao adianta. A camera publica a
+  # cada quadro. 0 = padrao do Isaac (1/60).
+  render_hz: 30
   render_hz_gui: 20
   # Diretório do ground_truth_<seed>.json (posições reais das pessoas, lido
   # pelo v2_run_recorder). Vazio = runs/ground_truth; env V2_GROUND_TRUTH_DIR
@@ -41,9 +47,23 @@ drones:
     # Disponivel: apps/isaac_app/standalone/assets/drones/sar_quad/sar_quad.usd
     visual_usd: ""
     hide_stock_visual: true
+    # Fisica do drone (custo do passo; issue #44). collision: simple = corpo em convexHull e helices
+    # sem colisao (o Iris original usa convexDecomposition de 39 mil faces); original = nao mexe.
+    # solver_position_iterations: o padrao do schema para articulacao e 32; medido em voo (hover 3 m, 25 s):
+    # 32 -> 0,58x | 16 -> 0,65x (hover igual ao original) | 8 -> 0,70x (desvio xy 4 cm) | 4 -> 0,73x (xy 10 cm).
+    physics:
+      collision: simple
+      solver_position_iterations: 16
+      solver_velocity_iterations: 1
+      self_collisions: false
 
 ros2:
   enabled: true
+  # Publica o tempo de SIMULACAO (fisica) em /clock, um por quadro (sim_clock.py); env PUBLISH_CLOCK=1
+  # tambem liga. ATENCAO: o recorder, o agente e o baseline passam a medir duracao/TTD/orcamento na base
+  # simulada (`tempo_base: simulacao(/clock)`, `config.sim_rate`) quando ha /clock; sem /clock ficam em
+  # tempo de parede. Ligue na campanha c01 (protocolo: 600 s de SIMULACAO); scripts/v2_flight_check.sh exige.
+  publish_clock: false
   domain_id: 0
 
 px4:
@@ -58,7 +78,11 @@ px4:
   connection_ip: 0.0.0.0
   connection_baseport: 4560
   lockstep: true
-  update_rate: 250.0
+  # update_rate do backend segue world.physics_hz (250); defina aqui so para forcar outro valor.
+  # Taxas (Hz) opcionais dos sensores do Pegasus (sensor_rates: {mag, baro, gps}); o IMU segue
+  # world.physics_hz. NAO usar: o padrao do Pegasus (250 Hz cada) e o validado. Medido: mag/baro a 50 Hz
+  # sao inofensivos mas nao ganham nada; GPS a 10 Hz piora o hover (desvio xy 0,33 m, inclinacao 4,5 graus
+  # contra 1,5 graus do mesmo voo com GPS a 250 Hz).
   # airframe: gazebo-classic_iris   # só usado no autolaunch (ou PX4_AIRFRAME no .env)
 
 sensors:
