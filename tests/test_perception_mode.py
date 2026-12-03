@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 pytest.importorskip("rclpy")
 pytest.importorskip("mavros_msgs")
 
+from v2_vlm_drone import confirmacao_instancia as ci  # noqa: E402
 from v2_vlm_drone.frame_pose import FrameRegistro, PoseBuffer  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.ros_tools import (  # noqa: E402
@@ -57,6 +58,24 @@ def registra_frame(t, image, *, idade_s: float = 0.0, t_wall: float | None = Non
     return reg
 
 
+CAIXA_DEITADA = [300.0, 300.0, 420.0, 340.0]   # 120 x 40: razao 3,0 = lying (dentro de um quadro 960x540)
+FRAME_960 = (960.0, 540.0)
+
+
+def deteccoes_yolo(found: bool):
+    return [{"class_id": 0, "class_name": "person", "confidence": 0.8, "bbox_xyxy": CAIXA_DEITADA}] if found else []
+
+
+def resposta_vlm(modo: str, found: bool, descricao: str = "pessoa") -> str:
+    """Resposta do VLM no formato da c02: hibrido escolhe `box_id`; vlm_only devolve a caixa normalizada."""
+    posture = "lying" if found else "standing"
+    if modo == "hybrid":
+        return json.dumps({"box_id": 1 if found else None, "posture": posture, "abstain": False,
+                           "confidence": "high", "description": descricao})
+    return json.dumps({"posture": posture, "box": [0.25, 0.5, 0.5, 0.6] if found else None, "abstain": False,
+                       "confidence": "high", "description": descricao})
+
+
 def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: bool = True, frame: bool = True):
     """V2RosTools sem ROS: so os atributos usados pelas tools de percepcao."""
     t = V2RosTools.__new__(V2RosTools)
@@ -92,14 +111,17 @@ def make_tools(mode: str, *, yolo_found: bool, vlm_found: bool, confirm_env: boo
 
     def yolo(image=None):
         t.calls["yolo"] += 1
-        return {"ok": True, "found": yolo_found, "count": int(yolo_found), "best": {"confidence": 0.8} if yolo_found else None}
+        dets = deteccoes_yolo(yolo_found)
+        return {"ok": True, "found": yolo_found, "count": len(dets), "best": dets[0] if dets else None, "detections": dets}
 
-    def vlm(description="", image=None):
+    def vlm(description="", image=None, deteccoes=None):
         t.calls["vlm"] += 1
-        return {"ok": True, "found": vlm_found, "confidence": "high", "description": f"vlm:{description}"}
+        resp = resposta_vlm("vlm_only" if deteccoes is None else "hybrid", vlm_found, f"vlm:{description}")
+        conf = ci.por_vlm_caixa(resp, FRAME_960) if deteccoes is None else ci.por_vlm_hibrido(resp, deteccoes)
+        return {"ok": True, "confirmacao": conf, "raw_answer": resp}
 
     t._run_yolo_detection = yolo
-    t._vlm_person_confirmation = vlm
+    t._vlm_confirmar = vlm
     t._wait = lambda sec: None
     t._connected = lambda: True
     return t
@@ -186,33 +208,21 @@ def test_detect_person_in_frame_respeita_modo():
     assert r["found"] is True and r["vlm_confirmed"] is False and t.calls["vlm"] == 0
 
 
-# ---------------------------------------------------------------- rigor da confirmacao (issue #33)
-@pytest.mark.parametrize("resposta,found,valido", [
-    ('{"found": true, "confidence": "high", "description": "x"}', True, True),
-    ('{"found": false}', False, True),
-    ('{"found": "false"}', False, False),         # so booleano JSON: string nao e confirmacao nem negacao valida
-    ('{"found": "true"}', False, False),
-    ('{"found": "yes"}', False, False),           # C7: "yes"/"sim"/"1"/1 nao confirmam
-    ('{"found": "sim"}', False, False),
-    ('{"found": 1}', False, False),
-    ('{"found": null}', False, False),
-    ('{"found": "talvez"}', False, False),       # ambiguo nao confirma
-    ('```json\n{"found": true}\n```', True, True),
-    ('Claro! {"found": true, "description": "pessoa"} espero ter ajudado', True, True),
-    ('Ha uma pessoa no centro da imagem.', False, False),  # texto livre nao confirma
-    ('nao vejo pessoa', False, False),
+# ---------------------------------------------------------------- rigor da confirmacao (issues #33, #50 C7, #92)
+@pytest.mark.parametrize("mode", ["hybrid", "vlm_only"])
+@pytest.mark.parametrize("resposta", [
+    '{"found": true, "confidence": "high", "description": "x"}',         # formato da c01: sem postura nao confirma
+    '{"posture": "lying", "abstain": "false", "box_id": 1, "box": [0.1, 0.1, 0.3, 0.2]}',   # abstain string
+    '{"posture": "yes", "box_id": 1, "box": [0.1, 0.1, 0.3, 0.2]}',      # postura fora do vocabulario
+    '{"posture": "standing", "box_id": 1, "box": [0.1, 0.1, 0.3, 0.2]}',  # em pe nao confirma
+    '{"posture": "lying", "box_id": 7, "box": [10, 10, 30, 20]}',        # id/caixa invalidos
+    'Ha uma pessoa deitada no centro da imagem.',                         # texto livre nao confirma
+    '',
 ])
-def test_parser_do_vlm_exige_found_booleano(resposta, found, valido):
-    r = V2RosTools._parse_person_detection(resposta)
-    assert r["found"] is found and r["parse_ok"] is valido
-
-
-def test_vlm_only_found_string_false_nao_confirma():
-    t = make_tools("vlm_only", yolo_found=False, vlm_found=False)
-    t._vlm_person_confirmation = lambda description="", image=None: {
-        "ok": True, **V2RosTools._parse_person_detection('{"found": "false"}')}
+def test_so_posture_lying_com_caixa_valida_confirma_pelo_vlm(mode, resposta):
+    t = make_real_tools(mode, vlm_resposta=resposta)
     r = t._perceive_person("x")
-    assert r["found"] is False and r["vlm_confirmed"] is False
+    assert r["found"] is False and r["vlm_confirmed"] is False and r["confirmacao"]["found"] is False
 
 
 def test_complete_task_invalido_nao_encerra_a_missao():
@@ -289,18 +299,20 @@ def test_orcamento_de_tempo_na_base_simulada_e_teto_de_parede():
 
 
 # ---------------------------------------------------------------- isolamento no dispatcher (issue #34)
-CONTRATO = {"ok", "found", "vlm_confirmed", "perception_mode", "backend"}
+CONTRATO = {"ok", "found", "vlm_confirmed", "perception_mode", "backend", "confirmacao"}
 
 
 class _VlmEspia:
     """VlmClient falso: registra cada chamada (tipo) e responde conforme `resposta`."""
 
-    def __init__(self, resposta='{"found": true, "confidence": "high", "description": "pessoa"}'):
-        self.resposta = resposta
+    def __init__(self, resposta=None):
+        self.resposta = resposta if resposta is not None else resposta_vlm("hybrid", True)
         self.chamadas: list[str] = []
+        self.mensagens: list = []
 
     def chat(self, messages, *, tools=None, temperature=0.2, kind="planejamento"):
         self.chamadas.append(kind)
+        self.mensagens.append(messages)
         return {"choices": [{"message": {"role": "assistant", "content": self.resposta}}]}
 
     assistant_message = staticmethod(VlmClient.assistant_message)
@@ -313,20 +325,21 @@ def make_real_tools(mode: str, *, yolo_found=True, vlm_resposta=None, confirm_en
     from sensor_msgs.msg import Image
 
     t = make_tools(mode, yolo_found=yolo_found, vlm_found=True, confirm_env=confirm_env, frame=False)
-    del t._run_yolo_detection, t._vlm_person_confirmation  # volta aos metodos reais
+    del t._run_yolo_detection, t._vlm_confirmar  # volta aos metodos reais
     t.calls = {"yolo": 0}
-    t._vlm = _VlmEspia(*([vlm_resposta] if vlm_resposta else []))
+    t._vlm = _VlmEspia(vlm_resposta if vlm_resposta is not None else resposta_vlm(mode, True))
     if image:
         img = Image()
-        img.width, img.height, img.step, img.encoding = 2, 2, 6, "rgb8"
-        img.data = bytes(range(12))
+        img.width, img.height, img.step, img.encoding = 960, 540, 2880, "rgb8"  # a CAIXA_DEITADA cabe no quadro
+        img.data = bytes(2880 * 540)
         registra_frame(t, img)
 
     def yolo(image=None):
         t.calls["yolo"] += 1
         if image is None and t._last_image is None:
             return {"ok": False, "error": "sem imagem"}
-        return {"ok": True, "found": yolo_found, "count": int(yolo_found), "best": {"confidence": 0.8} if yolo_found else None}
+        dets = deteccoes_yolo(yolo_found)
+        return {"ok": True, "found": yolo_found, "count": len(dets), "best": dets[0] if dets else None, "detections": dets}
 
     t._run_yolo_detection = yolo
     t._handlers = t._build_handlers()
@@ -400,7 +413,7 @@ def test_hibrido_candidato_sem_confirmacao_e_found_string_false_nao_sao_confirma
 @pytest.mark.parametrize("mode", ["hybrid", "yolo_only", "vlm_only"])
 def test_contrato_estavel_em_positivo_negativo_e_erro(mode):
     positivo = make_real_tools(mode, yolo_found=True)
-    negativo = make_real_tools(mode, yolo_found=False, vlm_resposta='{"found": false, "description": "nada"}')
+    negativo = make_real_tools(mode, yolo_found=False, vlm_resposta=resposta_vlm("hybrid" if mode == "hybrid" else "vlm_only", False, "nada"))
     sem_imagem = make_real_tools(mode, image=False)
     sem_imagem._frame_reg = None
     nao_armado = make_real_tools(mode)
@@ -663,15 +676,6 @@ def test_pose_serializada_sem_arredondar_x_y_z():
     t._pose_hist.add(t._frame_reg.t_mono - 0.1, 15.0004123, -0.00004, 3.1234567, 0.0)
     r = t._perceive_person("x")
     assert (r["pose"]["x"], r["pose"]["y"], r["pose"]["z"]) == (15.0004123, -0.00004, 3.1234567)
-
-
-# ---------------------------------------------------------------- #50 C7: so booleano JSON confirma
-def test_vlm_found_yes_nao_confirma_na_tool():
-    t = make_tools("vlm_only", yolo_found=False, vlm_found=False)
-    t._vlm_person_confirmation = lambda description="", image=None: {
-        "ok": True, **V2RosTools._parse_person_detection('{"found": "yes", "confidence": "high"}')}
-    r = t._perceive_person("x")
-    assert r["found"] is False and r["vlm_confirmed"] is False
 
 
 # ---------------------------------------------------------------- #55 C5: registro unico imagem + carimbos
@@ -1058,3 +1062,139 @@ def test_prazo_missao_excedido_e_restante_concordam_nos_tres_regimes():
     assert prazo.excedido()[0] is False and 0.0 < prazo.restante() <= 120.0
     t._relogio.t0_mono = _t.monotonic() - 130.0
     assert prazo.excedido()[0] is True and prazo.restante() < 0.0
+
+
+# ---------------------------------------------------------------- #92: confirmacao por instancia, igual nas 4 condicoes
+CAIXA_EM_PE = [500.0, 200.0, 540.0, 300.0]     # 40 x 100: razao 0,4 = standing
+CAIXA_AMBIGUA = [100.0, 100.0, 150.0, 150.0]   # razao 1,0 = unknown
+
+
+def _yolo_com(t, caixas):
+    """YOLO espiao devolvendo as `caixas` (confianca decrescente)."""
+    dets = [{"class_id": 0, "class_name": "person", "confidence": round(0.9 - 0.1 * i, 2), "bbox_xyxy": c}
+            for i, c in enumerate(caixas)]
+
+    def yolo(image=None):
+        t.calls["yolo"] += 1
+        return {"ok": True, "found": bool(dets), "count": len(dets), "best": dets[0] if dets else None, "detections": dets}
+
+    t._run_yolo_detection = yolo
+
+
+@pytest.mark.parametrize("mode", ["yolo_only", "hybrid", "vlm_only"])
+def test_pessoa_em_pe_nao_confirma_em_nenhuma_condicao(mode):
+    """A MESMA cena (so pessoa em pe) nao confirma em yolo_only, hybrid nem vlm_only; sem abstencao (negativa clara)."""
+    t = make_real_tools(mode, vlm_resposta=resposta_vlm(mode, False))
+    _yolo_com(t, [CAIXA_EM_PE])
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": True}))
+    assert r["found"] is False and r["vlm_confirmed"] is False
+    c = r["confirmacao"]
+    assert c["found"] is False and c["posture"] == "standing" and c["box"] is None and c["abstain"] is False
+    assert c["motivo"] == "nao_deitada" and c["box_origem"] == ("vlm" if mode == "vlm_only" else "yolo")
+
+
+@pytest.mark.parametrize("mode", ["yolo_only", "hybrid", "vlm_only"])
+def test_pessoa_deitada_confirma_com_uma_caixa_e_a_origem_depende_so_do_modo(mode):
+    t = make_real_tools(mode, vlm_resposta=resposta_vlm(mode, True))
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": True}))
+    c = r["confirmacao"]
+    assert r["found"] is True and c["found"] is True and c["posture"] == "lying" and c["abstain"] is False and c["motivo"] == ""
+    assert c["box_origem"] == ("vlm" if mode == "vlm_only" else "yolo")
+    assert len(c["box"]) == 4 and all(isinstance(v, float) for v in c["box"])
+    if mode == "vlm_only":
+        assert c["box"] == pytest.approx([240.0, 270.0, 480.0, 324.0]) and c["box_norm"] == [0.25, 0.5, 0.5, 0.6]
+        assert t.calls["yolo"] == 0
+    else:
+        assert c["box"] == CAIXA_DEITADA and c["box_id"] == 1
+    # so os modos com VLM chamam o VLM; yolo_only decide pela regra de postura da caixa
+    assert (t._vlm.chamadas == []) == (mode == "yolo_only")
+
+
+def test_yolo_only_escolhe_a_deitada_entre_varias_e_abstem_na_duvida():
+    t = make_real_tools("yolo_only")
+    _yolo_com(t, [CAIXA_EM_PE, CAIXA_DEITADA])                       # a de pe tem a maior confianca e e ignorada
+    c = json.loads(t.execute("detect_person_in_frame", {}))["confirmacao"]
+    assert c["found"] and c["box"] == CAIXA_DEITADA and c["box_id"] == 2 and c["n_candidatos"] == 2 and c["box_conf"] == 0.8
+    _yolo_com(t, [CAIXA_EM_PE, CAIXA_AMBIGUA])                       # sem deitada e uma caixa indecidivel: abstem
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["found"] is False and r["confirmacao"]["abstain"] is True and r["confirmacao"]["motivo"] == "postura_incerta"
+    _yolo_com(t, [])                                                  # nada detectado
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["confirmacao"]["motivo"] == "sem_deteccao" and r["confirmacao"]["abstain"] is False
+
+
+def test_hibrido_envia_o_quadro_com_as_caixas_numeradas_e_a_pergunta_de_caixa():
+    import base64
+    import re as _re
+
+    t = make_real_tools("hybrid", vlm_resposta=resposta_vlm("hybrid", True))
+    _yolo_com(t, [CAIXA_EM_PE, CAIXA_DEITADA])
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": True}))
+    assert r["confirmacao"]["box_id"] == 1 or r["confirmacao"]["box_id"] == 2   # o VLM falso escolheu a caixa 1
+    conteudo = t._vlm.mensagens[-1][0]["content"]
+    texto = next(c["text"] for c in conteudo if c["type"] == "text")
+    url = next(c["image_url"]["url"] for c in conteudo if c["type"] == "image_url")
+    assert "1 a 2" in texto and "box_id" in texto
+    png = base64.b64decode(url.split(",", 1)[1])
+    assert png.startswith(b"\x89PNG") and len(png) > 0
+    # o quadro e todo preto (bytes zerados): se ha cor nele, as caixas foram desenhadas
+    import zlib
+    idat = _re.search(rb"IDAT(.*?)\x00\x00\x00\x00IEND", png, _re.S)
+    bruto = zlib.decompress(idat.group(1)[: -4])
+    assert any(b != 0 for b in bruto)
+    # vlm_only: quadro SEM caixas (so zeros) e pergunta de caixa normalizada
+    t2 = make_real_tools("vlm_only", vlm_resposta=resposta_vlm("vlm_only", True))
+    t2.execute("detect_person_in_frame", {})
+    cont2 = t2._vlm.mensagens[-1][0]["content"]
+    assert "NORMALIZADAS" in next(c["text"] for c in cont2 if c["type"] == "text")
+    png2 = base64.b64decode(next(c["image_url"]["url"] for c in cont2 if c["type"] == "image_url").split(",", 1)[1])
+    idat2 = _re.search(rb"IDAT(.*?)\x00\x00\x00\x00IEND", png2, _re.S)
+    assert all(b == 0 for b in zlib.decompress(idat2.group(1)[: -4]))
+
+
+def test_hibrido_sem_confirmacao_do_vlm_usa_a_mesma_regra_de_postura():
+    t = make_real_tools("hybrid")
+    _yolo_com(t, [CAIXA_EM_PE])
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": False}))
+    assert r["found"] is False and r["confirmacao"]["posture"] == "standing" and t._vlm.chamadas == []
+    _yolo_com(t, [CAIXA_DEITADA])
+    r = json.loads(t.execute("detect_person_in_frame", {"confirm_vlm": False}))
+    assert r["found"] is True and r["candidato_sem_confirmacao"] is True and r["vlm_confirmed"] is False
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("scan_for_people", {"sweeps": 1, "step_deg": 120}),
+    ("search_for_target", {"target_description": "x", "sweeps": 1, "step_deg": 120}),
+])
+@pytest.mark.parametrize("mode", ["yolo_only", "hybrid", "vlm_only"])
+def test_confirmacao_no_resultado_agregado_e_em_cada_observacao(mode, tool, args):
+    from v2_vlm_drone.tool_defs import CONFIRMACAO_CAMPOS
+
+    pos = json.loads(make_real_tools(mode, vlm_resposta=resposta_vlm(mode, True)).execute(tool, args))
+    assert pos["found"] is True and set(CONFIRMACAO_CAMPOS) <= set(pos["confirmacao"]) and pos["confirmacao"]["found"] is True
+    neg = make_real_tools(mode, vlm_resposta=resposta_vlm(mode, False))
+    _yolo_com(neg, [CAIXA_EM_PE])
+    r = json.loads(neg.execute(tool, args))
+    assert r["found"] is False and r["confirmacao"]["found"] is False and set(CONFIRMACAO_CAMPOS) <= set(r["confirmacao"])
+    for o in r["observations"]:
+        assert set(CONFIRMACAO_CAMPOS) <= set(o["confirmacao"])
+
+
+def test_erro_de_percepcao_traz_a_confirmacao_padrao_do_contrato():
+    t = make_real_tools("hybrid", image=False)
+    t._frame_reg = None
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["ok"] is False and r["confirmacao"]["found"] is False and r["confirmacao"]["motivo"] == "sem_percepcao"
+    assert r["confirmacao"]["box"] is None and r["confirmacao"]["abstain"] is False
+
+
+def test_elegibilidade_yolo_only_usa_a_confianca_da_caixa_escolhida():
+    """Em yolo_only a confirmacao e a caixa DEITADA, que pode nao ser a `best`: o limiar vale para ela."""
+    from v2_vlm_drone.run_manifest import elegibilidade
+
+    t = make_real_tools("yolo_only")
+    _yolo_com(t, [CAIXA_EM_PE, CAIXA_DEITADA])                      # best = em pe (0,9); deitada = 0,8
+    r = json.loads(t.execute("detect_person_in_frame", {}))
+    assert r["found"] and r["confirmacao"]["box_conf"] == 0.8
+    assert elegibilidade(r, "yolo_only", 0.5)[0] is True
+    assert elegibilidade(r, "yolo_only", 0.85)[0] is False          # 0,8 < 0,85 mesmo com a best em 0,9

@@ -13,6 +13,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import String
 
+from .confirmacao_instancia import regra_confirmacao
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import SCAN_STEP_DEG_PADRAO, SETTLE_SEC_PADRAO, json_tool_protocol_prompt, system_prompt, tool_schemas
@@ -158,10 +159,12 @@ class V2VlmAgentNode(Node):
             "yolo_conf": self._tools.yolo_conf,
             "vlm_model": self._vlm.model,
             "vlm_pool": self._vlm.describe(),
+            **regra_confirmacao(),  # regra de postura/IoU da confirmacao por instancia (#92)
         }
 
     def _run_task(self, task: str) -> None:
         self._mission_id = uuid.uuid4().hex[:12]
+        self._tools.mission_id = self._mission_id  # vai no JSON da evidencia (#92)
         self._tools.reset_task()
         self._memory.reset_for_task(task)
         self._publish_status(

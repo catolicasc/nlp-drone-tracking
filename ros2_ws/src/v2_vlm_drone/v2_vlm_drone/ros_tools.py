@@ -14,22 +14,37 @@ from mavros_msgs.msg import State, StatusText
 from mavros_msgs.srv import CommandBool, SetMode
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import BatteryState, Image
+from sensor_msgs.msg import BatteryState, CameraInfo, Image
 
 try:  # /clock so existe quando o Isaac/PX4 publica tempo de simulacao
     from rosgraph_msgs.msg import Clock
 except ImportError:  # pragma: no cover
     Clock = None
 
-from .evidence import save_search_evidence
+from .confirmacao_instancia import (
+    Confirmacao,
+    confirmacao_vazia,
+    por_vlm_caixa,
+    por_vlm_hibrido,
+    por_yolo,
+    prompt_hibrido,
+    prompt_vlm_only,
+)
+from .evidence import intrinsecos_de_camera_info, save_search_evidence
 from .frame_pose import FrameRegistro, PoseBuffer
-from .image_utils import png_data_url_from_image
+from .image_utils import png_data_url_com_caixas, png_data_url_from_image
 from .memory import V2Memory
 from .relogio_missao import RelogioMissao
 from .tool_defs import (
     ABORT_CAMPO_ACEITO_SERVICO,
     ABORT_CAMPO_LAND_ACEITO,
     ABORT_CAMPO_RTL_ACEITO,
+    BOX_ORIGEM_VLM,
+    BOX_ORIGEM_YOLO,
+    CONFIRMACAO_CAMPO,
+    MOTIVO_SEM_DETECCAO,
+    MOTIVO_RESPOSTA_INVALIDA,
+    MOTIVO_SEM_PERCEPCAO,
     SCAN_STEP_DEG_PADRAO,
     SETTLE_SEC_PADRAO,
     ERRO_IMAGEM_DESATUALIZADA,
@@ -101,6 +116,8 @@ class V2RosTools:
     # historico de poses medidas por instante de recepcao: a pose de um frame e a mais proxima NAO posterior a ele (C5)
     _pose_hist: PoseBuffer | None = None
     _frame_pose_max_age_s: float = 1.0
+    mission_id: str | None = None             # id da missao em curso (o agente/baseline o define; vai na evidencia, #92)
+    _camera_info: dict[str, Any] | None = None  # intrinsecos EFETIVOS (ultimo /drone/camera/camera_info), #92
     _yolo_conf: float = YOLO_CONF_C01
     # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
     _state_recv_mono: float = 0.0
@@ -182,6 +199,7 @@ class V2RosTools:
         node.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, qos_best_effort)
         node.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_best_effort)
         node.create_subscription(Image, "/drone/camera/image_raw", self._on_image, 10)
+        node.create_subscription(CameraInfo, "/drone/camera/camera_info", self._on_camera_info, 10)
         node.create_subscription(BatteryState, "/mavros/battery", self._on_battery, 10)
         if Clock is not None:
             node.create_subscription(Clock, "/clock", self._on_clock, 10)
@@ -319,7 +337,9 @@ class V2RosTools:
         self._pose_recv_wall = time.monotonic()
         yaw = yaw_from_quaternion(msg.pose.orientation)
         if self._pose_hist is not None:
-            self._pose_hist.add(self._pose_recv_wall, msg.pose.position.x, msg.pose.position.y, msg.pose.position.z, yaw)
+            q = msg.pose.orientation
+            self._pose_hist.add(self._pose_recv_wall, msg.pose.position.x, msg.pose.position.y, msg.pose.position.z, yaw,
+                                (q.x, q.y, q.z, q.w))
         self._memory.set_home(
             x=float(msg.pose.position.x),
             y=float(msg.pose.position.y),
@@ -339,6 +359,9 @@ class V2RosTools:
         """Imagem do ultimo frame; derivada de `_frame_reg` (unico estado do frame, #61)."""
         reg = self._frame_reg
         return reg.image if reg is not None else None
+
+    def _on_camera_info(self, msg: CameraInfo) -> None:
+        self._camera_info = intrinsecos_de_camera_info(msg)
 
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()
@@ -532,11 +555,14 @@ class V2RosTools:
             return None, motivo
         if not all(math.isfinite(v) for v in (amostra.x, amostra.y, amostra.z)):
             return None, "pose nao finita"
-        return {
+        pose = {
             "x": amostra.x, "y": amostra.y, "z": amostra.z,
             "yaw_deg": round(math.degrees(amostra.yaw), 1),
             "idade_s": round(max(t_frame - amostra.t, 0.0), 3),   # atraso da pose em relacao ao frame
-        }, ""
+        }
+        if amostra.quat is not None:
+            pose["quat_xyzw"] = list(amostra.quat)  # orientacao 6-DoF (ENU) do mesmo instante, para a evidencia (#92)
+        return pose, ""
 
     def _pose_metadata(self, pose: dict[str, Any] | None, motivo: str = "") -> dict[str, Any]:
         """`pose` so quando medida; sem pose `pose=None` e `pose_medida=False` (setpoint != posicao)."""
@@ -583,29 +609,35 @@ class V2RosTools:
             # falha DEPOIS de iniciar a inferencia (predict): sem `erro_percepcao`, o backend continua `yolo`
             return {"ok": False, "error": str(exc)}
 
-    def _vlm_person_confirmation(self, target_description: str = "", image: Image | None = None) -> dict[str, Any]:
-        if target_description:
-            question = (
-                "Analise esta imagem de câmera de drone. "
-                f'Objetivo: encontrar uma pessoa que corresponde a esta descrição: "{target_description}". '
-                "Responda somente JSON válido, sem markdown, no formato "
-                '{"found": boolean, "confidence": "low|medium|high", '
-                '"description": "descrição curta em português"}. '
-                "Marque found=true APENAS se a pessoa visível corresponder à descrição pedida; "
-                "se houver pessoa mas ela não corresponder, responda found=false e explique na description."
-            )
+    @staticmethod
+    def _frame_wh(image: Image | None) -> tuple[float, float] | None:
+        """(largura, altura) do quadro em pixels, ou None se a imagem nao informa (nao inventa dimensao)."""
+        w, h = float(getattr(image, "width", 0) or 0), float(getattr(image, "height", 0) or 0)
+        return (w, h) if w > 0 and h > 0 else None
+
+    def _vlm_confirmar(
+        self, target_description: str, image: Image, deteccoes: list[dict[str, Any]] | None
+    ) -> dict[str, Any]:
+        """Confirmacao POR INSTANCIA pelo VLM (#92). Hibrido (`deteccoes` = caixas do YOLO): o VLM ve o quadro com as
+        caixas numeradas e escolhe UMA ou se abstem. vlm_only (`deteccoes=None`): o VLM devolve a caixa normalizada.
+        Retorna {ok, confirmacao: Confirmacao, raw_answer} ou a falha de entrada/transporte ({ok: False, ...})."""
+        wh = self._frame_wh(image)
+        if deteccoes is not None:
+            caixas = [d.get("bbox_xyxy") or () for d in deteccoes]
+            resultado = self._perguntar_vlm(prompt_hibrido(target_description, len(caixas)), image, caixas)
         else:
-            question = (
-                "Analise esta imagem de busca e resgate. Responda somente JSON válido, sem markdown, "
-                'no formato {"found": boolean, "confidence": "low|medium|high", '
-                '"description": "descrição curta em português"}. '
-                "Marque found=true apenas se houver pessoa ou vítima visível em situação de risco."
-            )
-        result = self._inspect_image(question, image=image)
-        if not result.get("ok"):
-            return result
-        parsed = self._parse_person_detection(str(result.get("answer", "")))
-        return {"ok": True, **parsed, "raw_answer": result.get("answer", "")}
+            resultado = self._perguntar_vlm(prompt_vlm_only(target_description), image)
+        if not resultado.get("ok"):
+            return resultado
+        resposta = str(resultado.get("answer", ""))
+        if deteccoes is not None:
+            conf = por_vlm_hibrido(resposta, deteccoes)
+        elif wh is None:
+            return {"ok": False, "error": "vlm_only exige a dimensao do quadro (width/height) para converter a caixa",
+                    "erro_percepcao": ERRO_IMAGEM_INVALIDA}
+        else:
+            conf = por_vlm_caixa(resposta, wh)
+        return {"ok": True, "confirmacao": conf, "raw_answer": resposta}
 
     # ---- passo de percepcao (perception_mode) -------------------------------
 
@@ -641,13 +673,15 @@ class V2RosTools:
     def _perceive_person(self, target_description: str = "", *, confirm_vlm: bool | None = None) -> dict[str, Any]:
         """Um passo de percepcao no frame atual, conforme `perception_mode`.
 
-        hybrid    : YOLO em todo frame; se houver candidato e confirm_vlm, o VLM
-                    confirma contra a descricao do alvo (comportamento original).
-        yolo_only : so YOLO; found = deteccao com conf >= YOLO_CONF; o VLM nunca
-                    e chamado (confirm_vlm ignorado).
-        vlm_only  : YOLO desligado; o VLM julga todo frame contra a descricao.
+        Semantica UNICA (#92): so `confirmacao.posture == lying` amarrada a UMA caixa confirma; `perception_mode`
+        decide so a FONTE da caixa.
+        hybrid    : caixas do YOLO; se houver candidato e confirm_vlm, o VLM recebe o quadro com as caixas
+                    numeradas e escolhe UMA (ou se abstem); sem confirm_vlm, postura pela razao da caixa.
+        yolo_only : so YOLO; caixa do YOLO e postura pela razao largura/altura; o VLM nunca e chamado
+                    (confirm_vlm ignorado).
+        vlm_only  : YOLO desligado; o VLM devolve a caixa normalizada da instancia deitada (ou se abstem).
 
-        Retorna sempre: ok, found, backend, confidence, description, vlm_confirmed;
+        Retorna sempre: ok, found, backend, confidence, description, vlm_confirmed, confirmacao;
         e `yolo`/`vlm` com os resultados brutos quando existirem. Em erro: ok=False.
         """
         mode = self._perception_mode
@@ -676,18 +710,10 @@ class V2RosTools:
 
         if mode == "vlm_only":
             out["backend"] = "vlm"
-            vlm = self._vlm_person_confirmation(target_description, image)
-            if not vlm.get("ok"):
-                return self._falha_percepcao(vlm, "vlm", "falha do VLM", vlm=vlm)
-            confirmado = vlm.get("found") is True
-            out.update(
-                vlm=vlm,
-                found=confirmado,
-                vlm_confirmed=confirmado,
-                confidence=vlm.get("confidence", "unknown"),
-                description=vlm.get("description", ""),
-            )
-            return out
+            r = self._vlm_confirmar(target_description, image, None)
+            if not r.get("ok"):
+                return self._falha_percepcao(r, "vlm", "falha do VLM", vlm=r)
+            return self._aplicar_confirmacao(out, r["confirmacao"], vlm=self._vlm_bruto(r))
 
         out["backend"] = "yolo"
         yolo = self._run_yolo_detection(image)
@@ -695,44 +721,76 @@ class V2RosTools:
             return self._falha_percepcao(yolo, "yolo", "falha do YOLO")
         out["yolo"] = yolo
         out["yolo_conf_limiar"] = self._yolo_conf
+        deteccoes = [d for d in (yolo.get("detections") or []) if isinstance(d, dict)]
         if not yolo.get("found"):
+            out["confirmacao"] = confirmacao_vazia(BOX_ORIGEM_YOLO, MOTIVO_SEM_DETECCAO, n_candidatos=0).to_dict()
             return out
 
         use_vlm = mode == "hybrid" and (self._yolo_confirm_vlm if confirm_vlm is None else bool(confirm_vlm))
         if use_vlm:
             out["backend"] = "yolo+vlm"
-            vlm = self._vlm_person_confirmation(target_description, image)
-            if not vlm.get("ok") and vlm.get("erro_percepcao"):
+            r = self._vlm_confirmar(target_description, image, deteccoes)
+            if not r.get("ok") and r.get("erro_percepcao"):
                 # imagem invalida para o VLM: so o YOLO executou (C12) -> `backend=yolo`, sem confirmacao
-                return self._falha_percepcao(vlm, "vlm", "falha do VLM", backend_se_entrada="yolo", yolo=yolo, vlm=vlm)
-            confirmado = bool(vlm.get("ok") and vlm.get("found") is True)
-            out.update(
-                vlm=vlm,
-                found=confirmado,
-                vlm_confirmed=confirmado,
-                confidence=vlm.get("confidence", "unknown"),
-                description=vlm.get("description", ""),
-            )
-            return out
+                return self._falha_percepcao(r, "vlm", "falha do VLM", backend_se_entrada="yolo", yolo=yolo, vlm=r)
+            if not r.get("ok"):  # VLM sem resposta utilizavel: nao confirma (abstencao), o motivo fica no `vlm`
+                conf = confirmacao_vazia(BOX_ORIGEM_YOLO, MOTIVO_RESPOSTA_INVALIDA, abstain=True, n_candidatos=len(deteccoes))
+                return self._aplicar_confirmacao(out, conf, vlm=r)
+            return self._aplicar_confirmacao(out, r["confirmacao"], vlm=self._vlm_bruto(r))
 
-        best = yolo.get("best") or {}
-        out.update(
-            found=True,
-            # hybrid sem confirmacao (confirm_vlm=false): candidato YOLO, nao confirmacao do backend do c01
-            candidato_sem_confirmacao=(mode == "hybrid"),
-            confidence="high" if float(best.get("confidence", 0)) >= 0.7 else "medium",
-            description=f"YOLO detectou {yolo.get('count', 0)} pessoa(s)",
-        )
+        # sem VLM (yolo_only/varredura_fixa; ou hybrid com confirm_vlm=false): a postura vem da razao da caixa do YOLO,
+        # a MESMA regra pura (`confirmacao_instancia.por_yolo`) nas condicoes sem VLM
+        conf = por_yolo(deteccoes, self._frame_wh(image))
+        out["candidato_sem_confirmacao"] = mode == "hybrid"  # candidato do YOLO, nao confirmacao do backend hibrido
+        return self._aplicar_confirmacao(
+            out, conf, descricao_yolo=f"YOLO detectou {yolo.get('count', 0)} pessoa(s); confirmacao: {conf.motivo or 'deitada'}")
+
+    @staticmethod
+    def _vlm_bruto(r: dict[str, Any]) -> dict[str, Any]:
+        """`vlm` do resultado (compativel com o formato da c01): ok, found, confidence, description, raw_answer."""
+        c: Confirmacao = r["confirmacao"]
+        return {"ok": True, "found": c.found, "confidence": c.confidence, "description": c.description,
+                "raw_answer": r.get("raw_answer", "")}
+
+    @staticmethod
+    def _aplicar_confirmacao(
+        out: dict[str, Any], conf: Confirmacao, *, vlm: dict[str, Any] | None = None,
+        descricao_yolo: str = "",
+    ) -> dict[str, Any]:
+        """Grava a `confirmacao` (contrato unico) e deriva `found`/`vlm_confirmed`/`confidence`/`description` dela:
+        so `posture=lying` com caixa confirma, em qualquer condicao."""
+        via_vlm = vlm is not None
+        out[CONFIRMACAO_CAMPO] = conf.to_dict()
+        out["found"] = conf.found
+        out["vlm_confirmed"] = bool(conf.found and via_vlm)
+        if via_vlm:
+            out["vlm"] = vlm
+            out["confidence"] = conf.confidence
+            out["description"] = conf.description
+        else:
+            out["confidence"] = ("high" if (conf.box_conf or 0.0) >= 0.7 else "medium") if conf.found else "unknown"
+            out["description"] = descricao_yolo
         return out
 
     # Contrato estavel dos resultados de deteccao (issue #34, C12): positivo, negativo e erro trazem
     # sempre ok, found, vlm_confirmed, perception_mode (CONFIGURADO) e backend (EXECUTADO:
     # `yolo` | `yolo+vlm` | `vlm` | None se nada rodou).
     def _contrato(self, **campos: Any) -> dict[str, Any]:
+        origem = BOX_ORIGEM_VLM if self._perception_mode == "vlm_only" else BOX_ORIGEM_YOLO
         base = {"ok": True, "found": False, "vlm_confirmed": False,
-                "perception_mode": self._perception_mode, "backend": None}
+                "perception_mode": self._perception_mode, "backend": None,
+                # `confirmacao` estruturada e parte do contrato estavel (#92): sem percepcao executada = nao confirmou
+                CONFIRMACAO_CAMPO: confirmacao_vazia(origem, MOTIVO_SEM_PERCEPCAO).to_dict()}
         base.update(campos)
         return base
+
+    def _confirmacao_agregada(self, observations: list[dict[str, Any]], escolhida: dict[str, Any] | None = None) -> dict[str, Any]:
+        """`confirmacao` do resultado agregado de scan/busca: a da observacao positiva (`escolhida`), senao a da
+        ultima observacao que a tem, senao a padrao do contrato (nada executou)."""
+        for obs in ([escolhida] if escolhida else []) + list(reversed(observations)):
+            if isinstance(obs, dict) and isinstance(obs.get(CONFIRMACAO_CAMPO), dict):
+                return obs[CONFIRMACAO_CAMPO]
+        return self._contrato()[CONFIRMACAO_CAMPO]
 
     def _falha_percepcao(
         self, falha: dict[str, Any], backend: str, fallback: str, *, backend_se_entrada: str | None = None, **extra: Any
@@ -754,16 +812,22 @@ class V2RosTools:
         image = getattr(self, "_analyzed_image", None) or self._last_image
         if not self._yolo_save_evidence or image is None:
             return None
-        return save_search_evidence(image, metadata, base_dir=self._evidence_dir, label=label)
+        return save_search_evidence(
+            image, metadata, base_dir=self._evidence_dir, label=label,
+            mission_id=self.mission_id, intrinsecos=self._camera_info,
+        )
 
     def _inspect_image(self, question: str, image: Image | None = None) -> dict[str, Any]:
+        return self._perguntar_vlm(question, image if image is not None else self._last_image)
+
+    def _perguntar_vlm(self, question: str, image: Image | None, caixas: list | None = None) -> dict[str, Any]:
+        """Uma pergunta visual ao VLM sobre `image`; com `caixas` o quadro vai com elas desenhadas e numeradas (#92)."""
         if self._perception_mode == "yolo_only":  # defesa em profundidade, alem do dispatcher
             return {"ok": False, "error": "backend visual VLM desativado em perception_mode=yolo_only"}
-        image = image if image is not None else self._last_image
         if image is None:
             return {"ok": False, "error": "sem imagem em /drone/camera/image_raw", "erro_percepcao": ERRO_SEM_IMAGEM}
         try:
-            data_url = png_data_url_from_image(image)
+            data_url = png_data_url_from_image(image) if caixas is None else png_data_url_com_caixas(image, caixas)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
@@ -813,44 +877,6 @@ class V2RosTools:
             )
         return json.dumps(payload, ensure_ascii=False)
 
-    @staticmethod
-    def _as_bool(value: Any) -> bool | None:
-        """Booleano estrito (issue #50, C7): so o `true`/`false` do JSON. `"yes"`, `"sim"`, `"1"`, `1` e ate `"true"`
-        (string) NAO confirmam: ambiguo => None (found=False, parse_ok=False)."""
-        return value if isinstance(value, bool) else None
-
-    @staticmethod
-    def _parse_person_detection(answer: str) -> dict[str, Any]:
-        """Extrai {found, confidence, description} da resposta do VLM.
-
-        Confirmacao exige `found` booleano em JSON. Texto livre ("ha uma pessoa...") NAO confirma:
-        devolve found=False e `parse_ok=False` (a run pode inspecionar `raw_answer`).
-        """
-        text = answer.strip()
-        if text.startswith("```"):
-            text = text.strip("`")
-            if text.lower().startswith("json"):
-                text = text[4:].strip()
-        candidatos = [text]
-        ini, fim = text.find("{"), text.rfind("}")
-        if 0 <= ini < fim:
-            candidatos.append(text[ini : fim + 1])
-        for cand in candidatos:
-            try:
-                parsed = json.loads(cand)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict) and "found" in parsed:
-                found = V2RosTools._as_bool(parsed.get("found"))
-                return {
-                    "found": found is True,
-                    "found_valido": found is not None,
-                    "confidence": parsed.get("confidence", "unknown"),
-                    "description": str(parsed.get("description", "")),
-                    "parse_ok": found is not None,
-                }
-        return {"found": False, "found_valido": False, "confidence": "unknown", "description": answer[:500], "parse_ok": False}
-
     def scan_for_people(self, args: dict[str, Any]) -> str:
         if not (self._have_state and self._state.armed and self._state.mode == "OFFBOARD"):
             return json.dumps(
@@ -876,7 +902,7 @@ class V2RosTools:
             ult = observations[-1] if observations else {}
             return json.dumps(
                 {
-                    **self._contrato(backend=ult.get("backend")),
+                    **self._contrato(backend=ult.get("backend"), confirmacao=self._confirmacao_agregada(observations)),
                     "abort_reason": motivo,
                     "first_match": None,
                     "observations": observations,
@@ -933,6 +959,7 @@ class V2RosTools:
                     found=bool(found_items),
                     vlm_confirmed=bool(found_items and found_items[0].get("vlm_confirmed") is True),
                     backend=ref.get("backend"),
+                    confirmacao=self._confirmacao_agregada(observations, found_items[0] if found_items else None),
                 ),
                 "first_match": found_items[0] if found_items else None,
                 "observations": observations,
@@ -995,7 +1022,7 @@ class V2RosTools:
         ultimo = observations[-1] if observations else {}
         return json.dumps(
             {
-                **self._contrato(backend=ultimo.get("backend")),
+                **self._contrato(backend=ultimo.get("backend"), confirmacao=self._confirmacao_agregada(observations)),
                 "target": description,
                 "abort_reason": reason,
                 "steps_completed": len(observations),
@@ -1127,6 +1154,7 @@ class V2RosTools:
                     found=True,
                     vlm_confirmed=observation.get("vlm_confirmed") is True,
                     backend=observation.get("backend"),
+                    confirmacao=self._confirmacao_agregada(observations, observation),
                 ),
                 "target": description,
                 "step": idx + 1,
@@ -1152,7 +1180,10 @@ class V2RosTools:
         """Resposta da busca que completou todas as varreduras sem confirmar o alvo."""
         return json.dumps(
             {
-                **self._contrato(backend=(observations[-1].get("backend") if observations else None)),
+                **self._contrato(
+                    backend=(observations[-1].get("backend") if observations else None),
+                    confirmacao=self._confirmacao_agregada(observations),
+                ),
                 "target": description,
                 "abort_reason": f"varredura completa ({sweeps} volta(s), {max_steps} passos) sem confirmação do alvo",
                 "steps_completed": len(observations),

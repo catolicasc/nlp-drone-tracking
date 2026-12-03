@@ -34,6 +34,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from v2_vlm_drone.baseline import grade_varredura
+from v2_vlm_drone.confirmacao_instancia import regra_confirmacao
 from v2_vlm_drone.memory import V2Memory
 from v2_vlm_drone.ros_tools import V2RosTools
 from v2_vlm_drone.vlm_client import VlmClientError
@@ -173,6 +174,7 @@ class BaselineVarredura(Node):
     def run(self) -> int:
         a = self._a
         self._mission_id = uuid.uuid4().hex[:12]
+        self._tools.mission_id = self._mission_id  # vai no JSON da evidencia (#92)
         self._memory.reset_for_task(a.task)
         self._publish({
             "event": "started", "task": a.task, "model": "none",
@@ -182,6 +184,8 @@ class BaselineVarredura(Node):
             "yolo_conf": self._tools.yolo_conf, "yolo_confirm_vlm": False,
             "mission_deadline_s": a.deadline_s,
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
+            # a MESMA regra de postura por caixa do agente (`confirmacao_instancia.por_yolo`, via detect_person_in_frame)
+            "amostragem": regra_confirmacao(),
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
             **({"sem_assinante_status": True} if self._sem_assinante else {}),
         })
@@ -243,7 +247,8 @@ class BaselineVarredura(Node):
                 continue
             falhas_percepcao = 0
             if det.get("found"):
-                encontrado = {"passo": p.indice, "altura_m": p.altura_m, "yaw_deg": p.yaw_deg, "yolo": det.get("yolo")}
+                encontrado = {"passo": p.indice, "altura_m": p.altura_m, "yaw_deg": p.yaw_deg, "yolo": det.get("yolo"),
+                              "confirmacao": det.get("confirmacao")}
                 self._memory.confirm_target()  # target_found marcado: o pouso abaixo e o NORMAL
                 if a.stop_on_found:
                     break
@@ -253,7 +258,7 @@ class BaselineVarredura(Node):
         if not land.get("ok"):
             return self._abortar(f"pouso recusado: {land.get('error') or land.get('response') or land}"[:200], "infra")
         if encontrado:
-            res = self._tool("complete_task", {"success": True, "summary": f"varredura_fixa: pessoa detectada pelo YOLO no passo {encontrado['passo']} (z={encontrado['altura_m']} m, yaw={encontrado['yaw_deg']} graus)"})
+            res = self._tool("complete_task", {"success": True, "summary": f"varredura_fixa: pessoa DEITADA (caixa do YOLO, postura pela razao largura/altura) no passo {encontrado['passo']} (z={encontrado['altura_m']} m, yaw={encontrado['yaw_deg']} graus)"})
         else:
             res = self._tool("complete_task", {"success": False, "summary": f"varredura_fixa: grade de {len(self._grade)} pontos sem deteccao"})
         self._finish({"event": "finished", **{k: res.get(k) for k in ("success", "summary", "terminal_tool")}})

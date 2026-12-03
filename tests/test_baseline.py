@@ -356,3 +356,20 @@ def test_started_nao_leva_o_campo_quando_ha_assinante():
     node, _ = _baseline(FakeTools())
     node.run()
     assert "sem_assinante_status" not in next(e for e in node.eventos if e["event"] == "started")
+
+
+def test_baseline_registra_mission_id_nas_tools_a_regra_de_postura_e_a_caixa_confirmada():
+    """#92: o baseline usa a MESMA regra de postura (`confirmacao_instancia`) via detect_person_in_frame, registra a regra
+    em `started.amostragem` e leva o `mission_id` para a evidencia."""
+    det = {**DET_POS, "confirmacao": {"found": True, "posture": "lying", "box": [300.0, 300.0, 420.0, 340.0],
+                                      "box_origem": "yolo", "abstain": False, "motivo": ""}}
+    tools = FakeTools(respostas={"detect_person_in_frame": det})
+    node, _ = _baseline(tools)
+    assert node.run() == 0
+    assert tools.mission_id == node._mission_id and node._mission_id
+    started = next(e for e in node.eventos if e["event"] == "started")
+    assert started["amostragem"]["razao_deitada_min"] == 1.2 and started["amostragem"]["razao_em_pe_max"] == 0.8
+    m = _manifest(node)
+    c = m["deteccao"]["confirmacoes"][0]
+    assert (c["posture"], c["box_origem"], c["abstain"]) == ("lying", "yolo", False) and c["box"] == [300.0, 300.0, 420.0, 340.0]
+    assert m["config"]["amostragem"]["razao_deitada_min"] == 1.2

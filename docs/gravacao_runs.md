@@ -560,6 +560,65 @@ Implementação: `V2RosTools._perceive_person` / `execute` (`ros_tools.py`),
 `tool_defs.tool_schemas(perception_mode)`; testes em `tests/test_perception_mode.py`.
 Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
 
+## Confirmação estruturada por instância (c02, issue #92)
+
+**Semântica única nas 4 condições** (`yolo_only`, `varredura_fixa`, `hybrid`, `vlm_only`): a percepção confirma o alvo
+"pessoa **deitada**" e só ele. Só `posture = lying` amarrada a **uma** caixa (uma instância) confirma; pessoa em pé não
+confirma; na dúvida a percepção **se abstém** (abstenção = não confirmação). O `perception_mode` decide **apenas a fonte
+da caixa** (`box_origem`); a regra de decisão é a mesma (`confirmacao_instancia.py`, núcleo puro).
+
+| Condição | Fonte da caixa (`box_origem`) | Quem decide a postura |
+| --- | --- | --- |
+| `yolo_only`, `varredura_fixa` | `yolo` | razão largura/altura da caixa (`postura_por_caixa`): `r ≥ 1,2` lying, `r ≤ 0,8` standing, entre os dois unknown (abstém); caixa **cortada** pela borda não decide (cortada em cima/embaixo, lying → unknown; nas laterais, standing → unknown). Confirma a caixa lying de maior confiança. Sem classificador treinado nesta versão (declarado). |
+| `hybrid` | `yolo` | o VLM recebe o quadro com as caixas do YOLO **numeradas** 1..N e responde `{box_id, posture, abstain, ...}`; confirma só `posture=lying` + `box_id` inteiro em 1..N. `confirm_vlm=false`: regra de razão acima, marcado `candidato_sem_confirmacao` (não pontuado). |
+| `vlm_only` | `vlm` | o VLM responde `{posture, box: [x1,y1,x2,y2] normalizada 0–1, abstain, ...}`; caixa inválida (fora de 0–1, degenerada, lado < 0,01, área > 0,9) → abstém. A caixa vai a pixels em `box` e fica em `box_norm`. |
+
+**`confirmacao`** (em `detect_person_in_frame`, `scan_for_people`, `search_for_target`, no nível da tool e em cada
+observação; ausente só em erro de entrada, onde vale o default `motivo=sem_percepcao`): `{found, posture, box, box_origem,
+abstain, motivo}` + opcionais `box_id` (1..N), `box_norm` (0–1, vlm), `box_conf` (confiança YOLO da caixa escolhida),
+`n_candidatos`. `box` em **pixels** do quadro analisado, `null` sem instância. Vocabulário em `tool_defs.py`:
+`POSTURA_{LYING,STANDING,UNKNOWN}`, `BOX_ORIGEM_{YOLO,VLM}`, `CONFIRMACAO_CAMPOS`, `MOTIVO_*` (`sem_deteccao`,
+`sem_percepcao`, `nao_deitada`, `postura_incerta`, `vlm_absteve`, `resposta_invalida`, `postura_invalida`,
+`box_id_invalido`, `caixa_invalida`, `sem_caixa`). `found` do resultado e `vlm_confirmed` derivam dela. O formato de
+resposta da c01 (`{"found": true}` sem postura) **não confirma mais**. A regra efetiva (`razao_deitada_min`, `razao_em_pe_max`,
+`fracao_borda`, `lado_min_norm`, `area_max_norm`, `iou_instancia_min`) vai em `started.amostragem` →
+`manifest.config.amostragem` (agente e baseline).
+
+**Evidência (`target_step_NNN.json`, `person_found.json`, `step_NNN_found.json`)**, campos aditivos: `mission_id`;
+`frame_t_wall`/`frame_t_sim` (carimbos do quadro); `pose_6dof` = `{x, y, z, quat_xyzw, yaw_deg, idade_s, convencao}` — a
+pose **medida** do quadro (`/mavros/local_position/pose`, ENU, `quat_xyzw` = base_link FLU → mundo; antes só o yaw era
+guardado); `intrinsecos` = `{fonte: "camera_info", frame_id, width, height, fx, fy, cx, cy, k, d, distortion_model}` do
+último `/drone/camera/camera_info` (intrínsecos **efetivos**, não os do `sim.yaml`). Faltando, o campo é `null` com
+`pose_6dof_motivo` / `intrinsecos_motivo`. A re-projeção atual (`projecao_alvo`) ainda assume drone nivelado (só yaw); usar o
+quaternion completo é trabalho futuro.
+
+**GT por frame (contrato; quem grava é a issue #93).** O resultado da tool de percepção (cada observação positiva, ou o
+resultado de `detect_person_in_frame`) pode trazer `instancias = [{prim, classe, bbox}]`: as pessoas visíveis **no mesmo
+quadro**; `prim` = caminho USD, `classe` ∈ {`vitima`, `pedestre`}, `bbox` = caixa 2D justa do anotador em pixels
+`[x1, y1, x2, y2]`. Vocabulário e IoU mínimo (0,5, pré-registrado): `status_events.py` (`INSTANCIAS_CAMPO`,
+`INSTANCIA_CLASSE_*`, `IOU_INSTANCIA_MIN`).
+
+**Manifest** (`deteccao.confirmacoes[]`, campos aditivos, só quando a tool trouxe `confirmacao`; runs da c01 reconstruídas
+continuam idênticas): `posture`, `box`, `box_origem`, `abstain`, `classe_instancia`, `criterio_classe` e, quando classificada
+por instância, `instancia_prim` e `iou_instancia`. `deteccao.abstencoes` = nº de observações em abstenção.
+Classificação:
+
+- **com `instancias`** (`criterio_classe = instancia`): a instância de maior IoU com `box` decide; IoU ≥ 0,5 com `vitima` →
+  `classe=verdadeira`; com `pedestre` → `falso_positivo` (`classe_instancia=pedestre`); nenhuma instância ≥ 0,5 →
+  `falso_positivo` (`classe_instancia=nenhuma`); `instancias` malformado ou confirmação sem caixa → `sem_ground_truth`
+  (`gt_invalido`/`sem_caixa`, nunca vira vitima). `nao_verificavel` não se aplica (o GT por frame resolve os pedestres);
+  `dist_m` segue calculado só como informação.
+- **sem `instancias`** (`classe_instancia = sem_gt_por_frame`, `criterio_classe = distancia_pose`): `classe` pelo critério de
+  distância da c01; a pontuação por projeção usa a **caixa escolhida** (`scripts/repontuar_projecao.py`,
+  `alvo = caixa_escolhida`, em todos os braços, inclusive `vlm_only`, que na c01 não tinha caixa).
+- Elegibilidade: confirmação estruturada com `posture != lying`, `found != true` ou `abstain = true` é inelegível; em
+  `yolo_only`/baseline vale a confiança da **caixa escolhida** (`box_conf`), não a de `yolo.best`.
+
+Implementação: `confirmacao_instancia.py`, `anotacao_caixas.py` (desenho numérico das caixas numeradas, só numpy),
+`image_utils.png_data_url_com_caixas`, `evidence.py`, `run_manifest.py`; testes em `tests/test_confirmacao_instancia.py`,
+`tests/test_evidencia_6dof.py`, `tests/test_manifest_confirmacao.py`, `tests/test_perception_mode.py` (final do arquivo).
+O agregador (`analise-resultados`) valida os campos (`validar_aditivos`).
+
 ## Baseline `varredura_fixa` (issues #3 e #35)
 
 `scripts/baseline_varredura.py` (launcher `scripts/v2_baseline.sh`) é a
@@ -568,6 +627,8 @@ condição não-agente do protocolo c01: decola, percorre uma grade fixa
 para na primeira detecção, **pousa normalmente** (`land {}`; o alvo já está marcado) e
 termina com `complete_task`. Sem detecção, esgotada a grade, pousa com `force=true`.
 Não há VLM nem decisão em laço.
+
+Desde a #92 `found` exige **pessoa deitada** (a mesma função pura de postura por caixa do agente, via `detect_person_in_frame`); pessoa em pé não para a varredura.
 
 Reusa as mesmas tools do agente (`V2RosTools` em `perception_mode=yolo_only`):
 mesmos limites de voo, mesma recusa sem autopiloto, mesmo YOLO, mesmos
