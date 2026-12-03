@@ -475,13 +475,23 @@ e a proveniência da run: hashes do YAML aplicado e do manifest, intrínsecos, m
 `frac_pior_caso`, `frac_melhor_caixa`, `frac_sem_truncados`, erro médio/mediano/máximo de posição, ambíguos por tipo
 `sem_caixa`/`caixas_multiplas`/`associacao_desconhecida`, truncados).
 
-Pareamento confirmação ↔ evidência (#85 item 2): **por confirmação**, não por índice de lista. A referência vem do
-`status.log` da run (`run_manifest.extrair_confirmacoes`, a mesma extração do manifest) e é conferida contra o manifest
-(tool, backend, confiança, lista compactada `deteccao.evidencias`), o `mission_id` e o `frame_t_wall` do JSON da
-evidência (e o `mission_id` da evidência, se existir). Os caminhos do manifest (de outra montagem) são resolvidos pelo
-sufixo `search_evidence/<busca>/<arquivo>` **restrito** a `--evidencias` (sem `..`, unidade ou caminho absoluto); o
-mesmo arquivo usado por duas confirmações é colisão. Cada divergência torna `sem_projecao` só a confirmação afetada.
-Para a c02, gravar `mission_id` e o carimbo do frame no próprio JSON da evidência elimina a dependência do `status.log`.
+Pareamento confirmação ↔ evidência (#85 item 2, #86 item 2): **por confirmação**, não por índice de lista. Dois
+caminhos, escolhidos por run:
+
+- **Manifest com chaves de pareamento (runs gravadas a partir de #86).** Cada item de `deteccao.confirmacoes[]` carrega
+  `mission_id`, `frame_t_wall`, `frame_t_sim` e `evidencia` (caminho da evidência **dela**). O script lê a referência da
+  própria confirmação, sem `status.log` e sem `zip`: o `frame_t_wall` e o `mission_id` do JSON da evidência têm de bater
+  com os da confirmação (e o `mission_id` da confirmação com o do manifest), e `deteccao.evidencias` tem de ser a lista
+  das `evidencia` das confirmações, na mesma ordem. Trocar a evidência de uma confirmação por outra de mesma
+  cardinalidade, tool, backend e confiança muda o carimbo e é `pareamento_divergente`.
+- **Manifest antigo (c01).** Sem as chaves (ou com só parte delas), a referência vem do `status.log` da run
+  (`run_manifest.extrair_confirmacoes`, a mesma extração do manifest) e é conferida contra o manifest (tool, backend,
+  confiança, lista compactada `deteccao.evidencias`), o `mission_id` e o `frame_t_wall` do JSON da evidência. Sem
+  `status.log` é `pareamento_nao_verificavel`.
+
+Em ambos, os caminhos do manifest (de outra montagem) são resolvidos pelo sufixo `search_evidence/<busca>/<arquivo>`
+**restrito** a `--evidencias` (sem `..`, unidade ou caminho absoluto); o mesmo arquivo usado por duas confirmações é
+colisão. Cada divergência torna `sem_projecao` só a confirmação afetada.
 
 Definição e limites: `.zcode/skills/experimentos/references/metricas.md`; tabela no artigo: `agregar_runs.py --projecao
 <repontuacao_projecao.csv>` (skill `analise-resultados`; recomputa o resumo só das runs filtradas). Testes:

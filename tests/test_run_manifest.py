@@ -117,6 +117,33 @@ def test_sucesso_com_ground_truth():
     assert m["tarefa"] == "take off, search for people"
 
 
+def test_cada_confirmacao_carrega_missao_carimbo_do_frame_e_evidencia():
+    """#86: pareamento confirmacao <-> evidencia pelas chaves da propria confirmacao (nao por indice nem status.log)."""
+    observacoes = [
+        obs(3, True, 4.0, 3.0, t=40.0, t_sim=39.5, evidence="runs/search_evidence/s1/target_step_003.json"),
+        obs(4, True, 4.1, 3.0, t=44.0, t_sim=None, evidence="runs/search_evidence/s1/target_step_004.json"),
+        obs(5, True, 4.2, 3.0, t=46.0, t_sim=45.5),                       # sem evidencia gravada
+    ]
+    ev = _com_deteccao(observacoes)
+    ev[4]["mission_id"] = "mis_a"
+    d = _build(ev)["deteccao"]
+    cs = d["confirmacoes"]
+    assert [(c["frame_t_wall"], c["frame_t_sim"], c["evidencia"], c["mission_id"]) for c in cs] == [
+        (T0 + 40.0, 39.5, "runs/search_evidence/s1/target_step_003.json", "mis_a"),
+        (T0 + 44.0, None, "runs/search_evidence/s1/target_step_004.json", "mis_a"),
+        (T0 + 46.0, 45.5, None, "mis_a"),
+    ]
+    # `deteccao.evidencias` continua a lista compactada, na mesma ordem das confirmacoes que tem evidencia
+    assert d["evidencias"] == [c["evidencia"] for c in cs if c["evidencia"]]
+
+
+def test_confirmacao_sem_carimbo_do_frame_grava_nulo_e_nao_o_tempo_do_evento():
+    o = obs(3, True, 4.0, 3.0)
+    del o["frame_t_wall"], o["frame_t_sim"]
+    c = _build(_com_deteccao([o]))["deteccao"]["confirmacoes"][0]
+    assert c["frame_t_wall"] is None and c["frame_t_sim"] is None and c["evidencia"] is None and c["mission_id"] is None
+
+
 def test_telemetria_vlm_conta_tentativas_por_tipo_e_distingue_ausente_de_zero():
     """C11: tentativas (nao so respostas), planejamento x visao, erros por desfecho; ausente != 0."""
     ev = eventos_sucesso()
@@ -245,6 +272,23 @@ def test_manifest_valida_no_agregar_runs(tmp_path):
     (run / "manifest.json").write_text(json.dumps(_build(eventos_sucesso()), ensure_ascii=False, indent=2), encoding="utf-8")
     out = _agregar(camp, "--validar")
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_chaves_de_pareamento_do_manifest_passam_e_tipo_errado_reprova_no_agregador(tmp_path):
+    """#86: `mission_id`/`frame_t_*`/`evidencia` por confirmacao sao aditivos; o validador confere o tipo."""
+    ev = _com_deteccao([obs(3, True, 4.0, 3.0, evidence="runs/search_evidence/s1/target_step_003.json")])
+    ev[4]["mission_id"] = "mis_a"
+    m = _build(ev)
+    camp = tmp_path / "c00_piloto"
+    (camp / "run_001_7").mkdir(parents=True)
+    mf = camp / "run_001_7" / "manifest.json"
+    mf.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    assert out.returncode == 0, out.stdout + out.stderr
+    m["deteccao"]["confirmacoes"][0]["frame_t_wall"] = "ontem"
+    mf.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    out = _agregar(camp, "--validar")
+    assert out.returncode != 0 and "frame_t_wall" in out.stdout + out.stderr
 
 
 def test_agregador_exclui_runs_marcadas_invalidas(tmp_path):

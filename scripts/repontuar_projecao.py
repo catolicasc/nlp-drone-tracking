@@ -31,12 +31,14 @@ pontuaveis (as 3 primeiras) / total; `frac_proxima` = verdadeiras / pontuaveis; 
 `frac_melhor_caixa` = sensibilidade que pontua tambem os ambiguos pela caixa escolhida; `frac_sem_truncados` =
 sensibilidade sem as caixas cujo pe esta cortado pela borda inferior.
 
-Pareamento confirmacao <-> evidencia: por CONFIRMACAO, nao por indice de lista. A referencia de cada confirmacao
-vem do `status.log` da propria run (mesma extracao do manifest, `run_manifest.extrair_confirmacoes`) e e conferida
-contra o `manifest.json` (tool, backend, confianca, lista de evidencias), o `mission_id` e o carimbo `frame_t_wall`
-gravado no JSON da evidencia. Qualquer divergencia = `sem_projecao` daquela confirmacao (`pareamento_divergente`);
-sem `status.log` = `pareamento_nao_verificavel`; o caminho e restrito a --evidencias; o mesmo arquivo usado por duas
-confirmacoes = `colisao_evidencia` nas duas.
+Pareamento confirmacao <-> evidencia: por CONFIRMACAO, nao por indice de lista. Manifest com chaves de pareamento
+(#86: `mission_id`, `frame_t_wall`, `frame_t_sim`, `evidencia` em cada `deteccao.confirmacoes[]`): a referencia e a
+da propria confirmacao, conferida contra o `mission_id` e o `frame_t_wall` do JSON da evidencia (sem `status.log`, sem
+`zip`). Manifest antigo (c01): a referencia vem do `status.log` da run (`run_manifest.extrair_confirmacoes`) e e
+conferida contra o manifest (tool, backend, confianca, lista de evidencias) e contra o JSON. Qualquer divergencia =
+`sem_projecao` daquela confirmacao (`pareamento_divergente`); manifest antigo sem `status.log` =
+`pareamento_nao_verificavel`; o caminho e restrito a --evidencias; o mesmo arquivo usado por duas confirmacoes =
+`colisao_evidencia` nas duas.
 
 Uso (precisa de PyYAML; no WSL: `python3 scripts/repontuar_projecao.py ...`):
     python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0
@@ -77,7 +79,8 @@ MOTIVO_NAO_VERIFICAVEL = "pareamento_nao_verificavel"
 MOTIVO_COLISAO = "colisao_evidencia"
 MOTIVO_CENA = "cena_divergente"
 CONDICAO_TODAS = "todas"
-TOL_FRAME_S = 1e-6        # `frame_t_wall` da evidencia x do status.log (mesmo float serializado)
+CHAVES_PAREAMENTO = ("mission_id", "frame_t_wall", "evidencia")   # `deteccao.confirmacoes[]` de #86 em diante
+TOL_FRAME_S = 1e-6       # `frame_t_wall` da evidencia x do status.log (mesmo float serializado)
 
 COLUNAS = ["campanha", "run", "seed", "condicao", "idx_confirmacao", "backend", "classe_original", "dist_drone_m",
            "evidencia", "pareamento", "n_caixas", "caixas_multiplas", "alvo", "conf_caixa", "x1", "y1", "x2", "y2",
@@ -209,6 +212,7 @@ class Referencia:
     caminho: str | None
     t_wall: float | None
     problema: str = ""
+    mission_id: str | None = None      # so no manifest com chaves de pareamento (#86); None = usa o da run
 
 
 def _eventos_do_status_log(run_dir: Path) -> list[dict[str, Any]] | None:
@@ -249,10 +253,41 @@ def _mesma_confirmacao(c_manifest: Mapping[str, Any], c_log: Mapping[str, Any]) 
     return c_manifest.get("tool") == c_log.get("tool") and c_manifest.get("backend") == c_log.get("backend") and mesma_conf
 
 
-def referencias_da_run(m: Mapping[str, Any], eventos: Sequence[dict[str, Any]] | None) -> list[Referencia]:
-    """Uma `Referencia` por confirmacao do manifest, na ordem; reconstruida do status.log da run."""
+def _com_chaves_de_pareamento(confirmacoes: Sequence[Any]) -> bool:
+    """Todas as confirmacoes do manifest carregam `mission_id`, `frame_t_wall` e `evidencia` (manifest de #86)."""
+    return bool(confirmacoes) and all(isinstance(c, dict) and all(k in c for k in CHAVES_PAREAMENTO) for c in confirmacoes)
+
+
+def _referencias_do_manifest(m: Mapping[str, Any]) -> list[Referencia]:
+    """Referencia de cada confirmacao lida DELA MESMA (evidencia + carimbo + mission_id), sem `zip` nem status.log."""
     det = m.get("deteccao") or {}
     confirmacoes = list(det.get("confirmacoes") or [])
+    chaves = [_chave_evidencia(c["evidencia"]) for c in confirmacoes if c.get("evidencia")]
+    if chaves != [_chave_evidencia(x) for x in (det.get("evidencias") or [])]:
+        problema = f"{MOTIVO_PAREAMENTO}: deteccao.evidencias difere das evidencias das confirmacoes do manifest"
+        return [Referencia(None, None, problema) for _ in confirmacoes]
+    refs = []
+    for c in confirmacoes:
+        t, mid = c["frame_t_wall"], c["mission_id"]
+        if isinstance(t, bool) or not isinstance(t, (int, float)):
+            refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: confirmacao do manifest sem frame_t_wall"))
+        elif mid and m.get("mission_id") and str(mid) != str(m["mission_id"]):
+            refs.append(Referencia(None, None, f"{MOTIVO_PAREAMENTO}: mission_id da confirmacao ({mid}) != manifest ({m['mission_id']})"))
+        else:
+            refs.append(Referencia(c["evidencia"], float(t), "", str(mid) if mid else None))
+    return refs
+
+
+def referencias_da_run(m: Mapping[str, Any], eventos: Sequence[dict[str, Any]] | None) -> list[Referencia]:
+    """Uma `Referencia` por confirmacao do manifest, na ordem.
+
+    Manifest com chaves de pareamento (#86): lida do proprio manifest. Manifest antigo (campanha c01): reconstruida
+    do status.log da run (mesma extracao do manifest) e conferida item a item (caminho legado).
+    """
+    det = m.get("deteccao") or {}
+    confirmacoes = list(det.get("confirmacoes") or [])
+    if _com_chaves_de_pareamento(confirmacoes):
+        return _referencias_do_manifest(m)
     if eventos is None:
         return [Referencia(None, None, MOTIVO_NAO_VERIFICAVEL + ": run sem status.log") for _ in confirmacoes]
     cfg = m.get("config") or {}
@@ -276,6 +311,7 @@ def _conferir_evidencia(ev: Mapping[str, Any], ref: Referencia, mission_id: Any)
     t = ev.get("frame_t_wall")
     if not isinstance(t, (int, float)) or ref.t_wall is None or abs(float(t) - ref.t_wall) > TOL_FRAME_S:
         return f"{MOTIVO_PAREAMENTO}: frame_t_wall da evidencia ({t}) != do status.log ({ref.t_wall})"
+    mission_id = ref.mission_id or mission_id
     if ev.get("mission_id") and mission_id and str(ev["mission_id"]) != str(mission_id):
         return f"{MOTIVO_PAREAMENTO}: mission_id da evidencia ({ev['mission_id']}) != da run ({mission_id})"
     return ""

@@ -67,7 +67,7 @@ def _evento_tool(ev_path: str, ev: dict, backend: str, mission: str) -> dict:
 
 
 def _run_multi(campanha: Path, nome: str, condicao: str, itens, *, valida=True, vitimas=((X_CENTRO + 0.5, 0.5),),
-               pedestres=((-10.0, -10.0),), status_log=True, mission="mis_1") -> None:
+               pedestres=((-10.0, -10.0),), status_log=True, mission="mis_1", campos_novos=False) -> None:
     """Run com uma confirmacao por item `(backend, evidencia | None)`; escreve evidencias, status.log, manifest, GT."""
     d = campanha / nome
     eventos = [{"event": "started", "perception_mode": MODO[itens[0][0]], "mission_id": mission}]
@@ -80,8 +80,13 @@ def _run_multi(campanha: Path, nome: str, condicao: str, itens, *, valida=True, 
         base = ev or _evidencia([(0.9, PE_CENTRO)], t=1000.0 + i)
         eventos.append(_evento_tool(caminho, base, backend, mission))
         best = (base["yolo"]["best"] or {}).get("confidence")
-        confirmacoes.append({"tool": "search_for_target", "classe": "verdadeira", "backend": backend, "dist_m": 7.0, "conf_yolo": best})
-        evidencias.append(caminho)
+        conf = {"tool": "search_for_target", "classe": "verdadeira", "backend": backend, "dist_m": 7.0, "conf_yolo": best}
+        if campos_novos:      # manifest de #86: cada confirmacao carrega a SUA evidencia e o carimbo do frame
+            conf |= {"mission_id": mission, "frame_t_wall": base["frame_t_wall"], "frame_t_sim": None,
+                     "evidencia": caminho if ev is not None else None}
+        confirmacoes.append(conf)
+        if ev is not None or not campos_novos:
+            evidencias.append(caminho)
     if status_log:
         d.mkdir(parents=True, exist_ok=True)
         (d / "status.log").write_text("\n".join(json.dumps(e) for e in eventos) + "\n", encoding="utf-8")
@@ -372,6 +377,124 @@ def test_dois_confirmacoes_com_o_mesmo_arquivo_de_evidencia_colidem(cenario):
     linhas, avisos = _rodar(cenario)
     assert {x["motivo_sem_projecao"] for x in linhas} == {rp.MOTIVO_COLISAO} and len(avisos) == 1
     assert {x["classe_projetada"] for x in linhas} == {pa.SEM_PROJECAO}
+
+
+# ------------------- pareamento pelas chaves da confirmacao no manifest (#86 item 2); legado (c01) pelo status.log
+def _duas_confirmacoes_iguais(c: Path, **kw) -> None:
+    """Duas confirmacoes com o MESMO tool/backend/confianca e frames diferentes (o caso que o `zip` nao distingue)."""
+    ev = _evidencia([(0.9, PE_CENTRO)])
+    _run_multi(c, "run_001_1", "yolo_only", [("yolo", ev), ("yolo", ev)], vitimas=((X_CENTRO + 0.5, 0.5),), **kw)
+
+
+def test_manifest_novo_pareia_pelas_chaves_da_confirmacao_sem_status_log(cenario):
+    _duas_confirmacoes_iguais(cenario[1], campos_novos=True, status_log=False)
+    linhas, avisos = _rodar(cenario)
+    assert [x["pareamento"] for x in linhas] == ["ok", "ok"] and avisos == []
+    assert [x["evidencia"] for x in linhas] == ["busca_run_001_1/target_step_000.json", "busca_run_001_1/target_step_001.json"]
+    assert {x["classe_projetada"] for x in linhas} == {pa.VERDADEIRA_PROJETADA}
+
+
+def test_manifest_novo_ordem_das_confirmacoes_nao_importa(cenario):
+    # o experimento do revisor: inverter as confirmacoes do manifest. Pelo status.log (zip) cada uma seria ligada ao
+    # frame errado; pelas chaves, cada confirmacao continua com a PROPRIA evidencia
+    c = cenario[1]
+    _duas_confirmacoes_iguais(c, campos_novos=True)
+    mf, m = _manifest_de(c, "run_001_1")
+    m["deteccao"]["confirmacoes"].reverse()
+    m["deteccao"]["evidencias"].reverse()
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linhas, _ = _rodar(cenario)
+    assert [x["pareamento"] for x in linhas] == ["ok", "ok"]
+    assert [x["evidencia"] for x in linhas] == ["busca_run_001_1/target_step_001.json", "busca_run_001_1/target_step_000.json"]
+
+
+def test_manifest_novo_evidencia_trocada_entre_confirmacoes_e_divergencia(cenario):
+    # mesma cardinalidade, tool/backend/confianca iguais: so o carimbo do frame denuncia a troca de referencia
+    c = cenario[1]
+    _duas_confirmacoes_iguais(c, campos_novos=True)
+    mf, m = _manifest_de(c, "run_001_1")
+    a, b = m["deteccao"]["confirmacoes"]
+    a["evidencia"], b["evidencia"] = b["evidencia"], a["evidencia"]
+    m["deteccao"]["evidencias"].reverse()
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linhas, _ = _rodar(cenario)
+    assert [x["classe_projetada"] for x in linhas] == [pa.SEM_PROJECAO, pa.SEM_PROJECAO]
+    assert all(x["motivo_sem_projecao"] == rp.MOTIVO_PAREAMENTO and "frame_t_wall" in x["pareamento"] for x in linhas)
+
+
+def test_manifest_novo_referencia_de_outra_run_com_mesma_cardinalidade_e_divergencia(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)], t=1000.0), vitimas=((50.0, 50.0),), campos_novos=True)
+    _run(c, "run_015_4", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)], t=2000.0), campos_novos=True)
+    mf, m = _manifest_de(c, "run_015_4")
+    m["deteccao"]["confirmacoes"][0]["evidencia"] = "/outra/maquina/search_evidence/busca_run_001_1/target_step_000.json"
+    m["deteccao"]["evidencias"] = [m["deteccao"]["confirmacoes"][0]["evidencia"]]
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linhas, _ = _rodar(cenario)
+    trocada = next(x for x in linhas if x["run"] == "run_015_4")
+    assert trocada["motivo_sem_projecao"] == rp.MOTIVO_PAREAMENTO and "frame_t_wall" in trocada["pareamento"]
+    assert next(x for x in linhas if x["run"] == "run_001_1")["pareamento"] == "ok"
+
+
+def test_manifest_novo_lista_de_evidencias_removida_de_um_lado_e_divergencia_da_run(cenario):
+    c = cenario[1]
+    _duas_confirmacoes_iguais(c, campos_novos=True)
+    mf, m = _manifest_de(c, "run_001_1")
+    m["deteccao"]["evidencias"] = m["deteccao"]["evidencias"][:1]
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linhas, _ = _rodar(cenario)
+    assert all("deteccao.evidencias" in x["pareamento"] for x in linhas)
+
+
+def test_manifest_novo_mission_id_da_confirmacao_diferente_do_manifest_e_divergencia(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), campos_novos=True)
+    mf, m = _manifest_de(c, "run_001_1")
+    m["deteccao"]["confirmacoes"][0]["mission_id"] = "mis_de_outra_run"
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    assert "mission_id da confirmacao" in _uma(cenario)["pareamento"]
+
+
+def test_manifest_novo_mission_id_da_evidencia_diferente_da_confirmacao_e_divergencia(cenario):
+    _run(cenario[1], "run_001_1", "yolo_only", "yolo", {**_evidencia([(0.9, PE_CENTRO)]), "mission_id": "outra"}, campos_novos=True)
+    assert "mission_id da evidencia" in _uma(cenario)["pareamento"]
+
+
+def test_manifest_novo_sem_frame_t_wall_na_confirmacao_nao_pontua(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), campos_novos=True)
+    mf, m = _manifest_de(c, "run_001_1")
+    m["deteccao"]["confirmacoes"][0]["frame_t_wall"] = None
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    linha = _uma(cenario)
+    assert linha["motivo_sem_projecao"] == rp.MOTIVO_PAREAMENTO and "sem frame_t_wall" in linha["pareamento"]
+
+
+def test_manifest_novo_confirmacao_sem_evidencia_e_ausente_so_ela(cenario):
+    c = cenario[1]
+    _run_multi(c, "run_001_1", "yolo_only", [("yolo", _evidencia([(0.9, PE_CENTRO)])), ("yolo", None)], campos_novos=True)
+    linhas, _ = _rodar(cenario)
+    assert [x["pareamento"] for x in linhas] == ["ok", rp.MOTIVO_EVIDENCIA_AUSENTE]
+
+
+def test_manifest_antigo_sem_chaves_segue_pelo_status_log(cenario):
+    # c01: as confirmacoes nao tem mission_id/frame_t_wall/evidencia; o caminho legado continua valido (e exige status.log)
+    c = cenario[1]
+    _duas_confirmacoes_iguais(c)
+    assert [x["pareamento"] for x in _rodar(cenario)[0]] == ["ok", "ok"]
+    mf, m = _manifest_de(c, "run_001_1")
+    assert all("frame_t_wall" not in x for x in m["deteccao"]["confirmacoes"])
+    (c / "run_001_1" / "status.log").unlink()
+    assert {x["motivo_sem_projecao"] for x in _rodar(cenario)[0]} == {rp.MOTIVO_NAO_VERIFICAVEL}
+
+
+def test_manifest_parcial_com_so_algumas_chaves_usa_o_caminho_legado(cenario):
+    c = cenario[1]
+    _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), campos_novos=True)
+    mf, m = _manifest_de(c, "run_001_1")
+    del m["deteccao"]["confirmacoes"][0]["mission_id"]
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    assert _uma(cenario)["pareamento"] == "ok"       # status.log presente: pareia como no c01
 
 
 # ----------------------------------------------- proveniencia: calibracao e cena (#85 item 7)
