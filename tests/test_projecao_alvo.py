@@ -160,9 +160,91 @@ def test_buraco_no_mapa_nao_decide_a_travessia(cam):
     assert pt is not None and pt[2] == pytest.approx(0.0, abs=2e-3)
 
 
+# ---------------------------------------- lacunas do heightmap e primeira interseccao (#85 item 3)
+def _mapa_lacuna() -> dict:
+    # duas linhas iguais [0, 0, None, 3, 3, 3], passo 1 m, origem da grade (0, 0): celulas x em [1, 3) sao buraco
+    linha = [0.0, 0.0, None, 3.0, 3.0, 3.0]
+    return {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 6, "ny": 2, "z": linha + linha}
+
+
+def test_raio_que_reaparece_abaixo_da_superficie_apos_lacuna_nao_cria_ponto_na_lacuna():
+    # horizontal a 2 m: acima do trecho [0, 1], lacuna [1, 3], reaparece em x = 3 com o terreno a 3 m (acima do raio)
+    assert pa.intersecta_heightmap((0.25, 0.25, 2.0), (1.0, 0.0, 0.0), _mapa_lacuna(), alcance_m=10.0) is None
+
+
+def test_raio_que_toca_o_solo_antes_da_lacuna_devolve_esse_ponto():
+    d = (0.7071068, 0.0, -0.7071068)         # desce 1:1 a partir de 0,5 m: toca z = 0 em x = 0,75, antes do buraco
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 0.5), d, _mapa_lacuna(), alcance_m=20.0)
+    assert ponto is not None and ponto[0] == pytest.approx(0.75, abs=2e-3) and ponto[2] == pytest.approx(0.0, abs=2e-3)
+
+
+def test_apos_lacuna_o_raio_que_chega_acima_continua_a_busca():
+    hm = _mapa_lacuna()
+    hm["z"] = [0.0, 0.0, None, 1.0, 1.0, 1.0] * 2          # segundo trecho a 1 m
+    d = (0.7071068, 0.0, -0.7071068)
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 2.2), d, hm, alcance_m=10.0)
+    # z = 2,2 - (x - 0,25): em x = 3 o raio esta a -0,55 m, abaixo do terreno (1 m) que reaparece -> sem ponto
+    assert ponto is None
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 4.2), d, hm, alcance_m=10.0)
+    assert ponto is not None and ponto[0] == pytest.approx(0.25 + 4.2 - 1.0, abs=2e-3) and ponto[2] == pytest.approx(1.0, abs=2e-3)
+
+
+def test_primeira_de_duas_interseccoes_dentro_da_mesma_celula():
+    # sela: dentro da celula a diagonal sobe a 1 m e volta; o raio horizontal a 0,9 m cruza o terreno em s = 0,1838
+    hm = {"x0": 0.0, "y0": 0.0, "step": 1.0, "nx": 3, "ny": 3, "z": [0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+    d = (math.sqrt(0.5), math.sqrt(0.5), 0.0)
+    ponto = pa.intersecta_heightmap((0.0, 0.0, 0.9), d, hm, alcance_m=2.0)
+    assert ponto is not None and ponto[0] == pytest.approx((1 - math.sqrt(1 - 0.9)) / 2, abs=2e-3)
+    assert ponto[2] == pytest.approx(0.9)
+
+
 def test_pe_truncado_so_na_borda_inferior(cam):
     assert pa.caixa_truncada_embaixo(cam, [10, 100, 50, 539.0])
     assert not pa.caixa_truncada_embaixo(cam, [10, 100, 50, 400.0])
+
+
+# ------------------------------------------- truncamento auditavel e vies do pe (#85 item 6)
+def test_truncamento_por_tolerancia_em_pixels_pega_o_caso_real_da_run_001_1(cam):
+    # caixa real de run_001_1: y2 = 536,2 < 538 (regra antiga de 2 px) mas >= 0,99 * 540 = 534,6
+    assert pa.caixa_truncada_embaixo(cam, [674.7, 187.5, 828.3, 536.2])
+    assert not pa.caixa_truncada_embaixo(cam, [674.7, 187.5, 828.3, 534.0])
+
+
+def test_bordas_tocadas_lista_cada_borda(cam):
+    assert pa.bordas_tocadas(cam, [100, 100, 200, 300]) == ()
+    assert pa.bordas_tocadas(cam, [493.6, 1.4, 529.4, 93.4]) == ("superior",)            # run_015_4: cabeca cortada
+    assert pa.bordas_tocadas(cam, [0.0, 0.0, 960.0, 540.0]) == ("superior", "inferior", "esquerda", "direita")
+    assert pa.bordas_tocadas(cam, [955.0, 200, 960.0, 300]) == ("direita",)
+
+
+def test_deslocamento_por_altura_residual_bate_com_a_geometria_em_terreno_plano(cam):
+    # pe no centro do quadro: o raio desce 25 graus; 0,40 m de altura residual = 0,40 / tan(25) = 0,858 m
+    d = pa.deslocamento_por_altura_residual(cam, _pose(), [cam.cx - 10, 100.0, cam.cx + 10, cam.cy], _plano())
+    assert d == pytest.approx(0.40 / math.tan(math.radians(25.0)), abs=3e-3)
+
+
+def test_deslocamento_cresce_em_raio_rasante(cam):
+    plano = _plano(0.0, nx=161, ny=161, x0=-80.0, y0=-80.0)
+    perto = pa.deslocamento_por_altura_residual(cam, _pose(z=3.0), [cam.cx - 10, 100.0, cam.cx + 10, cam.cy], plano)
+    longe = pa.deslocamento_por_altura_residual(cam, _pose(z=3.0), [cam.cx - 10, 2.0, cam.cx + 10, 30.0], plano)
+    assert longe > 2.5 * perto and pa.deslocamento_por_altura_residual(cam, _pose(z=3.0), [1, 1, 2, 2], _plano(nx=3, ny=3)) is None
+
+
+# ----------------------------------------------- camera: montagem e alcance validados (#85 item 7)
+def test_orientacao_nao_suportada_e_rejeitada():
+    with pytest.raises(ValueError, match="orientation_mode"):
+        pa.camera_de_sim_cfg({**CAMERA_SIM, "orientation_mode": "gimbal_stabilized"})
+    assert pa.camera_de_sim_cfg({**CAMERA_SIM, "orientation_mode": "Forward_Down"}).orientation_mode == "forward_down"
+    assert pa.camera_de_sim_cfg(CAMERA_SIM).orientation_mode == "forward_down"      # ausente = padrao do Isaac
+
+
+def test_alcance_vem_do_clipping_range_do_yaml(cam):
+    assert cam.alcance_m == pa.ALCANCE_MAX_M
+    curta = pa.camera_de_sim_cfg({**CAMERA_SIM, "clipping_range_m": [0.05, 5.0]})
+    assert curta.alcance_m == 5.0
+    assert pa.projetar_pixel(curta, _pose(), curta.cx, curta.cy, _plano()) is None       # cai a ~7 m: alem de 5 m
+    with pytest.raises(ValueError, match="clipping"):
+        pa.camera_de_sim_cfg({**CAMERA_SIM, "clipping_range_m": [0.05, 0.0]})
 
 
 # ------------------------------------------------------- paridade com o app Isaac
@@ -189,23 +271,89 @@ def _det(conf, box=(0, 0, 10, 10)):
     return {"confidence": conf, "bbox_xyxy": list(box)}
 
 
-def test_selecionar_caixa_uma_unica_nao_e_ambigua():
-    caixa, motivo = pa.selecionar_caixa([_det(0.6)])
-    assert caixa["confidence"] == 0.6 and motivo == ""
+def test_yolo_pontua_yolo_best_e_nunca_e_ambiguo_por_varias_caixas():
+    caixa, motivo, alvo = pa.selecionar_caixa([_det(0.6), _det(0.9), _det(0.7)], pa.BACKEND_YOLO, best=_det(0.9))
+    assert caixa["confidence"] == 0.9 and motivo == "" and alvo == pa.ALVO_YOLO_BEST
+    # `best` informado manda (e o que o scorer original pontua), mesmo que nao seja a de maior confianca na lista
+    caixa, _, _ = pa.selecionar_caixa([_det(0.6, (1, 1, 2, 2)), _det(0.9)], pa.BACKEND_YOLO, best=_det(0.6, (1, 1, 2, 2)))
+    assert caixa["bbox_xyxy"] == [1, 1, 2, 2]
+    caixa, _, _ = pa.selecionar_caixa([_det(0.6), _det(0.9)], pa.BACKEND_YOLO)           # sem best: a de maior confianca
+    assert caixa["confidence"] == 0.9
 
 
-def test_selecionar_caixa_varias_usa_a_de_maior_confianca_e_marca_ambigua():
-    caixa, motivo = pa.selecionar_caixa([_det(0.6), _det(0.9), _det(0.7)])
-    assert caixa["confidence"] == 0.9 and motivo == pa.AMBIGUO_CAIXAS_MULTIPLAS
+def test_hibrido_caixa_unica_e_pontuavel_e_varias_sao_hipotese_ambigua():
+    caixa, motivo, alvo = pa.selecionar_caixa([_det(0.6)], pa.BACKEND_HIBRIDO)
+    assert caixa["confidence"] == 0.6 and motivo == "" and alvo == pa.ALVO_CAIXA_UNICA
+    caixa, motivo, alvo = pa.selecionar_caixa([_det(0.6), _det(0.9), _det(0.7)], pa.BACKEND_HIBRIDO)
+    assert caixa["confidence"] == 0.9 and motivo == pa.AMBIGUO_CAIXAS_MULTIPLAS and alvo == pa.ALVO_HIPOTESE
 
 
-def test_selecionar_caixa_varias_com_instancia_identificada_nao_e_ambigua():
-    _, motivo = pa.selecionar_caixa([_det(0.6), _det(0.9)], vlm_identifica_instancia=True)
-    assert motivo == ""
+def test_vlm_e_sem_caixa_nao_tem_caixa_mesmo_com_deteccoes():
+    assert pa.selecionar_caixa([_det(0.9)], pa.BACKEND_VLM) == (None, pa.AMBIGUO_SEM_CAIXA, "")
+    assert pa.selecionar_caixa([], pa.BACKEND_YOLO) == (None, pa.AMBIGUO_SEM_CAIXA, "")
 
 
-def test_selecionar_caixa_sem_caixa_e_ambigua_sem_caixa():
-    assert pa.selecionar_caixa([]) == (None, pa.AMBIGUO_SEM_CAIXA)
+def test_backend_sem_regra_falha_explicita():
+    with pytest.raises(ValueError, match="sem regra de associacao"):
+        pa.selecionar_caixa([_det(0.9)], "")
+    assert set(pa.REGRAS_ASSOCIACAO) == {pa.BACKEND_YOLO, pa.BACKEND_HIBRIDO, pa.BACKEND_VLM}
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("Pessoa deitada no chão à esquerda com roupas claras.", True),
+    ("Person lying on the ground, possibly injured.", True),
+    ("Uma vítima caída ao lado da pedra", True),
+    ("Pessoa de camisa branca caminhando.", False),
+    ("", False),
+])
+def test_menciona_deitada(texto, esperado):
+    assert pa.menciona_deitada(texto) is esperado
+
+
+@pytest.mark.parametrize("texto, n", [
+    ("Pessoa deitada no chão.", 1),
+    ("Pessoa deitada no chão à esquerda (camisa rosa), além de outra pessoa parcialmente submersa na lama.", 2),
+    ("Duas pessoas deitadas na lama.", 2),
+    ("Two people lying near the rocks", 2),
+    ("Pessoas ao fundo", 2),
+    ("Terreno com lama e pedras", 0),
+])
+def test_n_pessoas_descritas(texto, n):
+    assert pa.n_pessoas_descritas(texto) == n
+
+
+def test_conflito_veredito_caixa_pessoa_em_pe_com_descricao_deitada():
+    assert pa.conflito_veredito_caixa("Pessoa deitada no chão.", 1, 1.7) == "descricao_deitada_caixa_em_pe"
+    assert pa.conflito_veredito_caixa("Pessoa deitada no chão.", 1, 0.4) == ""           # caixa baixa: compativel
+    assert pa.conflito_veredito_caixa("Pessoa deitada no chão.", 1, None) == ""         # sem altura, sem regra de altura
+    assert pa.conflito_veredito_caixa("Pessoa em pe.", 1, 1.7) == ""                    # nao cita deitada
+
+
+def test_conflito_veredito_caixa_mais_pessoas_que_caixas():
+    assert pa.conflito_veredito_caixa("Pessoa na lama e outra pessoa ao lado.", 1, 0.5) == "mais_pessoas_descritas_que_caixas"
+    assert pa.conflito_veredito_caixa("Duas pessoas na lama.", 2, 0.5) == ""
+
+
+def test_altura_estimada_de_pessoa_em_pe_e_deitada(cam):
+    plano = _plano(0.0, nx=161, ny=161, x0=-80.0, y0=-80.0)
+    # pessoa em pe de 1,7 m a 8 m a frente, de yaw 0: pe e topo projetados pelo pinhole inverso (round trip)
+    pe = (8.0, 0.0, 0.0)
+    topo_z = 1.7
+    origem, _ = pa.raio_do_pixel(cam, _pose(), cam.cx, cam.cy)
+    p = math.radians(cam.pitch_down_deg)
+
+    def pixel(ponto):
+        rx, ry, rz = ponto[0] - origem[0], ponto[1] - origem[1], ponto[2] - origem[2]
+        frente, baixo = rx * math.cos(p) - rz * math.sin(p), -rx * math.sin(p) - rz * math.cos(p)
+        return cam.cx + cam.fx * (-ry) / frente, cam.cy + cam.fy * baixo / frente
+
+    (u_pe, v_pe), (u_topo, v_topo) = pixel(pe), pixel((8.0, 0.0, topo_z))
+    caixa = [u_pe - 20, v_topo, u_pe + 20, v_pe]
+    ponto = pa.projetar_caixa(cam, _pose(), caixa, plano)
+    assert ponto == pytest.approx(pe, abs=5e-3)
+    assert pa.altura_estimada_m(cam, _pose(), caixa, ponto) == pytest.approx(topo_z, abs=2e-2)
+    deitada = [u_pe - 60, v_pe - 18, u_pe + 60, v_pe]
+    assert pa.altura_estimada_m(cam, _pose(), deitada, ponto) < pa.ALTURA_EM_PE_MIN_M
 
 
 VIT = [(10.0, 0.0, 0.0), (0.0, 10.0, 0.0)]

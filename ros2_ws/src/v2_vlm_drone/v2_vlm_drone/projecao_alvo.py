@@ -3,7 +3,9 @@
 Dado o quadro de uma confirmacao (pose do drone + caixa do alvo no pixel) e os intrinsecos da camera de
 `config/sim.yaml`, devolve onde esse alvo esta no mundo: o raio que passa pelo PE da caixa (centro-inferior)
 e interceptado com o heightmap do terreno. A distancia desse ponto a vitima mais proxima (e nao a do drone)
-e o criterio "confirmacao verdadeira projetada" da re-pontuacao suplementar da c01.
+e o criterio "confirmacao verdadeira projetada" da re-pontuacao suplementar da c01. O que se mede e a
+FRACAO DE CAIXAS PONTUAVEIS A <= 3 m DE UMA VITIMA: nao e identificacao da vitima (a caixa pode envolver um
+pedestre em pe vizinho; o pe da caixa tem vies geometrico, abaixo).
 
 Convencoes
 ----------
@@ -15,6 +17,14 @@ Convencoes
 * Camera optica: x direita, y para baixo, z frente; pixel (u, v) com origem no canto superior esquerdo,
   pinhole sem distorcao, ponto principal no centro da imagem, `fx = f / abertura_h * largura` (mm cancelam).
 
+Associacao veredito <-> caixa, por braco (`REGRAS_ASSOCIACAO`; achado 1 da rodada 1 de #84): no hibrido o VLM
+julga o quadro inteiro e nao aponta instancia, entao uma caixa unica NAO prova que o veredito se refere a ela;
+nos bracos YOLO o alvo operacional e `yolo.best`, que e o que o scorer original pontua.
+
+Vies do pe: a caixa do YOLO termina no contato real so se o pe esta visivel; 0,40 m de altura residual
+(terreno elevado, contorno, caixa ate o joelho) deslocam o ponto em ~0,40 / tan(25 graus) = 0,86 m em terreno
+plano e ~2 m em raios rasantes; `deslocamento_por_altura_residual` mede isso por confirmacao.
+
 Interpolacao do heightmap: copia de `apps/isaac_app/standalone/scenario_people.terrain_z` (o pacote ROS nao
 importa `apps/`; regra R2 de `docs`/`regras-arquitetura.md`). `tests/test_projecao_alvo.py` fixa a
 paridade das duas funcoes: mudou uma, muda a outra.
@@ -23,6 +33,8 @@ paridade das duas funcoes: mudou uma, muda a outra.
 from __future__ import annotations
 
 import math
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -38,13 +50,34 @@ CLASSES_PONTUAVEIS = (VERDADEIRA_PROJETADA, PEDESTRE_PROVAVEL, FALSO_POSITIVO_PR
 # Motivos de ambiguidade (campo `ambiguo` das linhas).
 AMBIGUO_SEM_CAIXA = "sem_caixa"
 AMBIGUO_CAIXAS_MULTIPLAS = "caixas_multiplas"
+AMBIGUO_ASSOCIACAO = "associacao_desconhecida"
+MOTIVOS_AMBIGUO = (AMBIGUO_SEM_CAIXA, AMBIGUO_CAIXAS_MULTIPLAS, AMBIGUO_ASSOCIACAO)
+
+# Braco = `confirmacoes[].backend` do manifest. Regras DECLARADAS (espelhadas em metricas.md, "Associacao por braco").
+BACKEND_YOLO = "yolo"            # yolo_only e varredura_fixa
+BACKEND_HIBRIDO = "yolo+vlm"     # hybrid
+BACKEND_VLM = "vlm"              # vlm_only
+ALVO_YOLO_BEST = "yolo.best"
+ALVO_CAIXA_UNICA = "caixa_unica"
+ALVO_HIPOTESE = "melhor_de_varias"
+REGRAS_ASSOCIACAO: Mapping[str, str] = {
+    BACKEND_YOLO: "alvo operacional = yolo.best (e a deteccao que o scorer original pontua); pontua-se a melhor caixa "
+                  "e `caixas_multiplas` fica so como indicador, nunca como ambiguidade",
+    BACKEND_HIBRIDO: "o veredito do VLM e do quadro inteiro: caixa unica so pontua se nao ha conflito com a descricao "
+                     "(`associacao_desconhecida` quando ela cita pessoa deitada/vitima e a caixa esta sobre pessoa em pe "
+                     "- altura estimada >= ALTURA_EM_PE_MIN_M - ou quando cita mais pessoas que caixas); varias caixas = "
+                     "`caixas_multiplas`",
+    BACKEND_VLM: "sem caixa, sem pixel: ambiguo `sem_caixa` (nao pontuavel por projecao)",
+}
 
 RAIO_ALVO_PADRAO_M = 3.0
 RAIO_PEDESTRE_M = 2.0
-ALCANCE_MAX_M = 200.0   # `clipping_range_m` da camera no sim.yaml
-PASSO_RAIO_M = 0.25
+ALCANCE_MAX_M = 200.0   # `clipping_range_m[1]` da camera no sim.yaml (usado se o yaml nao traz a chave)
 TOL_BISSECAO_M = 1e-3
-FOLGA_BORDA_PX = 2.0    # caixa cujo pe esta a <= 2 px da borda inferior do quadro esta truncada
+FRACAO_BORDA = 0.01     # caixa a <= 1 % da dimensao do quadro de uma borda toca essa borda (0,99 * altura = 534,6 px)
+ALTURA_RESIDUAL_PE_M = 0.40   # sensibilidade do vies do pe (`deslocamento_por_altura_residual`)
+ALTURA_EM_PE_MIN_M = 1.2      # altura estimada da caixa a partir da qual a caixa e de pessoa em pe
+ORIENTACOES_SUPORTADAS = ("forward_down",)
 
 Vec3 = tuple[float, float, float]
 _CHAVES_CAMERA = ("width", "height", "focal_length_mm", "horizontal_aperture_mm", "vertical_aperture_mm",
@@ -62,6 +95,8 @@ class CameraPinhole:
     cy: float
     offset_corpo: Vec3          # lente no corpo (frente, esquerda, cima), m
     pitch_down_deg: float
+    orientation_mode: str = "forward_down"
+    alcance_m: float = ALCANCE_MAX_M
 
 
 def camera_de_sim_cfg(camera: Mapping[str, Any]) -> CameraPinhole:
@@ -74,8 +109,15 @@ def camera_de_sim_cfg(camera: Mapping[str, Any]) -> CameraPinhole:
     pos = camera["position"]
     if w <= 0 or h <= 0 or f <= 0 or ah <= 0 or av <= 0 or len(pos) != 3:
         raise ValueError("sensors.camera com dimensao/focal/abertura invalida ou position != [x, y, z]")
+    modo = str(camera.get("orientation_mode", "forward_down")).strip().lower()
+    if modo not in ORIENTACOES_SUPORTADAS:
+        raise ValueError(f"sensors.camera.orientation_mode={modo!r} nao suportado pela projecao (so {ORIENTACOES_SUPORTADAS})")
+    clip = camera.get("clipping_range_m")
+    alcance = ALCANCE_MAX_M if clip is None else float(clip[1])
+    if alcance <= 0:
+        raise ValueError(f"sensors.camera.clipping_range_m={clip!r} invalido")
     return CameraPinhole(w, h, f / ah * w, f / av * h, w / 2.0, h / 2.0,
-                         (float(pos[0]), float(pos[1]), float(pos[2])), float(camera["pitch_down_deg"]))
+                         (float(pos[0]), float(pos[1]), float(pos[2])), float(camera["pitch_down_deg"]), modo, alcance)
 
 
 def pe_da_caixa(bbox_xyxy: Sequence[float]) -> tuple[float, float]:
@@ -84,9 +126,29 @@ def pe_da_caixa(bbox_xyxy: Sequence[float]) -> tuple[float, float]:
     return (x1 + x2) / 2.0, max(y1, y2)
 
 
+def bordas_tocadas(cam: CameraPinhole, bbox_xyxy: Sequence[float]) -> tuple[str, ...]:
+    """Bordas do quadro que a caixa toca (a <= `FRACAO_BORDA` da dimensao): superior, inferior, esquerda, direita.
+
+    Caixa que toca a borda esta cortada: embaixo o pe real esta abaixo do que se ve (a projecao superestima a
+    distancia); em cima a altura estimada e subestimada; nos lados a largura/postura e incerta.
+    """
+    x1, y1, x2, y2 = (float(v) for v in bbox_xyxy)
+    fx_, fy_ = FRACAO_BORDA * cam.width, FRACAO_BORDA * cam.height
+    tocadas = []
+    if min(y1, y2) <= fy_:
+        tocadas.append("superior")
+    if max(y1, y2) >= cam.height - fy_:
+        tocadas.append("inferior")
+    if min(x1, x2) <= fx_:
+        tocadas.append("esquerda")
+    if max(x1, x2) >= cam.width - fx_:
+        tocadas.append("direita")
+    return tuple(tocadas)
+
+
 def caixa_truncada_embaixo(cam: CameraPinhole, bbox_xyxy: Sequence[float]) -> bool:
-    """O pe esta na borda inferior do quadro: o pe real esta abaixo/mais perto, a projecao superestima a distancia."""
-    return pe_da_caixa(bbox_xyxy)[1] >= cam.height - FOLGA_BORDA_PX
+    """O pe esta na borda inferior (y2 >= 0,99 * altura do quadro): o pe real esta abaixo/mais perto."""
+    return "inferior" in bordas_tocadas(cam, bbox_xyxy)
 
 
 def _rot_yaw(yaw_deg: float, x: float, y: float) -> tuple[float, float]:
@@ -113,58 +175,106 @@ def raio_do_pixel(cam: CameraPinhole, pose: Mapping[str, float], u: float, v: fl
     return origem, (dx / n, dy / n, corpo[2] / n)
 
 
-def altura_terreno(hm: Mapping[str, Any] | None, x: float, y: float) -> float | None:
-    """Altura do solo em (x, y) por interpolacao bilinear; `None` fora da grade ou em celula invalida (buraco).
-
-    Mesma regra de `scenario_people.terrain_z` COM heightmap (a parte sem mapa nao existe aqui: sem heightmap
-    nao ha projecao).
-    """
-    fx = (x - hm["x0"]) / hm["step"]
-    fy = (y - hm["y0"]) / hm["step"]
-    i, j = int(math.floor(fx)), int(math.floor(fy))
+def _valor_na_celula(hm: Mapping[str, Any], i: int, j: int, x: float, y: float) -> float | None:
+    """Bilinear DENTRO da celula (i, j) avaliada em (x, y); `None` se a celula sai da grade ou tem canto invalido."""
     if i < 0 or j < 0 or i + 1 >= hm["nx"] or j + 1 >= hm["ny"]:
         return None
     z, nx = hm["z"], hm["nx"]
     q = (z[j * nx + i], z[j * nx + i + 1], z[(j + 1) * nx + i], z[(j + 1) * nx + i + 1])
     if any(val is None for val in q):
         return None
-    tx, ty = fx - i, fy - j
+    tx = (x - hm["x0"]) / hm["step"] - i
+    ty = (y - hm["y0"]) / hm["step"] - j
     return (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty
 
 
-def _acima(hm: Mapping[str, Any], o: Vec3, d: Vec3, t: float) -> float | None:
-    """Altura do raio sobre o solo em t (positivo = acima); None sem terreno ali."""
-    zt = altura_terreno(hm, o[0] + d[0] * t, o[1] + d[1] * t)
-    return None if zt is None else o[2] + d[2] * t - zt
+def altura_terreno(hm: Mapping[str, Any] | None, x: float, y: float) -> float | None:
+    """Altura do solo em (x, y) por interpolacao bilinear; `None` fora da grade ou em celula invalida (buraco).
+
+    Mesma regra de `scenario_people.terrain_z` COM heightmap (a parte sem mapa nao existe aqui: sem heightmap
+    nao ha projecao).
+    """
+    i = int(math.floor((x - hm["x0"]) / hm["step"]))
+    j = int(math.floor((y - hm["y0"]) / hm["step"]))
+    return _valor_na_celula(hm, i, j, x, y)
+
+
+def _quebras_por_celula(hm: Mapping[str, Any], o: Vec3, d: Vec3, alcance_m: float) -> list[float]:
+    """Parametros t em [0, alcance] em que o raio cruza uma linha da grade (x ou y): entre dois consecutivos o
+    raio fica numa unica celula."""
+    ts = {0.0, alcance_m}
+    for eixo, origem_grade, n in ((0, hm["x0"], hm["nx"]), (1, hm["y0"], hm["ny"])):
+        if abs(d[eixo]) < 1e-12:
+            continue
+        f0 = (o[eixo] - origem_grade) / hm["step"]
+        f1 = f0 + d[eixo] * alcance_m / hm["step"]
+        for k in range(max(0, math.ceil(min(f0, f1))), min(n - 1, math.floor(max(f0, f1))) + 1):
+            t = (origem_grade + k * hm["step"] - o[eixo]) / d[eixo]
+            if 0.0 < t < alcance_m:
+                ts.add(t)
+    return sorted(ts)
+
+
+def _primeiro_zero(f, ta: float, tb: float, fa: float, fb: float) -> float | None:
+    """Primeira raiz de `f` (quadratica em t dentro de uma celula) em [ta, tb], com f(ta) > 0; None se nao ha.
+
+    A quadratica tem no maximo um extremo: parte-se o intervalo nele e cada parte e monotona (uma raiz, bisseccao).
+    """
+    tm = (ta + tb) / 2.0
+    fm = f(tm)
+    a2 = 2.0 * fa - 4.0 * fm + 2.0 * fb
+    b1 = -3.0 * fa + 4.0 * fm - fb
+    cortes = [ta]
+    if abs(a2) > 1e-12 and 0.0 < -b1 / (2.0 * a2) < 1.0:
+        cortes.append(ta + (-b1 / (2.0 * a2)) * (tb - ta))
+    cortes.append(tb)
+    for lo, hi in zip(cortes, cortes[1:]):
+        if f(lo) > 0.0 and f(hi) <= 0.0:
+            while hi - lo > TOL_BISSECAO_M:
+                meio = (lo + hi) / 2.0
+                if f(meio) <= 0.0:
+                    hi = meio
+                else:
+                    lo = meio
+            return hi
+    return None
 
 
 def intersecta_heightmap(origem: Vec3, direcao: Vec3, hm: Mapping[str, Any],
-                         alcance_m: float = ALCANCE_MAX_M, passo_m: float = PASSO_RAIO_M) -> Vec3 | None:
-    """Primeiro ponto em que o raio atravessa o terreno (marcha + bissecao); `None` se nao ha interseccao.
+                         alcance_m: float = ALCANCE_MAX_M) -> Vec3 | None:
+    """Primeiro ponto em que o raio atravessa o terreno; `None` se nao ha interseccao.
 
-    Amostras sem terreno (fora da grade, buraco) nao decidem nada: a travessia e procurada entre duas
-    amostras VALIDAS consecutivas, a primeira acima e a segunda no solo ou abaixo. Origem ja abaixo do solo
-    (pose incoerente com o mapa) = `None`.
+    O raio e cortado nas linhas da grade; em cada trecho (uma celula bilinear, onde a altura do raio sobre o solo e
+    uma quadratica exata em t) busca-se a primeira raiz, sem pular contato entre amostras. Trechos sem terreno
+    (fora da grade, celula com canto invalido) NAO decidem nada e REINICIAM a busca: um raio que reaparece abaixo
+    da superficie seguinte nao tem como saber onde cruzou (a lacuna) e devolve `None`, nunca um ponto na lacuna.
+    Origem abaixo do solo (pose incoerente com o mapa) = `None`.
     """
-    anterior_t: float | None = None
-    t = 0.0
-    while t <= alcance_m:
-        h = _acima(hm, origem, direcao, t)
-        if h is not None:
-            if anterior_t is None and h <= 0.0:
-                return None
-            if anterior_t is not None and h <= 0.0:
-                lo, hi = anterior_t, t
-                while hi - lo > TOL_BISSECAO_M:
-                    meio = (lo + hi) / 2.0
-                    h_meio = _acima(hm, origem, direcao, meio)
-                    if h_meio is None or h_meio <= 0.0:
-                        hi = meio
-                    else:
-                        lo = meio
-                return tuple(origem[i] + direcao[i] * hi for i in range(3))  # type: ignore[return-value]
-            anterior_t = t
-        t += passo_m
+    ts = _quebras_por_celula(hm, origem, direcao, alcance_m)
+    continuo = False          # o trecho anterior era valido e terminou acima do solo
+    for ta, tb in zip(ts, ts[1:]):
+        tm = (ta + tb) / 2.0
+        xm, ym = origem[0] + direcao[0] * tm, origem[1] + direcao[1] * tm
+        i = int(math.floor((xm - hm["x0"]) / hm["step"]))
+        j = int(math.floor((ym - hm["y0"]) / hm["step"]))
+
+        def acima(t: float, i: int = i, j: int = j) -> float:
+            zt = _valor_na_celula(hm, i, j, origem[0] + direcao[0] * t, origem[1] + direcao[1] * t)
+            return origem[2] + direcao[2] * t - zt        # type: ignore[operator]  (celula validada abaixo)
+
+        if _valor_na_celula(hm, i, j, xm, ym) is None:
+            continuo = False
+            continue
+        fa, fb = acima(ta), acima(tb)
+        if fa <= 0.0:
+            if not continuo:
+                return None   # entrou no mapa (ou reapareceu apos lacuna) abaixo da superficie
+            t_hit = ta        # contato exatamente na aresta entre duas celulas (arredondamento)
+        else:
+            t_hit = _primeiro_zero(acima, ta, tb, fa, fb)
+        if t_hit is not None:
+            return tuple(origem[k] + direcao[k] * t_hit for k in range(3))  # type: ignore[return-value]
+        continuo = True
     return None
 
 
@@ -172,7 +282,7 @@ def projetar_pixel(cam: CameraPinhole, pose: Mapping[str, float], u: float, v: f
                    hm: Mapping[str, Any]) -> Vec3 | None:
     """Ponto 3D do terreno visto no pixel (u, v), ou `None` (raio sem interseccao: ceu, fora do mapa)."""
     origem, direcao = raio_do_pixel(cam, pose, u, v)
-    return intersecta_heightmap(origem, direcao, hm)
+    return intersecta_heightmap(origem, direcao, hm, cam.alcance_m)
 
 
 def projetar_caixa(cam: CameraPinhole, pose: Mapping[str, float], bbox_xyxy: Sequence[float],
@@ -182,16 +292,98 @@ def projetar_caixa(cam: CameraPinhole, pose: Mapping[str, float], bbox_xyxy: Seq
     return projetar_pixel(cam, pose, u, v, hm)
 
 
-def selecionar_caixa(deteccoes: Sequence[Mapping[str, Any]],
-                     vlm_identifica_instancia: bool = False) -> tuple[Mapping[str, Any] | None, str]:
-    """(caixa, motivo_ambiguo). Maior confianca; com mais de uma caixa e sem o veredito identificar a instancia,
-    a caixa escolhida e so uma hipotese: motivo `caixas_multiplas` (a linha nao pontua). Sem caixa: `sem_caixa`."""
-    if not deteccoes:
-        return None, AMBIGUO_SEM_CAIXA
+def deslocamento_por_altura_residual(cam: CameraPinhole, pose: Mapping[str, float], bbox_xyxy: Sequence[float],
+                                     hm: Mapping[str, Any], altura_m: float = ALTURA_RESIDUAL_PE_M) -> float | None:
+    """Distancia horizontal entre o ponto no terreno e o ponto num terreno `altura_m` mais alto (pe com altura
+    residual: contorno, terreno elevado, caixa ate o joelho). Mede o vies geometrico do pe; None sem interseccao."""
+    u, v = pe_da_caixa(bbox_xyxy)
+    origem, direcao = raio_do_pixel(cam, pose, u, v)
+    chao = intersecta_heightmap(origem, direcao, hm, cam.alcance_m)
+    alto = intersecta_heightmap((origem[0], origem[1], origem[2] - altura_m), direcao, hm, cam.alcance_m)
+    if chao is None or alto is None:
+        return None
+    return math.hypot(chao[0] - alto[0], chao[1] - alto[1])
+
+
+def altura_estimada_m(cam: CameraPinhole, pose: Mapping[str, float], bbox_xyxy: Sequence[float],
+                      ponto_pe: Sequence[float]) -> float | None:
+    """Altura (m) da pessoa SE ela estivesse em pe sobre `ponto_pe`: o raio pelo topo da caixa (mesma coluna do
+    pe) lido na vertical do pe. Pessoa deitada da altura pequena; em pe, ~1,5-1,9 m. Caixa cortada em cima
+    subestima (so afirma `>=`). None se o raio do topo nao avanca para a vertical do pe."""
+    x1, y1, x2, y2 = (float(v) for v in bbox_xyxy)
+    origem, d = raio_do_pixel(cam, pose, (x1 + x2) / 2.0, min(y1, y2))
+    h2 = d[0] * d[0] + d[1] * d[1]
+    if h2 < 1e-12:
+        return None
+    t = ((ponto_pe[0] - origem[0]) * d[0] + (ponto_pe[1] - origem[1]) * d[1]) / h2
+    if t <= 0.0:
+        return None
+    return origem[2] + d[2] * t - ponto_pe[2]
+
+
+# ----------------------------------------------------------- associacao veredito <-> caixa
+_PESSOA = r"(?:pessoas?|homens?|mulher(?:es)?|vitimas?|corpos?|persons?|people|men|women|man|woman|bod(?:y|ies)|victims?)"
+_NUMERAIS = {"duas": 2, "dois": 2, "tres": 3, "quatro": 4, "two": 2, "three": 3, "four": 4}
+_DEITADA = ("deitad", "caid", "ferid", "vitima", "no chao", "inconscien", "imovel", "estendid", "lying", "laid down", "prone",
+            "fallen", "injured", "victim", "on the ground", "supine", "unconscious")
+
+
+def _normalizar(texto: str) -> str:
+    sem_acento = unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode("ascii")
+    return sem_acento.lower()
+
+
+def menciona_deitada(descricao: str) -> bool:
+    """A descricao do VLM cita pessoa deitada/caida/ferida ou vitima (palavras-chave PT/EN em `_DEITADA`)."""
+    t = _normalizar(descricao)
+    return any(k in t for k in _DEITADA)
+
+
+def n_pessoas_descritas(descricao: str) -> int:
+    """Quantas pessoas a descricao do VLM cita: numeral + substantivo ("duas pessoas" = 2), plural sem numeral
+    (>= 2) ou cada ocorrencia de substantivo no singular ("pessoa ... outra pessoa" = 2). Conta a mais na duvida:
+    o erro cai do lado da ambiguidade, nunca do da pontuacao."""
+    t = _normalizar(descricao)
+    maior = 0
+    for m in re.finditer(rf"\b({'|'.join(_NUMERAIS)})\s+(?:\w+\s+)?{_PESSOA}\b", t):
+        maior = max(maior, _NUMERAIS[m.group(1)])
+    plurais = 2 if re.search(r"\b(?:pessoas|homens|mulheres|vitimas|corpos|persons|people|men|women|bodies|victims)\b", t) else 0
+    return max(maior, plurais, len(re.findall(rf"\b{_PESSOA}\b", t)))
+
+
+def conflito_veredito_caixa(descricao: str, n_caixas: int, altura_m: float | None) -> str:
+    """Motivo (texto) de a caixa nao poder ser associada ao veredito do VLM no hibrido; "" se nao ha conflito.
+
+    * descricao cita pessoa deitada/vitima e a caixa esta sobre pessoa em pe (altura estimada >= 1,2 m);
+    * descricao cita mais pessoas que caixas (alguma pessoa descrita esta fora de qualquer caixa).
+    """
+    if altura_m is not None and altura_m >= ALTURA_EM_PE_MIN_M and menciona_deitada(descricao):
+        return "descricao_deitada_caixa_em_pe"
+    if n_pessoas_descritas(descricao) > max(n_caixas, 1):
+        return "mais_pessoas_descritas_que_caixas"
+    return ""
+
+
+def selecionar_caixa(deteccoes: Sequence[Mapping[str, Any]], backend: str,
+                     best: Mapping[str, Any] | None = None) -> tuple[Mapping[str, Any] | None, str, str]:
+    """(caixa, motivo_ambiguo, alvo) segundo `REGRAS_ASSOCIACAO[backend]`.
+
+    * `vlm` ou sem deteccoes: (None, `sem_caixa`, "").
+    * `yolo` (yolo_only, varredura_fixa): `yolo.best` (ou a de maior confianca se `best` faltar); nunca ambiguo.
+    * `yolo+vlm` (hibrido): uma caixa = ("caixa_unica", sujeita a `conflito_veredito_caixa` depois da projecao);
+      varias = a de maior confianca como HIPOTESE com `caixas_multiplas`.
+    Backend sem regra = ValueError (nenhuma associacao inventada).
+    """
+    if backend not in REGRAS_ASSOCIACAO:
+        raise ValueError(f"backend {backend!r} sem regra de associacao (conhecidos: {sorted(REGRAS_ASSOCIACAO)})")
+    if backend == BACKEND_VLM or not deteccoes:
+        return None, AMBIGUO_SEM_CAIXA, ""
     melhor = max(deteccoes, key=lambda d: float(d.get("confidence", 0.0)))
-    if len(deteccoes) > 1 and not vlm_identifica_instancia:
-        return melhor, AMBIGUO_CAIXAS_MULTIPLAS
-    return melhor, ""
+    if backend == BACKEND_YOLO:
+        return (best if isinstance(best, Mapping) and best.get("bbox_xyxy") else melhor), "", ALVO_YOLO_BEST
+    if len(deteccoes) > 1:
+        return melhor, AMBIGUO_CAIXAS_MULTIPLAS, ALVO_HIPOTESE
+    return melhor, "", ALVO_CAIXA_UNICA
 
 
 def _mais_proximo(ponto: Sequence[float], pontos: Sequence[Sequence[float]]) -> tuple[float, int | None]:
