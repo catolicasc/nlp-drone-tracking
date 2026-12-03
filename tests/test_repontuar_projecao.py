@@ -808,4 +808,9 @@ def test_confirmacao_estruturada_nao_confirmada_ou_invalida_cai_na_regra_antiga(
     assert pa.caixa_escolhida({"found": True, "box": [5, 5, 1, 1]}) is None
     assert pa.caixa_escolhida({"found": True, "box": [1, 2, float("nan"), 4]}) is None
     assert pa.caixa_escolhida(None) is None
-    assert pa.caixa_escolhida({"found": True, "box": [1, 2, 3, 4], "box_conf": 0.6}) == {"bbox_xyxy": [1.0, 2.0, 3.0, 4.0], "confidence": 0.6}
+    conta = {"found": True, "posture": "lying", "abstain": False, "box": [1, 2, 3, 4], "box_conf": 0.6}
+    assert pa.caixa_escolhida(conta) == {"bbox_xyxy": [1.0, 2.0, 3.0, 4.0], "confidence": 0.6}
+    # a mesma regra do manifest: standing, abstencao ou found sem caixa valida nao contam (#96)
+    assert pa.caixa_escolhida({**conta, "posture": "standing"}) is None
+    assert pa.caixa_escolhida({**conta, "abstain": True}) is None
+    assert pa.caixa_escolhida({**conta, "abstain": None}) is None

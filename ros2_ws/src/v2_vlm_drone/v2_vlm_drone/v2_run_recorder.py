@@ -28,6 +28,7 @@ from sensor_msgs.msg import Range
 from std_msgs.msg import String
 
 from . import ground_truth as gt_mod
+from .projecao_alvo import contexto_do_repositorio
 from .run_manifest import commit_curto, sha256_arquivo
 from .run_recorder_core import RunRecorderCore
 
@@ -105,6 +106,11 @@ class RunRecorder(Node):
         self._sim_cfg = config
         self._campanha_dir = campanha_dir
 
+        # camera (sim.yaml) + heightmap do `world.terrain`, por caminho relativo a raiz do projeto (WSL: repo em /mnt/c)
+        projecao = contexto_do_repositorio(self._root, config.get("terrain"))
+        if not projecao.disponivel:
+            self.get_logger().warn(f"projecao do pe da caixa indisponivel ({projecao.motivo}): confirmacoes sem GT por "
+                                   "frame ficarao nao_verificaveis no manifest")
         self._core = RunRecorderCore(
             campanha_dir=campanha_dir,
             campanha=campanha,
@@ -118,6 +124,7 @@ class RunRecorder(Node):
             orcamento_s=float(self.get_parameter("orcamento_s").value),
             yolo_conf_min=(float(self.get_parameter("yolo_conf_min").value) or None),
             log=self.get_logger().info,
+            projecao=projecao,
         )
 
         self.create_subscription(String, str(self.get_parameter("status_topic").value), self._on_status, 50)

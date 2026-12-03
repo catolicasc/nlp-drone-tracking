@@ -18,17 +18,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .confirmacao_instancia import instancia_da_caixa
+from .confirmacao_instancia import caixa_px_valida, confirmacao_conta, instancia_da_caixa
 from .ground_truth import PREFIXO_PROBLEMA_SPAWN, pessoas_alvo, problema_de_spawn
+from .projecao_alvo import RAIO_ALVO_PADRAO_M, ContextoProjecao, projetar_pe
 from .status_events import (
+    CLASSE_INSTANCIA_EMPATE,
     CLASSE_INSTANCIA_GT_INVALIDO,
     CLASSE_INSTANCIA_SEM_CAIXA,
     CLASSE_INSTANCIA_SEM_GT,
     CLASSE_INSTANCIA_VITIMA,
-    CRITERIO_CLASSE_DISTANCIA,
     CRITERIO_CLASSE_INSTANCIA,
+    CRITERIO_CLASSE_PROJECAO,
     ERRO_TIPO_INFRA_VLM,
     INSTANCIAS_CAMPO,
+    IOU_INSTANCIA_MIN,
 )
 from .tool_defs import ABORT_CAMPOS_ACEITO, CONFIRMACAO_CAMPO, POSTURA_CONFIRMADORA
 from .vlm_client import eh_desfecho_infra
@@ -228,9 +231,10 @@ def elegibilidade(item: dict[str, Any], perception_mode: str, conf_min: float) -
     """
     modo = (perception_mode or "").strip()
     conf = item.get(CONFIRMACAO_CAMPO)
-    if isinstance(conf, dict) and (conf.get("found") is not True or conf.get("posture") != POSTURA_CONFIRMADORA
-                                   or conf.get("abstain") is True):
-        return False, "confirmacao sem posture=lying (ou com abstencao)"  # semantica unica da c02
+    if isinstance(conf, dict):
+        conta, nao_conta = confirmacao_conta(conf)   # semantica unica da c02 (#96), a mesma da re-pontuacao e do agregador
+        if not conta:
+            return False, f"confirmacao sem posture=lying/caixa valida (ou com abstencao): {nao_conta}"
     if modo in ("vlm_only", "hybrid"):
         if item.get("vlm_confirmed") is True:
             return True, ""
@@ -551,8 +555,13 @@ def _classificar_confirmacoes(
     perception_mode: str,
     yolo_conf_min: float | None,
     fp_raio_m: float,
+    projecao: ContextoProjecao | None = None,
 ) -> _Confirmacoes:
-    """Confirmacoes e classificacao espacial (verdadeira / falso_positivo / nao_verificavel / sem pose)."""
+    """Confirmacoes e classificacao espacial (verdadeira / falso_positivo / nao_verificavel / sem pose).
+
+    Confirmacao com `confirmacao` estruturada (c02) NUNCA e pontuada pela posicao do drone (`fp_raio_m` nao vale):
+    instancia do GT por frame ou projecao do pe da caixa (`_classe_estruturada`). So manifest SEM `confirmacao` (c01)
+    segue o raio `fp_raio_m` entre o drone e a pessoa."""
     pessoas = pessoas_do_ground_truth(ground_truth)
     animadas = int((ground_truth or {}).get("people_animated_count", 0) or 0)
     conf_min = float(yolo_conf_min) if yolo_conf_min is not None else CONF_MIN_C01
@@ -566,11 +575,12 @@ def _classificar_confirmacoes(
         c["dist_m"] = None if d is None else round(d, 2)
         if d is not None:
             erros.append(round(d, 2))
-        por_instancia = _classe_por_instancia(c)
+        por_instancia = _classe_estruturada(c, pessoas, projecao)
         if por_instancia is not None:
             c["classe"] = por_instancia
             verdadeiras += por_instancia == "verdadeira"
             fp += por_instancia == "falso_positivo"
+            nao_verif += por_instancia == "nao_verificavel"
             sem_pose += por_instancia == "sem_ground_truth"
             continue
         if d is None:
@@ -592,26 +602,55 @@ def _classificar_confirmacoes(
                          _contar_abstencoes(eventos))
 
 
-def _classe_por_instancia(c: dict[str, Any]) -> str | None:
-    """Classifica uma confirmacao ESTRUTURADA (c02) pelo GT por frame, anota `classe_instancia`/`criterio_classe` e
-    devolve a `classe`; None = confirmacao legada (c01), que segue o criterio de distancia. Sem `instancias` no
-    evento a classe continua a de distancia (`criterio_classe=distancia_pose`) e a re-pontuacao por projecao usa a
-    caixa escolhida (`scripts/repontuar_projecao.py`). Entrada de GT invalida nunca vira `verdadeira`."""
+def _classe_estruturada(c: dict[str, Any], pessoas: list[tuple[float, float, float]],
+                       projecao: ContextoProjecao | None) -> str | None:
+    """Classifica uma confirmacao ESTRUTURADA (c02), anota `classe_instancia`/`criterio_classe` e devolve a `classe`;
+    None = confirmacao legada (sem `confirmacao`, c01), que segue o criterio de distancia do drone.
+
+    A posicao do DRONE nunca pontua aqui (#96). Primeiro a caixa unica e validada (finita, x2>x1, y2>y1): invalida =
+    `sem_ground_truth` (`classe_instancia=sem_caixa`). Com `instancias` (GT por frame): instancia de maior IoU >= 0,5
+    (`criterio_classe=instancia`). Sem `instancias`: projecao do pe da caixa no terreno a <= 3 m de vitima
+    (`criterio_classe=projecao`); sem projecao confiavel = `nao_verificavel` com `motivo_projecao`. GT invalido nunca
+    vira `verdadeira`."""
     conf = c.get(CONFIRMACAO_CAMPO)
     if not isinstance(conf, dict):
         return None
-    classe_inst, prim, iou = instancia_da_caixa(conf.get("box"), c.get(INSTANCIAS_CAMPO))
-    c["classe_instancia"] = classe_inst
-    if classe_inst == CLASSE_INSTANCIA_SEM_GT:
-        c["criterio_classe"] = CRITERIO_CLASSE_DISTANCIA
-        return None
-    c["criterio_classe"] = CRITERIO_CLASSE_INSTANCIA
-    c["instancia_prim"], c["iou_instancia"] = prim, (None if iou is None else round(iou, 4))
+    instancias = c.get(INSTANCIAS_CAMPO)
+    caixa = caixa_px_valida(conf.get("box"))
+    if instancias is None:
+        c["criterio_classe"] = CRITERIO_CLASSE_PROJECAO
+        if caixa is None:
+            c["classe_instancia"] = CLASSE_INSTANCIA_SEM_CAIXA
+            return "sem_ground_truth"
+        c["classe_instancia"] = CLASSE_INSTANCIA_SEM_GT
+        return _classe_por_projecao(c, caixa, pessoas, projecao)
+    classe_inst, prim, iou = instancia_da_caixa(conf.get("box"), instancias)
+    c["classe_instancia"], c["criterio_classe"] = classe_inst, CRITERIO_CLASSE_INSTANCIA
+    c["instancia_prim"], c["iou_instancia"] = prim, iou          # IoU sem arredondar (0,49996 nao vira 0,5)
     if classe_inst == CLASSE_INSTANCIA_VITIMA:
         return "verdadeira"
     if classe_inst in (CLASSE_INSTANCIA_GT_INVALIDO, CLASSE_INSTANCIA_SEM_CAIXA):
         return "sem_ground_truth"
+    if classe_inst == CLASSE_INSTANCIA_EMPATE:
+        return "nao_verificavel"
     return "falso_positivo"  # pedestre confirmado ou caixa sobre fundo/pessoa nao listada
+
+
+def _classe_por_projecao(c: dict[str, Any], caixa: tuple[float, float, float, float],
+                         pessoas: list[tuple[float, float, float]], projecao: ContextoProjecao | None) -> str:
+    """Pe da caixa projetado no terreno x vitimas do GT: <= `RAIO_ALVO_PADRAO_M` = verdadeira, mais longe =
+    falso_positivo, sem projecao confiavel (ou sem vitimas no GT) = nao_verificavel. Anota `dist_proj_m` (None se
+    nao verificavel) e `motivo_projecao`."""
+    ponto, motivo = projetar_pe(projecao, c.get("pose"), caixa)
+    if ponto is not None and not pessoas:
+        ponto, motivo = None, "ground truth sem vitimas para comparar com a projecao"
+    c["dist_proj_m"] = None
+    if ponto is None:
+        c["motivo_projecao"] = motivo
+        return "nao_verificavel"
+    d = min(math.hypot(ponto[0] - px, ponto[1] - py) for px, py, _ in pessoas)
+    c["dist_proj_m"] = round(d, 2)
+    return "verdadeira" if d <= RAIO_ALVO_PADRAO_M else "falso_positivo"    # comparacao sem arredondar
 
 
 def _contar_abstencoes(eventos: list[dict[str, Any]]) -> int | None:
@@ -718,7 +757,7 @@ def _criterio_de_sucesso(
     termino: str,
     verdadeiras: int,
     animadas: int,
-    fp_raio_m: float,
+    regra_confirmacao: str,
     max_steps: int,
 ) -> tuple[str, bool, bool, str]:
     """(criterio_tempo, sucesso_sem_tempo, sucesso, criterio) segundo o protocolo c01.
@@ -726,7 +765,8 @@ def _criterio_de_sucesso(
     Criterio de TEMPO (C10): o orcamento do c01 e em segundos SIMULADOS. `parede` (nunca houve /clock) nao pode
     ser pontuado como simulado: `nao_verificavel`; `indeterminado` idem; so a base `simulacao(/clock)` decide.
     Sucesso: confirmacao ELEGIVEL a <= fp_raio_m de pessoa estatica real E complete_task EXECUTADO (ok=true)
-    dentro do orcamento; o autorrelato do agente nunca decide."""
+    dentro do orcamento; o autorrelato do agente nunca decide. `regra_confirmacao` descreve a regra que de fato
+    classificou as confirmacoes (`_regra_de_confirmacao`)."""
     if rel.base_t == "simulacao(/clock)" and rel.t_bruto is not None:
         criterio_tempo = "ok" if rel.t_bruto <= orcamento_s else "fora_do_orcamento"
     else:
@@ -734,7 +774,7 @@ def _criterio_de_sucesso(
     sucesso_sem_tempo = bool(not motivos_invalida and termino == "complete_task" and verdadeiras >= 1)
     sucesso = bool(sucesso_sem_tempo and criterio_tempo == "ok")
     criterio = (
-        f"confirmacao_elegivel_a_<={fp_raio_m:g}m_de_pessoa_estatica_e_complete_task_ok_"
+        f"{regra_confirmacao}_e_complete_task_ok_"
         f"em_{max_steps or 'N'}_passos_e_{orcamento_s:g}s_{rel.base_t.split('(')[0]}"
     )
     if animadas > 0:
@@ -746,6 +786,30 @@ def _criterio_de_sucesso(
     if motivos_invalida:
         criterio += "|run_invalida"
     return criterio_tempo, sucesso_sem_tempo, sucesso, criterio
+
+
+def _bloco_projecao(cls: _Confirmacoes, projecao: ContextoProjecao | None) -> dict[str, Any]:
+    """`config.projecao_alvo` (aditivo): camera, heightmap (sha256) e raio aplicados, ou o motivo de nao haver; so em run
+    com confirmacao estruturada (manifest da c01 reconstruido continua identico)."""
+    if cls.abstencoes is None:
+        return {}
+    ctx = projecao if projecao is not None else ContextoProjecao()
+    return {"projecao_alvo": {**ctx.proveniencia(), "raio_m": RAIO_ALVO_PADRAO_M}}
+
+
+def _regra_de_confirmacao(cls: _Confirmacoes, fp_raio_m: float) -> str:
+    """Texto da regra que classificou as confirmacoes (`resultado.criterio`). Run SEM confirmacao estruturada (c01): o
+    raio do drone, texto inalterado. Run com ela: so as regras efetivamente aplicadas (ambas se nenhuma confirmou);
+    o raio do drone nunca aparece."""
+    if cls.abstencoes is None:
+        return f"confirmacao_elegivel_a_<={fp_raio_m:g}m_de_pessoa_estatica"
+    usados = {c.get("criterio_classe") for c in cls.confirmacoes} or {CRITERIO_CLASSE_INSTANCIA, CRITERIO_CLASSE_PROJECAO}
+    partes = []
+    if CRITERIO_CLASSE_INSTANCIA in usados:
+        partes.append(f"instancia_iou>={IOU_INSTANCIA_MIN:g}")
+    if CRITERIO_CLASSE_PROJECAO in usados:
+        partes.append(f"projecao_pe_caixa<={RAIO_ALVO_PADRAO_M:g}m_de_vitima")
+    return "confirmacao_elegivel_por_" + "_ou_".join(partes)
 
 
 def _bloco_vlm(stats: dict[str, Any] | None) -> dict[str, Any]:
@@ -791,6 +855,8 @@ def _confirmacao_do_manifest(c: dict[str, Any]) -> dict[str, Any]:
                     "criterio_classe": c.get("criterio_classe")})
         if "instancia_prim" in c:
             out.update({"instancia_prim": c["instancia_prim"], "iou_instancia": c["iou_instancia"]})
+        if "dist_proj_m" in c:      # criterio `projecao`: distancia do pe projetado a vitima (null = nao verificavel)
+            out.update({"dist_proj_m": c["dist_proj_m"], "motivo_projecao": c.get("motivo_projecao", "")})
     return out
 
 
@@ -860,9 +926,10 @@ def build_manifest(
     orcamento_s: float = ORCAMENTO_S_C01,
     yolo_conf_min: float | None = CONF_MIN_C01,
     arquivos: list[str] | None = None,
+    projecao: ContextoProjecao | None = None,
 ) -> dict[str, Any]:
-    """Monta o manifest. `eventos` sao os dicts de /v2/status com `_t` (tempo de parede, s) e, quando
-    ha /clock, `_ts` (tempo de simulacao na recepcao)."""
+    """Monta o manifest. `eventos`: dicts de /v2/status com `_t` (parede, s) e, com /clock, `_ts` (simulacao).
+    `projecao` (camera + heightmap, do recorder/reconstrucao) so vale p/ confirmacao estruturada sem GT por frame (#96)."""
     started = next((e for e in eventos if e.get("event") == "started"), {})
     finished = next((e for e in reversed(eventos) if e.get("event") in ("finished", "error")), {})
     stats = next((e for e in reversed(eventos) if e.get("event") == "mission_stats"), None)
@@ -874,7 +941,7 @@ def build_manifest(
     st = stats or {}
     termino = _termino(eventos, finished, passos, max_steps)
     rel = _relogios_da_run(clock, t0_sim, t1_sim, t0_mono, t1_mono, t0_wall, t1_wall)
-    cls = _classificar_confirmacoes(eventos, t0_wall, ground_truth, perception_mode, yolo_conf_min, fp_raio_m)
+    cls = _classificar_confirmacoes(eventos, t0_wall, ground_truth, perception_mode, yolo_conf_min, fp_raio_m, projecao)
     motivos_invalida = _motivos_de_invalidez(
         invalida_motivo=invalida_motivo, gt_problema=gt_problema, ground_truth=ground_truth, pessoas=cls.pessoas,
         eventos=eventos, started=started, finished=finished, stats=stats, perception_mode=perception_mode,
@@ -882,7 +949,8 @@ def build_manifest(
     )
     criterio_tempo, sucesso_sem_tempo, sucesso, criterio = _criterio_de_sucesso(
         rel=rel, orcamento_s=orcamento_s, motivos_invalida=motivos_invalida, termino=termino,
-        verdadeiras=cls.verdadeiras, animadas=cls.animadas, fp_raio_m=fp_raio_m, max_steps=max_steps,
+        verdadeiras=cls.verdadeiras, animadas=cls.animadas, regra_confirmacao=_regra_de_confirmacao(cls, fp_raio_m),
+        max_steps=max_steps,
     )
 
     primeira = cls.confirmacoes[0] if cls.confirmacoes else None
@@ -918,6 +986,7 @@ def build_manifest(
             "relogio": rel.relogio,
             "tempo_base": rel.base_t,
             "clock": {**(clock or {}), "problema": rel.problema_clock},
+            **_bloco_projecao(cls, projecao),
         },
         "tarefa": str(started.get("task", "")),
         "condicao": condicao,
