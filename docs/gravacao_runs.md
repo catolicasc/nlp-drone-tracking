@@ -657,3 +657,90 @@ seguidas do detector abortam. Retornos de `goto_position` e `land` são tratados
 Grade em `v2_vlm_drone/baseline.py` (testes em `tests/test_baseline.py`).
 Validado sem MAVROS: falha limpa na decolagem com `termino=falha_decolagem`
 gravado pelo recorder.
+
+
+## GT por instância, trajetória dos pedestres e perfil c02 (issue #93)
+
+Escritor no Isaac, leitores no agente e no gravador; o formato de tudo isto é o módulo puro
+`v2_vlm_drone/cena_dinamica.py` (contrato compartilhado, importado pelo app Isaac; o vocabulário de `instancias`
+continua sendo o de `status_events.py`).
+
+### Anotador de instâncias → `/drone/camera/instances`
+
+- `apps/isaac_app/standalone/anotador_instancias.py`: `bounding_box_2d_tight` do Replicator anexado ao render product
+  que **já existe** para o `image_raw` (nenhum segundo render), com semântica `class` por prim. O rótulo do protocolo
+  vai nas vítimas (`/World/Victims/*`), nas estáticas e no **rig** de cada pedestre IRA (o IRA já marca o rig como
+  `character`; o pixel herda o rótulo do prim rotulado mais próximo). A classe vem do **caminho** do prim
+  (`cena_dinamica.classificar_prim`), e a identidade do pedestre é a instância `<raiz>/<grupo>/<grupo>_<i>` (a mesma
+  de `/people/poses` e do `pedestrians_spawn` do GT). Só bbox (sem `instance_segmentation`): nenhuma métrica do
+  protocolo usa a máscara, que custaria um AOV a mais por quadro.
+- **Tipo da mensagem: `vision_msgs/Detection2DArray`** (não JSON em `std_msgs/String`): o carimbo vai no `header`
+  tipado, `ros2 topic echo`/rosbag enxergam o tipo e é o formato do ecossistema. Não se usou o
+  `ROS2CameraHelper type=bbox_2d_tight` nativo porque ele não leva o prim (só o id semântico numérico, exigindo um
+  segundo tópico para casar) e não filtra por classe. Campos: `header.stamp` e `frame_id` = os do `image_raw` **do
+  mesmo quadro**; por detecção, `id` = prim, `results[0].hypothesis.class_id` = `vitima | pedestre | pessoa_estatica`,
+  `score` = visibilidade (1 − oclusão), `bbox.center.position`/`size_x/size_y` = centro e tamanho em pixels (caixa
+  justa: só pixels visíveis; instância totalmente oclusa não aparece).
+- **Sincronização**: o carimbo vem do annotator `IsaacReadSimulationTime` do **mesmo render product** (a mesma fonte do
+  carimbo do `image_raw`), não da timeline, e a mensagem sai a cada quadro novo (`sensors.camera.instances.hz: 0`).
+  Medido em headless (`scripts/v2_gt_dinamico_check.sh`, subscrição RELIABLE do `image_raw`): 322 mensagens de
+  instâncias para 322 imagens em 20 s; 309/321 com carimbo idêntico em ns, os outros 12 a 1 ns (arredondamento do
+  tempo do quadro). Por isso o pareamento aceita ±`TOLERANCIA_CHAVE_NS` (2 ns); quadros distam ≥ 1 ms.
+- **Transporte Isaac → `ros_tools`** (`ros_tools._on_instancias`/`_instancias_do_frame`): o agente assina o tópico,
+  guarda as últimas 64 listas por **chave de quadro** (`cena_dinamica.chave_quadro` = `header.stamp` em ns) e, em cada
+  percepção, anexa ao resultado o campo `instancias` (lista `{prim, classe, bbox [x1, y1, x2, y2]}` do contrato de
+  `status_events`, só `vitima`/`pedestre`) do quadro da **imagem analisada**, mais `instancias_chave_ns`. Nunca se usa
+  "a última mensagem recebida": quadro sem mensagem fica sem o campo (`classe_instancia = sem_gt_por_frame`); tópico
+  que nunca chegou (c01) idem. Lista vazia = GT válido, ninguém visível. O `run_manifest` classifica a confirmação
+  por IoU contra essa lista (#92). Teste de ida e volta: `tests/test_instancias_quadro.py` (escritor sintético =
+  `cena_dinamica.instancias_do_quadro`, leitor = `instancia_da_caixa`).
+- `sensors.camera.instances: {enabled, topic, hz}`; `hz > 0` decima por tempo de simulação (quadros sem par ficam sem
+  GT); desligado = o anotador nem é criado (c01).
+
+### Trajetória dos pedestres → `/people/poses` e `pedestres.csv`
+
+- `pedestres_poses.py` lê `omni.anim.behavior.core.get_agent(rig).get_world_translation()` (o IRA move os
+  personagens no Fabric; o xform USD fica na pose de spawn) a cada `ros2.people_poses.hz` (2 Hz) de tempo de
+  **simulação** e publica `std_msgs/String` com `{"t_sim_s", "pedestres": [{prim, x, y, z, v}]}`
+  (`cena_dinamica.montar_poses/ler_poses`). Pedestre sem agente fica fora da mensagem (aviso no log), nunca com a pose
+  de spawn. Medido: 10 pedestres, passo mediano de 0,48 s de simulação, deslocamentos de 3 a 10 m em 10 s.
+- `v2_run_recorder` assina `/people/poses` e grava `pedestres.csv` (`run_recorder_core.PEDESTRES_CSV_CAMPOS` =
+  `t_s, t_sim_s, prim, x, y, z`; uma linha por pedestre e amostra; `t_sim_s` = tempo do **carimbo da amostra** menos o
+  do `started`; lido por `ler_pedestres_csv`). O arquivo é criado na 1ª amostra e entra em `arquivos` do manifest
+  só então (run sem o tópico, como a c01, não o tem).
+
+### Perfil `c02` (`config/sim.yaml`)
+
+`scenario.profile` (padrão `c01`) escolhe `profiles.<nome>`, mesclado por cima do arquivo
+(`ground_truth.aplicar_perfil`: dicts mesclam, listas e escalares substituem; perfil desconhecido = erro). O Isaac
+(`config_loader`), o recorder e os scripts leem a mesma cena; `scripts/lib/simcfg.py raio_voo_m` entrega o raio de voo
+a `v2_agent.sh`/`v2_baseline.sh` (`-p max_radius_m`; 15 no c01, 40 no c02).
+Troca: `python scripts/lib/yamlset.py scenario.profile=c02` (e `=c01` para voltar). O `c02` define:
+
+| Chave | c02 |
+| --- | --- |
+| `scenario.flight_radius_m` | 40 |
+| `scenario.victim_ring_m` | [18, 35] m da decolagem; o boot **aborta** (`[config]`, saída 2) se uma zona não couber no anel |
+| `people.victims` | 5 vítimas, 5 zonas (`leque_norte`, `campo_oeste`, `oeste_da_casa`, `encosta_norte`, `margem_estrada`), longe dos props |
+| `sensors.camera.instances` / `ros2.people_poses` | ligados |
+
+- `cena_hash` cobre o perfil: o bloco `people` efetivo (zonas) já entrava; o nome do perfil e o raio de voo entram
+  só fora do `c01` com raio padrão, então **o hash do c01 não muda**. O recorder calcula com o mesmo `aplicar_perfil`.
+- O GT ganha `perfil_cenario` (perfil, raio, anel, distância real de cada vítima à decolagem, `fora_do_anel`) e
+  `dist_decolagem_m` por vítima. Seed 7: 24,5 / 25,1 / 28,1 / 32,9 / 32,7 m, `fora_do_anel = []`.
+
+### Custo (headless, sem PX4, `RATE_LOG_S=20`, RTX 5090)
+
+A carga externa da máquina variou entre as medições (a mesma configuração c01 deu 0,61× cedo e 0,43× depois, com
+outro programa usando a GPU); a comparação válida é a de execuções seguidas. Taxa sim/parede em regime (de 40 s a
+140 s de parede):
+
+| Configuração | razão sim/parede |
+| --- | --- |
+| c01, sem anotador nem poses (controle) | 0,61× (cedo) / 0,43× (com a máquina carregada) |
+| c02, só poses (anotador desligado) | 0,43× |
+| c02, anotador a 15 Hz + poses | 0,42× (−2 % sobre o controle da mesma janela) |
+| c02, anotador a cada quadro (padrão) + poses, janela limpa | 0,59× (controle cedo: 0,61×, −3 %) |
+
+O anotador e as poses não derrubam a taxa de forma mensurável (≥ 0,5× em todas as execuções). Conferência rápida do GT
+dinâmico: `scripts/v2_gt_dinamico_check.sh --segundos 20` no WSL (taxas, pareamento de carimbos, classes, pedestres).

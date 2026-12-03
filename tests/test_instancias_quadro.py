@@ -73,6 +73,10 @@ def test_ros_tools_pareia_instancias_pela_chave_da_imagem_analisada_nao_pelo_ult
     assert [i["prim"] for i in a[se.INSTANCIAS_CAMPO]] == [VITIMA.prim] and a["instancias_chave_ns"] == 1_000_000_100
     b = t._instancias_do_frame(_imagem(1, 200))
     assert [i["prim"] for i in b[se.INSTANCIAS_CAMPO]] == [PED.prim]
+    # 1 ns de diferenca no arredondamento do carimbo (Isaac) ainda pareia; 1 ms de diferenca (outro quadro) nao
+    assert se.INSTANCIAS_CAMPO in t._instancias_do_frame(_imagem(1, 101))
+    assert se.INSTANCIAS_CAMPO in t._instancias_do_frame(_imagem(1, 98))
+    assert se.INSTANCIAS_CAMPO not in t._instancias_do_frame(_imagem(1, 1_000_100))
     # imagem de um quadro sem mensagem de instancias: NAO herda a do ultimo recebido (sem o campo = sem_gt_por_frame)
     c = t._instancias_do_frame(_imagem(1, 300))
     assert se.INSTANCIAS_CAMPO not in c and c["instancias_chave_ns"] == 1_000_000_300

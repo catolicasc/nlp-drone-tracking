@@ -130,6 +130,18 @@ def chave_quadro(sec: int, nanosec: int) -> int:
     return int(sec) * 1_000_000_000 + int(nanosec)
 
 
+TOLERANCIA_CHAVE_NS = 2   # o carimbo do anotador pode diferir 1 ns do da imagem (arredondamento do tempo do quadro)
+
+
+def chaves_candidatas(chave: int) -> tuple[int, ...]:
+    """Chaves aceitas no pareamento: a exata primeiro, depois +-1 e +-2 ns. Os quadros distam >= 1 ms, entao a
+    tolerancia nunca une dois quadros; ela so absorve o erro de 1 ns de arredondamento medido no Isaac (~4 %)."""
+    out = [int(chave)]
+    for d in range(1, TOLERANCIA_CHAVE_NS + 1):
+        out += [chave - d, chave + d]
+    return tuple(out)
+
+
 def instancia_de_deteccao(prim: str, classe: str, cx: float, cy: float, w: float, h: float) -> dict[str, Any] | None:
     """Uma deteccao do topico (id, classe, centro/tamanho em px) -> item de `instancias` do contrato de
     `status_events` ({prim, classe, bbox [x1, y1, x2, y2]}); None se a classe nao e de PESSOA do protocolo

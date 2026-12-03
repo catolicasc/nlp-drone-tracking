@@ -396,9 +396,10 @@ class V2RosTools:
         if self._instancias_quadro is None:
             return {}
         chave = cena_dinamica.chave_quadro(image.header.stamp.sec, image.header.stamp.nanosec)
-        if chave not in self._instancias_quadro:
+        achada = next((k for k in cena_dinamica.chaves_candidatas(chave) if k in self._instancias_quadro), None)
+        if achada is None:
             return {"instancias_chave_ns": chave}
-        return {INSTANCIAS_CAMPO: self._instancias_quadro[chave], "instancias_chave_ns": chave}
+        return {INSTANCIAS_CAMPO: self._instancias_quadro[achada], "instancias_chave_ns": chave}
 
     def _on_image(self, msg: Image) -> None:
         t_mono = time.monotonic()
