@@ -50,7 +50,11 @@ DESFECHO_ERRO_INESPERADO = "erro_inesperado"  # valor inicial: excecao fora das 
 DESFECHO_RESPOSTA_NAO_JSON = "resposta_nao_json"
 DESFECHO_RESPOSTA_INVALIDA = "resposta_invalida"
 # Prefixo minimo de uma chave para a redacao por PREFIXO (um nome de campo que seja o comeco de uma chave configurada).
-PREFIXO_CHAVE_MIN = 6
+PREFIXO_CHAVE_MIN = 4
+# Chave configurada com menos caracteres que isto nao entra na redacao por substring/prefixo: reescreveria
+# palavras comuns ("ok", "finished") dos textos de status. O cliente avisa no boot (#73 item 3).
+CHAVE_MIN_REDACAO = 8
+_TOKEN = re.compile(r"[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*")
 # Piso do timeout de uma requisicao quando o prazo restante e quase zero (urlopen nao aceita 0).
 TIMEOUT_MIN_S = 0.05
 
@@ -212,6 +216,10 @@ class VlmClient:
         self._sticky: dict[int, int] = {}  # backend -> indice da chave que funcionou por ultimo
         self._quarentena: dict[tuple[int, int], float] = {}  # (backend, chave) -> libera em (clock)
         self._ultimo_backend = 0  # backend que atendeu a ultima chamada (para anunciar trocas)
+        curtas = sum(1 for b in self._backends for k in b.api_keys if k and len(k) < CHAVE_MIN_REDACAO)
+        if curtas:
+            log.warning("VLM: %d chave(s) com menos de %d caracteres: chave curta demais para redacao segura "
+                        "(nao entra na redacao por substring)", curtas, CHAVE_MIN_REDACAO)
         self.reset_stats()
 
     # ------------------------------------------------------------ telemetria
@@ -240,13 +248,15 @@ class VlmClient:
                 log.exception("on_event do pool falhou")
 
     def redigir(self, texto: str) -> str:
-        """Tira valores de chave de qualquer texto que vire log/erro/status (provedores as ecoam em 401).
+        """Tira valores de chave de um TEXTO que vire log/erro/status (provedores as ecoam em 401).
 
-        1. as chaves configuradas, por igualdade/contido (qualquer tamanho, mesmo curtas demais para o padrao);
-        2. por PREFIXO: um token (>= `PREFIXO_CHAVE_MIN` caracteres) que seja o comeco de uma chave configurada;
+        Aplicar so a valores string, nunca a nomes de campo JSON nem de evento (#73).
+        1. as chaves configuradas (>= `CHAVE_MIN_REDACAO`), por igualdade/contido;
+        2. por PREFIXO: um token (>= `PREFIXO_CHAVE_MIN` caracteres, com `-`/`.` internos) que seja o comeco
+           de uma chave configurada;
         3. qualquer token com aparencia de chave (`redigir_segredos`)."""
         texto = str(texto)
-        chaves = [k for b in self._backends for k in b.api_keys if k]
+        chaves = [k for b in self._backends for k in b.api_keys if len(k) >= CHAVE_MIN_REDACAO]
         for k in sorted(chaves, key=len, reverse=True):
             texto = texto.replace(k, SEGREDO_REDIGIDO)
 
@@ -254,7 +264,18 @@ class VlmClient:
             t = m.group(0)
             return SEGREDO_REDIGIDO if len(t) >= PREFIXO_CHAVE_MIN and any(k.startswith(t) for k in chaves) else t
 
-        return redigir_segredos(re.sub(r"[A-Za-z0-9_\-]+", _por_prefixo, texto))
+        return redigir_segredos(_TOKEN.sub(_por_prefixo, texto))
+
+    def redigir_valores(self, valor: Any) -> Any:
+        """Copia de `valor` (dict/list aninhados) com `redigir` so nos VALORES string; chaves (e portanto
+        `event` e nomes de campo) ficam intactas."""
+        if isinstance(valor, str):
+            return self.redigir(valor)
+        if isinstance(valor, dict):
+            return {k: self.redigir_valores(v) for k, v in valor.items()}
+        if isinstance(valor, (list, tuple)):
+            return [self.redigir_valores(v) for v in valor]
+        return valor
 
     def ligar_prazo(self, prazo: PrazoMissao | None) -> None:
         """Liga (ou, com None, desliga) o prazo da missao que limita backoff e timeout das requisicoes."""
@@ -550,10 +571,13 @@ class VlmClient:
         restante = self._prazo.restante() if self._prazo is not None else None
         if restante is None:
             return backend.timeout_sec
-        return min(backend.timeout_sec, max(float(restante), TIMEOUT_MIN_S))
+        if restante < TIMEOUT_MIN_S:  # sem orcamento nem para o piso: nao abre requisicao (#73 item 2)
+            raise PrazoMissaoExcedido(f"prazo restante ({float(restante):.3f}s) menor que o piso de {TIMEOUT_MIN_S}s")
+        return min(backend.timeout_sec, float(restante))
 
     def _tentativa(self, backend: VlmBackend, key: int, body: dict[str, Any], kind: str) -> dict[str, Any]:
         """Uma tentativa HTTP com a chave `key` do backend."""
+        timeout = self._timeout_da_requisicao(backend)  # antes de abrir qualquer coisa: pode levantar PrazoMissaoExcedido
         req = urllib.request.Request(
             _chat_url(backend.api_base),
             data=json.dumps(body).encode("utf-8"),
@@ -566,7 +590,7 @@ class VlmClient:
         t0 = time.monotonic()
         outcome = DESFECHO_ERRO_INESPERADO  # `ok` so depois de validar a resposta (#63 item 5)
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout_da_requisicao(backend)) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
             try:
                 data = json.loads(raw)
