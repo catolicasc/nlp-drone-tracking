@@ -74,6 +74,7 @@ RAIO_ALVO_PADRAO_M = 3.0
 RAIO_PEDESTRE_M = 2.0
 ALCANCE_MAX_M = 200.0   # `clipping_range_m[1]` da camera no sim.yaml (usado se o yaml nao traz a chave)
 TOL_BISSECAO_M = 1e-3
+TOL_CONTATO_M = 1e-9      # raio a menos disso do solo na entrada do trecho = contato exato (arredondamento)
 FRACAO_BORDA = 0.01     # caixa a <= 1 % da dimensao do quadro de uma borda toca essa borda (0,99 * altura = 534,6 px)
 ALTURA_RESIDUAL_PE_M = 0.40   # sensibilidade do vies do pe (`deslocamento_por_altura_residual`)
 ALTURA_EM_PE_MIN_M = 1.2      # altura estimada da caixa a partir da qual a caixa e de pessoa em pe
@@ -236,6 +237,15 @@ def _primeiro_zero(f, ta: float, tb: float, fa: float, fb: float) -> float | Non
                     hi = meio
                 else:
                     lo = meio
+            if hi >= tb:
+                # raiz a menos de TOL do fim da celula: refina ate a precisao do float para que a raiz fique DENTRO
+                # da celula (ex.: 0,9999 < 1) e nao no extremo, que pertence a celula seguinte (#87)
+                while hi - lo > 1e-12:
+                    meio = (lo + hi) / 2.0
+                    if f(meio) <= 0.0:
+                        hi = meio
+                    else:
+                        lo = meio
             return hi
     return None
 
@@ -267,10 +277,11 @@ def intersecta_heightmap(origem: Vec3, direcao: Vec3, hm: Mapping[str, Any],
             continuo = False
             continue
         fa, fb = acima(ta), acima(tb)
-        if fa <= 0.0:
-            if not continuo:
-                return None   # entrou no mapa (ou reapareceu apos lacuna) abaixo da superficie
-            t_hit = ta        # contato exatamente na aresta entre duas celulas (arredondamento)
+        if fa <= TOL_CONTATO_M:
+            if not continuo and fa < -TOL_CONTATO_M:
+                return None   # entrou no mapa (ou reapareceu apos lacuna) ABAIXO da superficie
+            # contato exato na entrada (apos lacuna ou na borda do mapa) ou na aresta entre duas celulas (#87)
+            t_hit = ta
         else:
             t_hit = _primeiro_zero(acima, ta, tb, fa, fb)
         if t_hit is not None:

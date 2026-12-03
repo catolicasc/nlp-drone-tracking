@@ -215,6 +215,26 @@ def test_raiz_na_aresta_com_lacuna_a_esquerda_pertence_a_celula_da_direita():
     assert pa.altura_terreno(hm, 3.0, 0.25) == pytest.approx(3.0)
 
 
+# ---------------------------------------- busca por celula: raiz dentro da celula e contato na entrada (#87 item 3)
+def test_raiz_dentro_da_celula_valida_a_menos_de_tolerancia_da_aresta_e_devolvida():
+    # mapa de #85, desce 1:1 de (0,25 / 0,25 / 0,7499): toca z = 0 em x = 0,9999, DENTRO da celula [0, 1) (valida);
+    # a bisseccao nao pode terminar no extremo x = 1 (celula do buraco) e descartar a raiz
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 0.7499), (1.0, 0.0, -1.0), _mapa_lacuna(), alcance_m=10.0)
+    assert ponto == pytest.approx((0.9999, 0.25, 0.0), abs=1e-6)
+    assert pa.altura_terreno(_mapa_lacuna(), ponto[0], ponto[1]) == pytest.approx(ponto[2], abs=1e-6)
+
+
+def test_contato_exato_na_entrada_apos_lacuna_e_aceito():
+    # desce 1:1 de (0,25 / 0,25 / 5,75): em x = 3 esta a 3,0 m, exatamente sobre a superficie que reaparece
+    ponto = pa.intersecta_heightmap((0.25, 0.25, 5.75), (1.0, 0.0, -1.0), _mapa_lacuna(), alcance_m=10.0)
+    assert ponto == pytest.approx((3.0, 0.25, 3.0))
+    assert pa.altura_terreno(_mapa_lacuna(), 3.0, 0.25) == pytest.approx(3.0)
+
+
+def test_raio_um_pouco_abaixo_da_superficie_na_entrada_apos_lacuna_continua_sem_ponto():
+    assert pa.intersecta_heightmap((0.25, 0.25, 5.74), (1.0, 0.0, -1.0), _mapa_lacuna(), alcance_m=10.0) is None
+
+
 def test_todo_ponto_devolvido_tem_altura_terreno_valida_e_igual():
     # invariante: o ponto do terreno e consistente com `altura_terreno` em mapa com buracos e relevo
     z = [(0.3 * i + 0.2 * j) % 1.5 for j in range(6) for i in range(6)]

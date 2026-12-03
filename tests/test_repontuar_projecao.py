@@ -460,6 +460,45 @@ def test_manifest_novo_mission_id_da_evidencia_diferente_da_confirmacao_e_diverg
     assert "mission_id da evidencia" in _uma(cenario)["pareamento"]
 
 
+def _com_t_sim(cenario, t_manifest, t_evidencia):
+    c = cenario[1]
+    ev = _evidencia([(0.9, PE_CENTRO)])
+    if t_evidencia is not None:
+        ev["frame_t_sim"] = t_evidencia
+    _run(c, "run_001_1", "yolo_only", "yolo", ev, campos_novos=True)
+    mf, m = _manifest_de(c, "run_001_1")
+    m["deteccao"]["confirmacoes"][0]["frame_t_sim"] = t_manifest
+    mf.write_text(json.dumps(m), encoding="utf-8")
+    return _uma(cenario)
+
+
+def test_manifest_novo_frame_t_sim_igual_pareia(cenario):
+    assert _com_t_sim(cenario, 177.096, 177.096)["pareamento"] == "ok"
+
+
+def test_manifest_novo_frame_t_sim_da_evidencia_divergente_e_pareamento_divergente(cenario):
+    # o experimento do revisor: so o relogio simulado difere (177,096 x 178,096), frame_t_wall e mission_id iguais
+    linha = _com_t_sim(cenario, 177.096, 178.096)
+    assert linha["motivo_sem_projecao"] == rp.MOTIVO_PAREAMENTO and "frame_t_sim" in linha["pareamento"]
+
+
+def test_manifest_novo_frame_t_sim_dentro_da_tolerancia_declarada_pareia(cenario):
+    assert _com_t_sim(cenario, 177.096, 177.096 + rp.TOL_FRAME_SIM_S / 2)["pareamento"] == "ok"
+    assert "frame_t_sim" in _com_t_sim(cenario, 177.096, 177.096 + 10 * rp.TOL_FRAME_SIM_S)["pareamento"]
+
+
+def test_manifest_novo_frame_t_sim_numerico_na_confirmacao_e_ausente_na_evidencia_diverge(cenario):
+    assert "frame_t_sim" in _com_t_sim(cenario, 177.096, None)["pareamento"]
+
+
+def test_manifest_novo_frame_t_sim_nulo_na_confirmacao_e_numerico_na_evidencia_diverge(cenario):
+    assert "frame_t_sim" in _com_t_sim(cenario, None, 177.096)["pareamento"]
+
+
+def test_manifest_novo_frame_t_sim_nulo_dos_dois_lados_pareia(cenario):
+    assert _com_t_sim(cenario, None, None)["pareamento"] == "ok"
+
+
 def test_manifest_novo_sem_frame_t_wall_na_confirmacao_nao_pontua(cenario):
     c = cenario[1]
     _run(c, "run_001_1", "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]), campos_novos=True)
