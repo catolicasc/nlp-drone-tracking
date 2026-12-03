@@ -127,6 +127,24 @@ cd /mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking
 Para voltar ao Linux nativo basta trocar `px4.autolaunch`/`connection_ip` no
 `sim.yaml` e os caminhos do `.env`; nenhum script muda.
 
+## 7b. GUI de controle (WSLg)
+
+A GUI (`gui/`, PySide6 + rclpy) roda **dentro do WSL** e aparece como janela
+no Windows pelo WSLg (Windows 11; `DISPLAY=:0` já definido no terminal do
+WSL). Pré-requisitos, uma vez:
+
+```bash
+sudo apt install -y libxcb-cursor0 libxkbcommon-x11-0
+python3 -m pip install --user --break-system-packages -r gui/requirements.txt
+```
+
+Uso: `./gui/v2_gui.sh`. O painel "Pipeline" sobe, na ordem, PX4 → MAVROS →
+Sim (Isaac, delegado ao Windows via `scripts/win/v2_start_sim.ps1`) → VLM
+local → Agente; "Parar" no passo Sim encerra o `kit.exe` no Windows. Lembre do
+lockstep: parou o Isaac, pare e suba PX4 e MAVROS de novo.
+
+Testes da lógica da GUI (sem janela): `python3 -m pytest gui/tests -q`.
+
 ## 7. Problemas conhecidos
 
 - **Ordem de (re)início importa**: Isaac → PX4 → MAVROS. Se o Isaac for fechado

@@ -12,7 +12,7 @@ from typing import Any
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import BatteryState, Image
 from geometry_msgs.msg import PoseStamped
 from mavros_msgs.msg import State
@@ -28,7 +28,14 @@ class GuiBridgeNode(Node):
 
         # latched-compatible: eventos de status são publicados esporadicamente
         self.create_subscription(String, "/v2/status", self._on_status, 10)
-        self.create_subscription(State, "/mavros/state", self._on_state, 10)
+        # /mavros/state é RELIABLE + TRANSIENT_LOCAL (latched): com QoS padrão
+        # a GUI pode nunca receber o estado (ver scripts/v2_smoke_test.py).
+        state_qos = QoSProfile(
+            depth=10,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(State, "/mavros/state", self._on_state, state_qos)
         self.create_subscription(
             PoseStamped, "/mavros/local_position/pose", self._on_pose, 10
         )

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import platform
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -10,6 +12,11 @@ from PySide6.QtCore import QObject, QProcess, Signal
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
+# WSL2: a GUI roda no Linux (WSLg) mas o Isaac Sim roda no Windows; o passo
+# "Sim" delega para scripts/win/v2_start_sim.ps1 via powershell.exe e precisa
+# ser parado no host (matar o bash do WSL não encerra o kit.exe).
+IS_WSL = bool(os.environ.get("WSL_DISTRO_NAME")) or "microsoft" in platform.uname().release.lower()
+SIM_STEP = "Sim (Isaac)"
 
 
 def _px4_is_external() -> bool:
@@ -23,15 +30,38 @@ def _px4_is_external() -> bool:
 
 
 def _build_pipeline() -> dict[str, Path]:
+    """Ordem = ordem de start (stop é a reversa).
+
+    PX4 externo (WSL): PX4 -> MAVROS -> Isaac (lockstep: o Isaac aguarda o PX4
+    e, se o Isaac reiniciar, PX4 e MAVROS devem ser reiniciados) -> VLM local
+    -> agente. Linux nativo com autolaunch: Isaac+PX4 -> MAVROS -> VLM -> agente.
+    """
     steps: dict[str, Path] = {}
     if _px4_is_external():
-        steps["Sim (Isaac)"] = SCRIPTS_DIR / "v2_start_sim.sh"
         steps["PX4 SITL"] = SCRIPTS_DIR / "v2_start_px4.sh"
+        steps["MAVROS"] = SCRIPTS_DIR / "v2_start_mavros.sh"
+        steps[SIM_STEP] = SCRIPTS_DIR / "v2_start_sim.sh"
     else:
         steps["Sim (Isaac + PX4)"] = SCRIPTS_DIR / "v2_start_sim.sh"
-    steps["MAVROS"] = SCRIPTS_DIR / "v2_start_mavros.sh"
+        steps["MAVROS"] = SCRIPTS_DIR / "v2_start_mavros.sh"
+    vlm = SCRIPTS_DIR / "v2_start_vlm.sh"
+    if vlm.is_file():
+        steps["VLM local"] = vlm
     steps["Agente VLM"] = SCRIPTS_DIR / "v2_agent.sh"
     return steps
+
+
+def _stop_isaac_on_windows_host() -> str:
+    """No WSL, encerra o kit.exe (Isaac Sim) no Windows via interop."""
+    try:
+        out = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command",
+             "$p = Get-Process kit -ErrorAction SilentlyContinue; if ($p) { $p | Stop-Process -Force; 'kit.exe encerrado' } else { 'kit.exe nao estava rodando' }"],
+            capture_output=True, text=True, timeout=20,
+        )
+        return (out.stdout or out.stderr).strip()
+    except Exception as exc:  # noqa: BLE001
+        return f"falha ao encerrar o Isaac no Windows: {exc}"
 
 
 # nome de exibição -> script (ordem = ordem de start; stop é na ordem reversa)
@@ -79,6 +109,8 @@ class PipelineManager(QObject):
         proc = self._processes.get(name)
         if proc is None or proc.state() == QProcess.NotRunning:
             return
+        if IS_WSL and name == SIM_STEP:
+            self.log_line.emit(name, f"==> {_stop_isaac_on_windows_host()}")
         # SIGINT/SIGTERM permitem shutdown limpo do ROS; escala para SIGKILL
         pid = int(proc.processId())
         if pid > 0:
