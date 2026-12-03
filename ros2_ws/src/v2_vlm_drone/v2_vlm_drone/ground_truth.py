@@ -177,6 +177,17 @@ def caminho_sessao(env_dir: str | None, cfg_dir: str | None, project_root: Path)
     return resolver_dir(env_dir, cfg_dir, project_root) / SESSAO_ARQUIVO
 
 
+def caminho_sessao_ativa(cfg_dir: str | None, project_root: Path, env_dir: str | None = None) -> Path:
+    """`sessao_atual.json` CANONICO da sessao ativa (env V2_GROUND_TRUTH_DIR > sim.yaml > runs/ground_truth).
+
+    Funcao pura usada pelo recorder: um `ground_truth` explicito so escolhe o snapshot candidato e NUNCA entra
+    aqui, senao um par antigo (marcador + snapshot) ao lado dele valeria com o marcador canonico pendente (#54).
+    `env_dir=None` le o ambiente do processo."""
+    if env_dir is None:
+        env_dir = os.environ.get("V2_GROUND_TRUTH_DIR")
+    return caminho_sessao(env_dir, cfg_dir, project_root)
+
+
 def eh_cenario_b(terrain: str | None) -> bool:
     """Cenario B = terreno configurado (`world.terrain`); A = chao plano."""
     return cenario_id(terrain) != "plano"
