@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 
 from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM  # noqa: E402
 from v2_vlm_drone.vlm_client import (  # noqa: E402
-    DESFECHO_TIMEOUT, DESFECHO_URL_ERROR, PrazoMissaoExcedido, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
+    DESFECHO_TIMEOUT, DESFECHO_URL_ERROR, PrazoMissaoExcedido, VlmRequisicaoError, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
     eh_desfecho_infra, redigir_segredos,
 )
 
@@ -662,7 +662,7 @@ def test_nome_de_campo_igual_a_chave_configurada_nao_chega_ao_diagnostico(fake, 
     with pytest.raises(VlmClientError) as ei:
         c.chat(MSG)
     texto = str(ei.value)
-    assert campo not in texto and chave not in texto and "campos:" in texto and "outro" in texto
+    assert campo not in texto and chave not in texto and "permitidos presentes: nenhum" in texto and "outro" not in texto
     assert [a["outcome"] for a in c.attempts] == ["resposta_invalida"]
 
 
@@ -684,9 +684,9 @@ def test_vlm_encerra_missao_e_a_base_das_excecoes_terminais():
 
 def test_redigir_valores_preserva_chaves_json_e_nomes_de_evento_com_chave_curta(capsys):
     c, _ = pool_infra("http://x/v1", ["ok"])
-    assert "chave curta demais para redacao segura" in capsys.readouterr().err
-    payload = {"event": "finished", "ok": True, "result": '{"ok": true}', "lista": [{"ok": "ok"}]}
-    assert c.redigir_valores(payload) == payload
+    assert "menos de 8 caracteres" in capsys.readouterr().err  # so aviso: a chave curta e redigida de qualquer forma
+    payload = {"event": "finished", "ok": True, "n": 3, "lista": [{"ok": "ok"}]}
+    assert c.redigir_valores(payload) == {"event": "finished", "ok": True, "n": 3, "lista": [{"ok": "[chave]"}]}
 
 
 def test_redigir_valores_redige_so_valores_e_cobre_prefixos_com_hifen_e_ponto():
@@ -713,3 +713,61 @@ def test_prazo_restante_abaixo_do_piso_nao_abre_requisicao(monkeypatch):
     with pytest.raises(PrazoMissaoExcedido):
         c.chat(MSG)
     assert abertas == [] and c.attempts == []
+
+
+# ---------------------------------------------------------------- #77: diagnosticos sem corpo; credencial de qualquer comprimento
+
+CURTA = "k3y-x1"
+
+
+def test_chave_curta_e_redigida_por_igualdade_e_dentro_de_tokens_maiores():
+    c, _ = pool_infra("http://x/v1", [CURTA])
+    assert c.redigir(f"a {CURTA} b xx_{CURTA} {CURTA}_yy") == "a [chave] b xx_[chave] [chave]_yy"
+    assert c.redigir("sem nada") == "sem nada"
+
+
+def test_chave_curta_nao_reescreve_o_marcador_de_outra_chave():
+    c, _ = pool_infra("http://x/v1", ["ch", "ab12"])
+    assert c.redigir("ab12 e ch") == "[chave] e [chave]"
+
+
+@pytest.mark.parametrize("corpo_503", [
+    f"texto livre com {CURTA} e xx_{CURTA}",
+    {"error": {"message": f"key {CURTA} invalida"}, f"xx_{CURTA}": 1, CURTA: 2, "arbitrario": 3},
+])
+def test_chave_curta_apos_503_e_200_malformado_nao_aparece_na_excecao_nem_no_log(fake, caplog, corpo_503):
+    srv = fake([(503, corpo_503, 0), (200, {CURTA: 1, f"xx_{CURTA}": 2, "outro": 3}, 0)])
+    c, _ = pool_infra(srv.url, [CURTA], retentativas=1)
+    with caplog.at_level("DEBUG"):
+        with pytest.raises(VlmClientError) as ei:
+            c.chat(MSG)
+    assert [a["outcome"] for a in c.attempts] == ["http_503", "resposta_invalida"]
+    visivel = str(ei.value) + repr(ei.value.__cause__) + caplog.text
+    assert CURTA not in visivel and "arbitrario" not in visivel and "outro" not in visivel
+
+
+def test_503_final_com_chave_curta_no_corpo_publica_so_codigo_tamanho_e_campos_permitidos(fake):
+    corpo = {"error": {"message": f"high demand {CURTA}"}, "status": "UNAVAILABLE", "detalhe_arbitrario": CURTA}
+    srv = fake(regra=lambda tok, b: (503, corpo, 0))
+    c, _ = pool_infra(srv.url, [CURTA], retentativas=0)
+    with pytest.raises(VlmIndisponivelError) as ei:
+        c.chat(MSG)
+    texto = str(ei.value)
+    assert CURTA not in texto and "detalhe_arbitrario" not in texto and "high demand" not in texto
+    assert ei.value.tipo == "http_503" and "campos: error, status" in texto
+
+
+def test_corpo_nao_json_de_erro_http_vira_so_tamanho(fake):
+    srv = fake(regra=lambda tok, b: (400, "Bad request: segredo no corpo", 0))
+    c = cliente(srv.url)
+    with pytest.raises(VlmClientError) as ei:
+        c.chat(MSG)
+    assert "segredo" not in str(ei.value) and "HTTP 400" in str(ei.value) and "nao-JSON" in str(ei.value)
+
+
+def test_400_com_recusa_de_tools_continua_reconhecivel_sem_citar_o_corpo(fake):
+    srv = fake([(400, {"error": "Model does not support tools"}, 0)])
+    c = cliente(srv.url)
+    with pytest.raises(VlmRequisicaoError) as ei:
+        c.chat(MSG, tools=[{"type": "function"}])
+    assert "does not support tools" in str(ei.value).lower() and "Model" not in str(ei.value)

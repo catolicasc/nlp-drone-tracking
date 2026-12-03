@@ -343,3 +343,61 @@ def test_prazo_cruzado_na_ultima_falha_do_cliente_encerra_como_timeout_tempo_e_n
     node._run_task("procure pessoas")
     assert not any(e.get("erro_tipo") for e in node.eventos) and not hasattr(tools, "chamadas")  # sem safe_abort
     assert any(e["event"] == "timeout_tempo" for e in node.eventos)
+
+
+# ------------------------------------------------------------ #77: identificadores intactos; tool_result.result como estrutura
+class VlmFalsoComChaves(VlmFalso):
+    """Redator real do cliente (chaves configuradas de qualquer comprimento) no lugar do `redigir_segredos` puro."""
+
+    def __init__(self, chaves, roteiro):
+        super().__init__(roteiro)
+        from v2_vlm_drone.vlm_client import VlmClient, VlmConfig
+        self._real = VlmClient(VlmConfig(api_base="http://x/v1", api_key=chaves[0], model="m", api_keys_extra=tuple(chaves[1:])))
+
+    def redigir(self, texto):
+        return self._real.redigir(texto)
+
+
+def test_chave_igual_ao_nome_de_evento_nao_reescreve_event_e_o_manifest_continua_valido():
+    vlm = VlmFalsoComChaves(["finished-demo"], [chamada("takeoff", z=3), chamada("complete_task", summary="ok finished-demo", success=True)])
+    node = _no(vlm, ToolsFalsas())
+    node._run_task("procure pessoas")
+    assert [e["event"] for e in node.eventos if e["event"] in ("finished", "mission_stats")] == ["mission_stats", "finished"]
+    assert all(e["event"] != "[chave]" and e.get("tool") != "[chave]" for e in node.eventos)
+    assert "finished-demo" not in json.dumps(node.eventos)
+    assert _manifest(node.eventos)["resultado"]["termino"] == "complete_task"
+
+
+def test_chave_igual_ao_nome_de_campo_do_tool_result_preserva_o_campo_e_redige_o_valor():
+    class ToolComErro(ToolsFalsas):
+        def execute(self, name, args):
+            if name == "goto":
+                return json.dumps({"ok": False, "error": "falhou com error-demo agora", "n": 2})
+            return super().execute(name, args)
+
+    vlm = VlmFalsoComChaves(["error-demo"], [chamada("goto", x=1), chamada("complete_task", summary="ok", success=True)])
+    node = _no(vlm, ToolComErro())
+    node._run_task("procure pessoas")
+    res = next(e for e in node.eventos if e["event"] == "tool_result" and e["tool"] == "goto")
+    assert isinstance(res["result"], str) and json.loads(res["result"]) == {"ok": False, "error": "falhou com [chave] agora", "n": 2}
+    assert "error-demo" not in json.dumps(node.eventos)
+    assert _manifest(node.eventos)["resultado"]["termino"] == "complete_task"
+
+
+def test_chave_igual_ao_nome_do_campo_error_nao_vira_chave_no_json_do_resultado():
+    node = _no(VlmFalsoComChaves(["error"], []), ToolsFalsas())
+    node._publish_status({"event": "tool_result", "tool": "t", "result": json.dumps({"error": "x error y", "ok": True})})
+    assert json.loads(node.eventos[0]["result"]) == {"error": "x [chave] y", "ok": True}
+
+
+def test_tool_result_que_nao_e_json_e_redigido_como_texto():
+    node = _no(VlmFalsoComChaves(["k3y-x1"], []), ToolsFalsas())
+    node._publish_status({"event": "tool_result", "tool": "t", "result": "nao json xx_k3y-x1 fim"})
+    assert node.eventos[0]["result"] == "nao json xx_[chave] fim"
+
+
+def test_identificadores_do_protocolo_nunca_passam_pelo_redator():
+    node = _no(VlmFalsoComChaves(["mission", "step", "tool"], []), ToolsFalsas())
+    node._mission_id = "m-1"
+    node._publish_status({"event": "tool_result", "tool": "tool_x", "step": 3, "result": "{}"})
+    assert node.eventos[0]["event"] == "tool_result" and node.eventos[0]["tool"] == "tool_x" and node.eventos[0]["mission_id"] == "m-1"

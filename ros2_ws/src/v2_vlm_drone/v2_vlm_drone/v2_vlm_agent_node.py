@@ -16,7 +16,7 @@ from std_msgs.msg import String
 from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import json_tool_protocol_prompt, system_prompt, tool_schemas
-from .status_events import ERRO_TIPO_INFRA_VLM
+from .status_events import CAMPOS_IDENTIFICACAO, ERRO_TIPO_INFRA_VLM
 from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmClientError, VlmEncerraMissao, VlmIndisponivelError, VlmRequisicaoError
 
 
@@ -95,9 +95,27 @@ class V2VlmAgentNode(Node):
         self._status_pub.publish(msg)
         self.get_logger().info(msg.data)
 
-    def _sem_segredos(self, valor: Any) -> Any:
-        """Copia de `valor` com a redacao so em VALORES string (chaves JSON e nomes de evento intactos)."""
-        return self._vlm.redigir_valores(valor)
+    def _sem_segredos(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Copia do evento com a redacao so em VALORES string: nomes de campo e `CAMPOS_IDENTIFICACAO` (event, tool,
+        mission_id, step...) intactos; `tool_result.result` e lido como estrutura antes de serializar de novo (#77)."""
+        saida: dict[str, Any] = {}
+        for campo, valor in payload.items():
+            if campo in CAMPOS_IDENTIFICACAO:
+                saida[campo] = valor
+            elif campo == "result" and payload.get("event") == "tool_result" and isinstance(valor, str):
+                saida[campo] = self._redigir_resultado_json(valor)
+            else:
+                saida[campo] = self._vlm.redigir_valores(valor)
+        return saida
+
+    def _redigir_resultado_json(self, texto: str) -> str:
+        """`tool_result.result` e JSON ja serializado pela tool: redige so os valores string da estrutura (nomes de
+        campo como `error`/`ok` ficam) e serializa; se nao for JSON valido, redige como texto."""
+        try:
+            estrutura = json.loads(texto)
+        except ValueError:
+            return self._vlm.redigir(texto)
+        return json.dumps(self._vlm.redigir_valores(estrutura), ensure_ascii=False)
 
     @staticmethod
     def _is_emergency_land(text: str) -> bool:

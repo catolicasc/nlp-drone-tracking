@@ -12,3 +12,10 @@ from __future__ import annotations
 # retentativas e rotacao; issue #62). O manifest invalida a run por ele (`run_manifest.MOTIVO_INFRA_VLM`).
 ERRO_TIPO_INFRA_VLM = "infra_vlm"
 ERROS_TIPO = frozenset({ERRO_TIPO_INFRA_VLM})
+
+# Campos de /v2/status que identificam o protocolo (nomes de evento/tool/missao e vocabularios fechados): seus
+# VALORES nunca passam pelo redator de segredos (#77); uma chave configurada igual a `finished` nao pode reescrever
+# `event`. Texto livre (error, summary, motivo...) e o conteudo de `tool_result.result` continuam redigidos.
+CAMPOS_IDENTIFICACAO = frozenset({
+    "event", "tool", "mission_id", "step", "erro_tipo", "vlm_tipo", "terminal_tool", "base", "mission_elapsed_base", "tipo",
+})

@@ -51,9 +51,12 @@ DESFECHO_RESPOSTA_NAO_JSON = "resposta_nao_json"
 DESFECHO_RESPOSTA_INVALIDA = "resposta_invalida"
 # Prefixo minimo de uma chave para a redacao por PREFIXO (um nome de campo que seja o comeco de uma chave configurada).
 PREFIXO_CHAVE_MIN = 4
-# Chave configurada com menos caracteres que isto nao entra na redacao por substring/prefixo: reescreveria
-# palavras comuns ("ok", "finished") dos textos de status. O cliente avisa no boot (#73 item 3).
+# Chave configurada com menos caracteres que isto continua redigida (igualdade e dentro de tokens maiores), mas pode
+# reescrever palavras comuns dos valores de texto; o cliente avisa no boot (#73 item 3, #77). Aviso, nao protecao.
 CHAVE_MIN_REDACAO = 8
+# Unicos nomes de campo do corpo de um erro/resposta malformada que o diagnostico pode citar (#77): nada de nomes
+# arbitrarios nem de trechos do corpo do provedor.
+CAMPOS_DIAGNOSTICO = ("choices", "error", "message", "code", "status")
 _TOKEN = re.compile(r"[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*")
 # Piso do timeout de uma requisicao quando o prazo restante e quase zero (urlopen nao aceita 0).
 TIMEOUT_MIN_S = 0.05
@@ -218,8 +221,8 @@ class VlmClient:
         self._ultimo_backend = 0  # backend que atendeu a ultima chamada (para anunciar trocas)
         curtas = sum(1 for b in self._backends for k in b.api_keys if k and len(k) < CHAVE_MIN_REDACAO)
         if curtas:
-            log.warning("VLM: %d chave(s) com menos de %d caracteres: chave curta demais para redacao segura "
-                        "(nao entra na redacao por substring)", curtas, CHAVE_MIN_REDACAO)
+            log.warning("VLM: %d chave(s) com menos de %d caracteres: redigidas em todo texto de status/log, o que pode "
+                        "alterar palavras comuns; prefira chaves longas", curtas, CHAVE_MIN_REDACAO)
         self.reset_stats()
 
     # ------------------------------------------------------------ telemetria
@@ -251,14 +254,14 @@ class VlmClient:
         """Tira valores de chave de um TEXTO que vire log/erro/status (provedores as ecoam em 401).
 
         Aplicar so a valores string, nunca a nomes de campo JSON nem de evento (#73).
-        1. as chaves configuradas (>= `CHAVE_MIN_REDACAO`), por igualdade/contido;
+        1. as chaves configuradas (QUALQUER comprimento), por igualdade/contido em tokens maiores;
         2. por PREFIXO: um token (>= `PREFIXO_CHAVE_MIN` caracteres, com `-`/`.` internos) que seja o comeco
            de uma chave configurada;
         3. qualquer token com aparencia de chave (`redigir_segredos`)."""
         texto = str(texto)
-        chaves = [k for b in self._backends for k in b.api_keys if len(k) >= CHAVE_MIN_REDACAO]
-        for k in sorted(chaves, key=len, reverse=True):
-            texto = texto.replace(k, SEGREDO_REDIGIDO)
+        chaves = sorted({k for b in self._backends for k in b.api_keys if k}, key=len, reverse=True)
+        if chaves:  # uma passada so: uma chave curta nao reescreve o `[chave]` de outra
+            texto = re.sub("|".join(re.escape(k) for k in chaves), SEGREDO_REDIGIDO, texto)
 
         def _por_prefixo(m: re.Match[str]) -> str:
             t = m.group(0)
@@ -608,7 +611,8 @@ class VlmClient:
             return data
         except urllib.error.HTTPError as exc:
             outcome = f"http_{exc.code}"
-            detail = self.redigir(self._ler_corpo_erro(exc))
+            corpo_erro = self._ler_corpo_erro(exc)
+            detail = self.redigir(self._diagnostico_http(corpo_erro))
             if exc.code in HTTP_ROTACIONA:
                 retry = None
                 try:
@@ -618,16 +622,17 @@ class VlmClient:
                 raise _ChaveRejeitada(exc.code, detail[:300], retry) from exc
             if eh_desfecho_infra(outcome):
                 raise _FalhaInfra(outcome, f"VLM HTTP {exc.code}: {detail[:300]}") from exc
-            raise VlmRequisicaoError(f"VLM HTTP {exc.code}: {detail}", exc.code) from exc
+            raise VlmRequisicaoError(f"VLM HTTP {exc.code}: {detail}{self._marca_sem_tools(exc.code, corpo_erro)}",
+                                     exc.code) from exc
         except urllib.error.URLError as exc:
             outcome = DESFECHO_TIMEOUT if isinstance(exc.reason, (socket.timeout, TimeoutError)) else DESFECHO_URL_ERROR
-            raise _FalhaInfra(outcome, f"VLM request failed: {exc}") from exc
+            raise _FalhaInfra(outcome, f"VLM request failed: {type(exc.reason).__name__}") from exc
         except (socket.timeout, TimeoutError) as exc:
             outcome = DESFECHO_TIMEOUT
-            raise _FalhaInfra(outcome, f"VLM request timeout: {exc}") from exc
+            raise _FalhaInfra(outcome, "VLM request timeout") from exc
         except (OSError, http.client.HTTPException) as exc:  # RemoteDisconnected, reset, SSL, IncompleteRead...
             outcome = DESFECHO_URL_ERROR
-            raise _FalhaInfra(outcome, f"VLM connection failed: {type(exc).__name__}: {exc}") from exc
+            raise _FalhaInfra(outcome, f"VLM connection failed: {type(exc).__name__}") from exc
         finally:
             self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1), backend, key)
 
@@ -638,6 +643,26 @@ class VlmClient:
             return exc.read().decode("utf-8", errors="replace")
         except (OSError, http.client.HTTPException) as leitura:  # socket.timeout/TimeoutError sao OSError
             return f"(corpo ilegivel: {type(leitura).__name__})"
+
+    @staticmethod
+    def _diagnostico_http(corpo: str) -> str:
+        """Diagnostico de um corpo de erro HTTP SEM o corpo: tamanho e, so de um objeto JSON, os nomes de campo do
+        conjunto `CAMPOS_DIAGNOSTICO` (#77). Vai a /v2/status e ao log; o provedor pode ecoar a chave em qualquer trecho."""
+        try:
+            dados = json.loads(corpo)
+        except ValueError:
+            return f"corpo nao-JSON ({len(corpo)} caracteres; corpo omitido)"
+        if not isinstance(dados, dict):
+            return f"corpo {type(dados).__name__} ({len(corpo)} caracteres; corpo omitido)"
+        campos = ", ".join(c for c in CAMPOS_DIAGNOSTICO if c in dados)
+        return f"corpo JSON ({len(corpo)} caracteres; campos: {campos or 'nenhum'}; corpo omitido)"
+
+    @staticmethod
+    def _marca_sem_tools(status: int, corpo: str) -> str:
+        """Marca fixa (nunca o texto do provedor) quando um 4xx recusa tools nativas: o agente troca de protocolo por ela."""
+        texto = corpo.lower()
+        recusou = "does not support tools" in texto or "tools are not supported" in texto
+        return " [does not support tools]" if 400 <= status < 500 and recusou else ""
 
     @staticmethod
     def assistant_message(response: dict[str, Any]) -> dict[str, Any]:
@@ -653,6 +678,6 @@ class VlmClient:
     def _resumo_resposta(response: Any) -> str:
         """Forma da resposta malformada SEM o corpo (so tipo e nomes de campo, saneados): vai a /v2/status."""
         if isinstance(response, dict):
-            campos = ", ".join(sorted(redigir_segredos(str(k))[:40] for k in response)[:10])
-            return f"objeto sem choices[0].message (campos: {campos or 'nenhum'})"
+            campos = ", ".join(c for c in CAMPOS_DIAGNOSTICO if c in response)
+            return f"objeto sem choices[0].message ({len(response)} campo(s); permitidos presentes: {campos or 'nenhum'})"
         return f"{type(response).__name__} em vez de objeto com choices[0].message"
