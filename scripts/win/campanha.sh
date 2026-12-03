@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Driver de campanha sem operador (Windows Git Bash -> Isaac headless no Windows,
+# PX4/MAVROS/recorder/agente no WSL). Issue #51 do repo pai.
+#
+# Uso:
+#   scripts/win/campanha.sh <campanha> --seeds "1 2 3" [--condicoes hibrido,yolo_only,vlm_only,varredura_fixa]
+#                           [--task "..."] [--retomar] [--timeout-missao 900] [--dry]
+#
+# Por seed: grava victims.seed=people.seed=S no sim.yaml, sobe o Isaac headless (ground
+# truth novo por seed/sessao), PX4 e MAVROS; roda as condicoes em ordem embaralhada
+# (bloco por seed, protocolo c01 §4), cada uma com o recorder certo; espera o drone
+# desarmar entre missoes; derruba tudo no fim da seed. --retomar pula (seed, condicao)
+# que ja tem run VALIDA em runs/<campanha>/. Log: runs/<campanha>/campanha.log.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WSL_ROOT="/mnt/c${ROOT#/c}"
+WSL="wsl -d ${WSL_DISTRO:-Ubuntu-24.04} -e bash -lc"
+CAMPANHA="${1:?uso: campanha.sh <campanha> --seeds \"1 2\" [--condicoes a,b] [--retomar]}"; shift
+SEEDS=""; CONDS="hibrido,yolo_only,vlm_only,varredura_fixa"; RETOMAR=0; DRY=0; TIMEOUT_MISSAO=900
+TASK="Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse."
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --seeds) SEEDS="$2"; shift 2 ;;
+    --condicoes) CONDS="$2"; shift 2 ;;
+    --task) TASK="$2"; shift 2 ;;
+    --retomar) RETOMAR=1; shift ;;
+    --dry) DRY=1; shift ;;
+    --timeout-missao) TIMEOUT_MISSAO="$2"; shift 2 ;;
+    *) echo "argumento desconhecido: $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$SEEDS" ] || { echo "--seeds obrigatorio" >&2; exit 2; }
+DIR="$ROOT/runs/$CAMPANHA"; mkdir -p "$DIR"
+LOG="$DIR/campanha.log"; ISAAC_LOG_DIR="$DIR/logs"; mkdir -p "$ISAAC_LOG_DIR"
+log() { printf '%s %s\n' "$(date +%FT%T)" "$*" | tee -a "$LOG"; }
+
+# (seed, condicao) ja tem run valida? -> 0
+tem_run_valida() {
+  python -I -X utf8 - "$DIR" "$1" "$2" <<'EOF'
+import json, sys
+from pathlib import Path
+d, seed, cond = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+for m in d.glob("run_*/manifest.json"):
+    try:
+        j = json.loads(m.read_text(encoding="utf-8"))
+    except Exception:
+        continue
+    if int(j.get("seed", -1)) == seed and j.get("condicao") == cond and j.get("valida"):
+        sys.exit(0)
+sys.exit(1)
+EOF
+}
+
+derrubar_tudo() {
+  taskkill //F //IM kit.exe >/dev/null 2>&1
+  $WSL 'pkill -f "v2_run_recorde[r]"; pkill -f "v2_vlm_agen[t]"; pkill -f "baseline_varredur[a]"; pkill -9 -f "px[4]"; pkill -9 -f "mavro[s]"; pkill -9 -f "ros2 launc[h]"; sleep 1' >/dev/null 2>&1
+}
+
+subir_isaac() {  # $1 = seed
+  local L="$ISAAC_LOG_DIR/isaac_seed$1.log"
+  ( cd "$ROOT" && RATE_LOG_S=60 PEOPLE_DIAG_S=0 HEADLESS=1 \
+      powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400 > "$L" 2>&1 & )
+  for i in $(seq 1 120); do grep -aq "aguardando PX4 externo" "$L" 2>/dev/null && return 0; sleep 3; done
+  log "ERRO: Isaac nao chegou ao PLAY (seed $1); ver $L"; return 1
+}
+
+subir_px4_mavros() {
+  $WSL "cd $WSL_ROOT && nohup setsid ./scripts/v2_start_px4.sh > /tmp/campanha_px4.log 2>&1 < /dev/null & disown; sleep 25; cd $WSL_ROOT && nohup setsid ./scripts/v2_start_mavros.sh > /tmp/campanha_mavros.log 2>&1 < /dev/null & disown; for i in \$(seq 1 40); do grep -q 'Got HEARTBEAT' /tmp/campanha_mavros.log 2>/dev/null && exit 0; sleep 3; done; exit 1"
+}
+
+esperar_desarme() {
+  $WSL "cd $WSL_ROOT; export PROJECT_ROOT=\$PWD; source scripts/lib/env.sh; v2_load_dotenv; v2_source_ros; for i in \$(seq 1 60); do st=\$(timeout 15 ros2 topic echo /mavros/state --once 2>/dev/null | grep -E '^armed:'); echo \"\$st\" | grep -q 'armed: false' && exit 0; sleep 5; done; exit 1"
+}
+
+rodar_condicao() {  # $1 = seed, $2 = condicao  -> imprime a linha 'run fechado' do recorder
+  local seed="$1" cond="$2" modo
+  case "$cond" in hibrido) modo=hybrid ;; yolo_only) modo=yolo_only ;; vlm_only) modo=vlm_only ;; varredura_fixa) modo=yolo_only ;; *) log "condicao desconhecida: $cond"; return 1 ;; esac
+  $WSL "cd $WSL_ROOT; pkill -f 'v2_run_recorde[r]'; pkill -f 'v2_vlm_agen[t]'; sleep 2; nohup setsid ./scripts/v2_recorder.sh $CAMPANHA $seed $cond > /tmp/campanha_rec.log 2>&1 < /dev/null & disown; sleep 5" >/dev/null 2>&1
+  if [ "$cond" = "varredura_fixa" ]; then
+    $WSL "cd $WSL_ROOT && timeout $TIMEOUT_MISSAO ./scripts/v2_baseline.sh --task \"$TASK\" > /tmp/campanha_baseline.log 2>&1; sleep 8" >/dev/null 2>&1
+  else
+    $WSL "cd $WSL_ROOT; PERCEPTION_MODE=$modo nohup setsid ./scripts/v2_agent.sh > /tmp/campanha_agent.log 2>&1 < /dev/null & disown; for i in \$(seq 1 40); do grep -q 'aguardando tarefas' /tmp/campanha_agent.log 2>/dev/null && break; sleep 3; done; sleep 5; cd $WSL_ROOT && ./scripts/v2_send_task.sh \"$TASK\" >/dev/null 2>&1; for i in \$(seq 1 $((TIMEOUT_MISSAO / 5))); do grep -q '\"event\": \"finished\"\|\"event\": \"error\"' /tmp/campanha_agent.log 2>/dev/null && break; sleep 5; done; sleep 8" >/dev/null 2>&1
+  fi
+  $WSL "grep 'run fechado' /tmp/campanha_rec.log | tail -1 | sed 's/.*run fechado: //'"
+}
+
+log "=== campanha $CAMPANHA | seeds: $SEEDS | condicoes: $CONDS | retomar=$RETOMAR dry=$DRY"
+trap 'log "interrompida; derrubando a pilha"; derrubar_tudo' INT TERM
+for seed in $SEEDS; do
+  # ordem embaralhada por bloco de seed (determinada pela seed: reproduzivel)
+  ordem=$(python -I -X utf8 -c "import random,sys; c=sys.argv[1].split(','); random.Random(int(sys.argv[2])).shuffle(c); print(' '.join(c))" "$CONDS" "$seed")
+  pend=""
+  for cond in $ordem; do
+    if [ "$RETOMAR" = 1 ] && tem_run_valida "$seed" "$cond"; then log "seed $seed $cond: ja tem run valida, pulando"; else pend="$pend $cond"; fi
+  done
+  [ -z "$pend" ] && continue
+  log "--- seed $seed: ordem $pend"
+  [ "$DRY" = 1 ] && continue
+  derrubar_tudo
+  python -I -X utf8 "$ROOT/scripts/lib/yamlset.py" "people.victims.seed=$seed" "people.seed=$seed" >/dev/null
+  subir_isaac "$seed" || { derrubar_tudo; continue; }
+  subir_px4_mavros || { log "ERRO: PX4/MAVROS nao conectaram (seed $seed)"; derrubar_tudo; continue; }
+  for cond in $pend; do
+    esperar_desarme || log "AVISO: drone nao desarmou em 5 min antes de $cond (seed $seed)"
+    res=$(rodar_condicao "$seed" "$cond")
+    log "seed $seed $cond: ${res:-SEM RUN FECHADO (ver /tmp/campanha_*.log no WSL)}"
+  done
+  derrubar_tudo
+done
+log "=== fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/$CAMPANHA --validar"
