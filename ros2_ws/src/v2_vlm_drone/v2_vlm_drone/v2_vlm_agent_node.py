@@ -34,7 +34,10 @@ class V2VlmAgentNode(Node):
         self.declare_parameter("search_timeout_sec", 180.0)
         self.declare_parameter("min_battery_pct", 15.0)
         # Orcamento de tempo da missao (protocolo c01: 600 s de SIMULACAO, base /clock; sem /clock vale
-        # a parede) e teto de parede de seguranca para o caso de /clock congelado.
+        # a parede) e teto de parede de seguranca para o caso de /clock congelado. `search_timeout_sec`
+        # (acima) usa a mesma base. O no roda com use_sim_time:=false e le /clock EXPLICITAMENTE: com
+        # use_sim_time:=true os timers/sleeps do rclpy (setpoints a 20 Hz, esperas) parariam junto com o
+        # clock do Isaac e o teto de parede nunca dispararia (docs/gravacao_runs.md, "Relogio de simulacao").
         self.declare_parameter("mission_deadline_s", 600.0)
         self.declare_parameter("mission_wall_cap_s", 3600.0)
         # Modo de percepcao das tools (protocolo c01): hybrid | yolo_only | vlm_only.
@@ -134,6 +137,7 @@ class V2VlmAgentNode(Node):
                 "yolo_conf": self._tools.yolo_conf,
                 "yolo_confirm_vlm": self._tools.yolo_confirm_vlm,
                 "mission_deadline_s": float(self.get_parameter("mission_deadline_s").value),
+                "search_timeout_sec": float(self.get_parameter("search_timeout_sec").value),
                 "perception_mode": self._tools.perception_mode,
             }
         )

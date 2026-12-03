@@ -144,6 +144,9 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   primeira confirmação verdadeira. O TTD usa o instante do **frame** (`frame_t_wall`/`frame_t_sim`),
   não a chegada do resultado. `config.clock` traz mensagens, regressões e segundos
   congelado. Intervalos de parede usam relógio monotônico. `config.sim_rate` = sim/parede.
+  `config.relogio` = `sim` | `parede` | `indeterminado` (rótulo curto de `tempo_base`);
+  `resultado.t_primeira_deteccao_sim_s` fica sempre à parte (null sem `/clock` confiável).
+  Detalhes e operação em [Relógio de simulação](#relógio-de-simulação-issue-45).
 - **Orçamento**: o agente (`mission_deadline_s`, padrão 600) e o baseline
   (`--deadline-s`, padrão 600) encerram com `timeout_tempo` na base `/clock` quando vivo
   (parede senão), com teto de parede de segurança (`mission_wall_cap_s`/`--wall-cap-s`,
@@ -157,6 +160,66 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   `obst_min_m`/`colisoes` ficam `null` até o guard de obstáculos (RF-20).
 - **YOLO**: `YOLO_CONF` padrão passou a **0,5** (protocolo c01); o limiar efetivo vai em
   `started.yolo_conf` e `manifest.config.yolo_conf`.
+
+## Relógio de simulação (issue #45)
+
+**Por quê.** Com RTX + PX4 em lockstep a simulação anda a ~0,2× do tempo real (issue #44).
+Orçamentos em segundos de parede (`search_timeout_sec` 180 s, `mission_deadline_s` 600 s)
+valeriam ~5× menos tempo simulado e o TTD ficaria em segundos de parede. O Isaac passou a
+publicar `/clock` e todo orçamento/TTD do protocolo é contado em **tempo de simulação**.
+
+**Isaac (`apps/isaac_app/standalone/clock.py`).** `config/sim.yaml: ros2.publish_clock: true`
+cria o grafo `/Graph/ROS_Clock` em `_setup_drone_and_sensors` (padrão da doc/testes do Isaac 6.x):
+
+    OnPlaybackTick ─tick→ ROS2PublishClock ←simulationTime─ IsaacReadSimulationTime
+    ROS2Context ──context─┘
+
+`IsaacReadSimulationTime` lê o tempo da *timeline* (avança `rendering_dt` por frame, o mesmo
+tempo que o PX4 em lockstep vê). Chaves opcionais em `ros2`: `clock_topic` (padrão `clock`),
+`clock_graph_path`, `clock_reset_on_stop` (padrão `true`). Chave ausente = desligado (configs
+antigas não mudam). **Não pare/reinicie a timeline durante uma run:** o tempo volta a 0, o
+recorder vê regressão de `/clock` e a run sai inválida.
+
+**Agente e recorder: `use_sim_time:=false` + leitura explícita de `/clock`.** Escolha
+deliberada: com `use_sim_time:=true` o timer de setpoints e as esperas do rclpy (setpoints OFFBOARD
+a 20 Hz, esperas) param junto com o clock do Isaac — se a simulação pausar ou travar, o agente
+deixa de publicar setpoints e o teto de parede nunca dispara. Em vez disso o nó assina
+`/clock` (`ros_tools._on_clock`, `v2_run_recorder._on_clock`) e usa o valor só para medir
+orçamentos e TTD; timers/esperas continuam em tempo de parede.
+
+- `mission_deadline_s` (padrão 600) e `search_timeout_sec` (padrão 180) contam **segundos
+  simulados** enquanto `/clock` está vivo (recebido nos últimos 5 s de parede) e estava vivo
+  no início da missão/busca; senão, **parede** (fallback declarado). O motivo do aborto diz a
+  base (`180s simulacao` | `180s parede`).
+- `mission_wall_cap_s` (3600 s) segue como teto de parede para `/clock` congelado (publicando
+  um valor parado); o recorder marca `/clock` congelado (> 10 s) ou regressivo como run
+  inválida.
+- `scripts/v2_agent.sh` e `scripts/v2_recorder.sh` imprimem na partida se `/clock` está ativo
+  (`v2_print_clock_status`; informativo, nunca aborta — a descoberta DDS pode levar > 4 s).
+- As esperas de acomodação (`settle_sec` nas varreduras) e timeouts de serviço MAVROS continuam
+  em parede: a 0,2× elas valem 5× menos tempo simulado. Não afetam os orçamentos do protocolo.
+
+**Manifest.**
+
+| Campo | Significado |
+|---|---|
+| `config.relogio` | `sim` (há `/clock` confiável), `parede` (nunca houve `/clock`: fallback declarado) ou `indeterminado` (`/clock` visto mas congelado/regressivo; run inválida) |
+| `resultado.t_missao_sim_s` | duração em tempo simulado (`t1_sim - t0_sim`); `null` sem `/clock` confiável |
+| `resultado.t_missao_parede_s` | duração de parede (relógio monotônico); sempre presente |
+| `resultado.t_missao_s` | duração **na base de `relogio`** (a que decide o orçamento de 600 s) |
+| `resultado.t_primeira_deteccao_sim_s` | TTD da 1ª confirmação elegível em tempo simulado (instante do *frame*, `frame_t_sim`); `null` sem `/clock` |
+| `resultado.t_primeira_deteccao_s` | idem, na base de `relogio` |
+| `resultado.t_primeira_deteccao_parede_s` | idem, em parede |
+| `config.sim_rate` | taxa média sim/parede da run = `t_missao_sim_s / t_missao_parede_s`; `null` sem `/clock` |
+
+Run com `relogio=parede` é válida (o fallback é legítimo), mas **não comparável** a runs
+`relogio=sim` no orçamento/TTD: o `agregar_runs.py` deve separar as bases.
+
+**Validação ao vivo (pendente de GPU).** Isaac com `publish_clock: true` e, no WSL:
+`ros2 topic hz /clock` (~ taxa de render do app), `ros2 topic echo --once /clock`
+(`sec` crescente, sem regressão); em seguida uma run curta e conferir no `manifest.json`
+`config.relogio: "sim"`, `t_missao_sim_s` ≈ `sim_rate × t_missao_parede_s` e que o app e o
+`[rate]` do log concordam com `sim_rate`. Testes puros: `tests/test_clock_sim.py`.
 
 ## Limitações conhecidas
 

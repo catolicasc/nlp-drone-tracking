@@ -28,5 +28,9 @@ echo "    Status:     /v2/status"
 echo "    Model:      ${LVLM_MODEL:-gpt-4o-mini}"
 echo "    Percepção:  ${PERCEPTION_MODE:-hybrid} (hybrid | yolo_only | vlm_only; ou -p perception_mode:=...)"
 v2_print_ros_network
+v2_print_clock_status
 
+# use_sim_time:=false de proposito: o /clock e lido EXPLICITAMENTE (ros_tools.py) para os orcamentos
+# (mission_deadline_s, search_timeout_sec). Com use_sim_time:=true os timers/sleeps do rclpy (setpoints
+# a 20 Hz) parariam junto com o clock do Isaac e o teto de parede nunca dispararia.
 exec ros2 run v2_vlm_drone v2_vlm_agent --ros-args -p use_sim_time:=false "$@"

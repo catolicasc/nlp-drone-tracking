@@ -20,7 +20,7 @@ from v2_vlm_drone.memory import V2Memory  # noqa: E402
 from v2_vlm_drone.v2_vlm_agent_node import V2VlmAgentNode  # noqa: E402
 
 PARAMS = {"max_steps": 25, "min_alt_m": 0.5, "max_alt_m": 10.0, "max_radius_m": 15.0,
-          "mission_deadline_s": 600.0, "mission_wall_cap_s": 3600.0}
+          "mission_deadline_s": 600.0, "mission_wall_cap_s": 3600.0, "search_timeout_sec": 180.0}
 
 
 def chamada(nome, **args):

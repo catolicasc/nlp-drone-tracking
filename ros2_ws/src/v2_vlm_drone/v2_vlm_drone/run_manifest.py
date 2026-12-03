@@ -223,6 +223,14 @@ def extrair_confirmacoes(
 
 
 # ---------------------------------------------------------------- relogios
+def relogio_do_manifest(base_t: str) -> str:
+    """Relogio da run para o manifest: `sim` (orcamento/TTD em tempo de simulacao via /clock), `parede`
+    (nunca houve /clock: fallback declarado) ou `indeterminado` (houve /clock mas nao e confiavel)."""
+    if base_t == "simulacao(/clock)":
+        return "sim"
+    return "indeterminado" if base_t == "indeterminado" else "parede"
+
+
 def avaliar_clock(
     clock: dict[str, Any] | None, t0_sim: float | None, t1_sim: float | None
 ) -> tuple[str, str]:
@@ -343,6 +351,7 @@ def build_manifest(
     t_missao_sim = round(t1_sim - t0_sim, 2) if usa_sim else None
     sim_rate = round((t1_sim - t0_sim) / max(dur_parede, 1e-6), 3) if usa_sim else None
     t_missao = t_missao_sim if usa_sim else (None if base_t == "indeterminado" else t_missao_parede)
+    relogio = relogio_do_manifest(base_t)
 
     # ---- confirmacoes e classificacao espacial
     pessoas = pessoas_do_ground_truth(ground_truth)
@@ -423,6 +432,12 @@ def build_manifest(
     # AGL minima so faz sentido em voo: ignora leituras antes da decolagem (<0.3 m) e valores nao finitos
     agl_voo = [v for v in agl if v >= 0.3]
 
+    def _t_sim_det(c: dict[str, Any]) -> float | None:
+        """Tempo de simulacao desde o inicio da run (None sem /clock confiavel, independente da base escolhida)."""
+        if not usa_sim or t0_sim is None or not isinstance(c.get("t_sim"), (int, float)):
+            return None
+        return round(c["t_sim"] - t0_sim, 2)
+
     def _t_det(c: dict[str, Any]) -> float | None:
         if usa_sim:
             return round(c["t_sim"] - t0_sim, 2) if isinstance(c.get("t_sim"), (int, float)) and t0_sim is not None else None
@@ -457,6 +472,7 @@ def build_manifest(
             "perception_mode": perception_mode,
             "orcamento_s": orcamento_s,
             "sim_rate": sim_rate,
+            "relogio": relogio,
             "tempo_base": base_t,
             "clock": {**(clock or {}), "problema": problema_clock},
         },
@@ -469,6 +485,7 @@ def build_manifest(
             "passos": passos,
             "t_primeira_deteccao_s": _t_det(primeira) if primeira else None,
             "t_primeira_verdadeira_s": _t_det(primeira_tp) if primeira_tp else None,
+            "t_primeira_deteccao_sim_s": _t_sim_det(primeira) if primeira else None,
             "t_primeira_deteccao_parede_s": round(primeira["t_wall"] - t0_wall, 2) if primeira else None,
             "t_missao_s": t_missao,
             "t_missao_sim_s": t_missao_sim,

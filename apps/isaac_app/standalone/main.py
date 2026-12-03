@@ -83,6 +83,7 @@ from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics
 
 from config_loader import load_config, resolve_usd_path
+from clock import setup_clock
 from sensors import setup_sensors
 from sensors_obstacle import setup_lidar, setup_range_down
 from spawn import PegasusQuadrotorSpec, PersonSpawnSpec, spawn_pegasus_quadrotor, spawn_people
@@ -582,6 +583,7 @@ class OracleVisionApp:
         self._apply_drone_visual(drones_cfg[0] if drones_cfg else {}, spec.stage_prefix)
         self.config["_project_root"] = str(self.project_root)  # p/ visual_usd relativo
         setup_sensors(self.config, "/World/quadrotor")
+        setup_clock(self.config)  # /clock = tempo de simulacao (issue #45)
         setup_lidar(self.config, "/World/quadrotor")
         self._range_down = setup_range_down(self.config, "/World/quadrotor")
         self._light = self._ensure_drone_light("/World/quadrotor")

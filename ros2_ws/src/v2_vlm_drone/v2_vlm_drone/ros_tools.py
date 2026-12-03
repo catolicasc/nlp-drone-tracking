@@ -64,6 +64,8 @@ class V2RosTools:
     _mission_t0_sim: float | None = None
     _mission_deadline_s: float | None = None
     _mission_wall_cap_s: float = 3600.0
+    # (t0 monotonico, t0 de simulacao ou None) da busca em curso; ver `_mark_search`
+    _search_mark: tuple[float, float | None] | None = None
     _have_pose = False
     _yolo_conf: float = YOLO_CONF_C01
     # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
@@ -215,6 +217,22 @@ class V2RosTools:
         if wall > self._mission_wall_cap_s:
             return True, f"teto de parede excedido ({wall:.0f}s > {self._mission_wall_cap_s:.0f}s; clock de simulacao parado?)"
         return False, ""
+
+    def _mark_search(self) -> float:
+        """Inicio de uma busca/varredura: devolve o t0 monotonico (o que `_safety_status` recebe) e guarda
+        o t0 de simulacao para que `search_timeout_sec` conte na MESMA base do orcamento da missao."""
+        t0 = time.monotonic()
+        self._search_mark = (t0, float(self._sim_now) if self._sim_clock_live() else None)
+        return t0
+
+    def _search_elapsed(self, search_started_monotonic: float) -> tuple[float, str]:
+        """(segundos desde o inicio da busca, base): simulacao se havia /clock no inicio E ainda esta
+        vivo; senao parede. Um /clock que para volta a contar parede (nunca congela o timeout); um /clock
+        publicando valor congelado e pego pelo teto de parede da missao (`deadline_exceeded`)."""
+        mark = self._search_mark
+        if mark is not None and mark[0] == search_started_monotonic and mark[1] is not None and self._sim_clock_live():
+            return float(self._sim_now) - mark[1], "simulacao"
+        return time.monotonic() - search_started_monotonic, "parede"
 
     @property
     def target_found(self) -> bool:
@@ -726,7 +744,7 @@ class V2RosTools:
         confirm_vlm = None if confirm_vlm is None else bool(confirm_vlm)
         total_steps = max(1, int(round((360.0 / step_deg) * sweeps)))
         observations: list[dict[str, Any]] = []
-        t0_scan = time.monotonic()
+        t0_scan = self._mark_search()
 
         def _interrompido(motivo: str) -> str:
             ult = observations[-1] if observations else {}
@@ -825,9 +843,9 @@ class V2RosTools:
         estourou, motivo_prazo = self.deadline_exceeded()
         if estourou:
             return False, f"timeout_tempo: {motivo_prazo}", "tempo"
-        elapsed = agora - search_started_monotonic
+        elapsed, base_busca = self._search_elapsed(search_started_monotonic)
         if elapsed > self._search_timeout_sec:
-            return False, f"tempo máximo de busca excedido ({self._search_timeout_sec:.0f}s)", "tempo"
+            return False, f"tempo máximo de busca excedido ({self._search_timeout_sec:.0f}s {base_busca})", "tempo"
         if (
             self._last_battery_pct is not None
             and self._last_battery_pct < self._min_battery_pct
@@ -905,7 +923,7 @@ class V2RosTools:
         confirm_vlm = None if confirm_vlm is None else bool(confirm_vlm)
         max_steps = max(1, int(round((360.0 / step_deg) * sweeps)))
 
-        t0 = time.monotonic()
+        t0 = self._mark_search()
         observations: list[dict[str, Any]] = []
         candidates_checked = 0
 

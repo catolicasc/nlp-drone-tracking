@@ -129,3 +129,14 @@ v2_print_ros_network() {
     echo "    FASTRTPS_DEFAULT_PROFILES_FILE=${FASTRTPS_DEFAULT_PROFILES_FILE}"
   fi
 }
+
+# Informa (sem falhar) se o Isaac esta publicando /clock: com /clock o agente/recorder contam orcamentos
+# e TTD em tempo de SIMULACAO (manifest relogio=sim); sem ele, em parede (relogio=parede).
+# NAO usamos use_sim_time:=true: os timers/sleeps do rclpy parariam com o clock do Isaac.
+v2_print_clock_status() {
+  if timeout 4 ros2 topic echo --once /clock >/dev/null 2>&1; then
+    echo "    Relógio:    /clock ativo -> tempo de SIMULAÇÃO (orçamentos e TTD em segundos simulados)"
+  else
+    echo "    Relógio:    /clock não visto em 4 s -> tempo de PAREDE (fallback; suba o Isaac com ros2.publish_clock: true)"
+  fi
+}

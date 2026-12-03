@@ -45,6 +45,10 @@ drones:
 ros2:
   enabled: true
   domain_id: 0
+  # Publica o tempo de simulacao (timeline) em /clock. O agente/recorder usam /clock como base
+  # dos orcamentos (600 s simulados) e do TTD; sem ele caem para tempo de parede (manifest
+  # `relogio: parede`). Ver docs/gravacao_runs.md, secao "Relogio de simulacao".
+  publish_clock: true
 
 px4:
   enabled: true

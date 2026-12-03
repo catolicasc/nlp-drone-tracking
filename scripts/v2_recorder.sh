@@ -33,7 +33,9 @@ ls "$GT_DIR"/ground_truth_*_"${SEED}".json >/dev/null 2>&1 || {
 
 echo "==> v2_run_recorder: campanha=$CAMPANHA seed=$SEED condicao=$CONDICAO"
 echo "    runs em $PROJECT_ROOT/runs/$CAMPANHA"
+v2_print_clock_status
 cd "$PROJECT_ROOT"
 export V2_PROJECT_ROOT="$PROJECT_ROOT"
+# use_sim_time:=false: /clock e lido explicitamente (t_missao_sim_s, sim_rate); ver docs/gravacao_runs.md.
 exec ros2 run v2_vlm_drone v2_run_recorder --ros-args -p use_sim_time:=false \
   -p "campanha:=$CAMPANHA" -p "seed:=$SEED" -p "condicao:=$CONDICAO" "$@"
