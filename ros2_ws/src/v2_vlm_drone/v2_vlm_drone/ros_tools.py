@@ -56,8 +56,10 @@ class V2RosTools:
         pre_setpoints_sec: float,
         search_timeout_sec: float = 180.0,
         min_battery_pct: float = 15.0,
+        perception_mode: str = "hybrid",
     ) -> None:
         self._node = node
+        self._perception_mode = self.normalize_perception_mode(perception_mode)
         self._memory = memory
         self._vlm = vlm
         self._min_alt_m = float(min_alt_m)
@@ -293,6 +295,7 @@ class V2RosTools:
             "battery_pct": round(self._last_battery_pct, 1) if self._last_battery_pct is not None else None,
             "target_found": bool(self._memory.target_found),
             "target_description": self._memory.target_description or None,
+            "perception_mode": self._perception_mode,
             "setpoint": {
                 "x": round(self._cmd_x, 3),
                 "y": round(self._cmd_y, 3),
@@ -349,6 +352,80 @@ class V2RosTools:
         parsed = self._parse_person_detection(str(result.get("answer", "")))
         return {"ok": True, **parsed, "raw_answer": result.get("answer", "")}
 
+    # ---- passo de percepcao (perception_mode) -------------------------------
+
+    PERCEPTION_MODES = ("hybrid", "yolo_only", "vlm_only")
+
+    @classmethod
+    def normalize_perception_mode(cls, mode: str | None) -> str:
+        m = (mode or "hybrid").strip().lower().replace("-", "_")
+        if m in ("hibrido", "híbrido", "hybrid"):
+            return "hybrid"
+        if m not in cls.PERCEPTION_MODES:
+            raise ValueError(f"perception_mode invalido: {mode!r} (use hybrid | yolo_only | vlm_only)")
+        return m
+
+    @property
+    def perception_mode(self) -> str:
+        return self._perception_mode
+
+    def _perceive_person(self, target_description: str = "", *, confirm_vlm: bool | None = None) -> dict[str, Any]:
+        """Um passo de percepcao no frame atual, conforme `perception_mode`.
+
+        hybrid    : YOLO em todo frame; se houver candidato e confirm_vlm, o VLM
+                    confirma contra a descricao do alvo (comportamento original).
+        yolo_only : so YOLO; found = deteccao com conf >= YOLO_CONF; o VLM nunca
+                    e chamado (confirm_vlm ignorado).
+        vlm_only  : YOLO desligado; o VLM julga todo frame contra a descricao.
+
+        Retorna sempre: ok, found, backend, confidence, description, vlm_confirmed;
+        e `yolo`/`vlm` com os resultados brutos quando existirem. Em erro: ok=False.
+        """
+        mode = self._perception_mode
+        out: dict[str, Any] = {"ok": True, "found": False, "backend": mode, "vlm_confirmed": False}
+
+        if mode == "vlm_only":
+            vlm = self._vlm_person_confirmation(target_description)
+            if not vlm.get("ok"):
+                return {**vlm, "backend": mode}
+            out.update(
+                vlm=vlm,
+                found=bool(vlm.get("found")),
+                vlm_confirmed=bool(vlm.get("found")),
+                confidence=vlm.get("confidence", "unknown"),
+                description=vlm.get("description", ""),
+            )
+            return out
+
+        yolo = self._run_yolo_detection()
+        if not yolo.get("ok"):
+            return {**yolo, "backend": mode}
+        out["yolo"] = yolo
+        if not yolo.get("found"):
+            return out
+
+        use_vlm = mode == "hybrid" and (self._yolo_confirm_vlm if confirm_vlm is None else bool(confirm_vlm))
+        if use_vlm:
+            vlm = self._vlm_person_confirmation(target_description)
+            out.update(
+                vlm=vlm,
+                backend="hybrid",
+                found=bool(vlm.get("ok") and vlm.get("found")),
+                vlm_confirmed=bool(vlm.get("ok") and vlm.get("found")),
+                confidence=vlm.get("confidence", "unknown"),
+                description=vlm.get("description", ""),
+            )
+            return out
+
+        best = yolo.get("best") or {}
+        out.update(
+            backend="yolo_only" if mode == "yolo_only" else "hybrid_sem_confirmacao",
+            found=True,
+            confidence="high" if float(best.get("confidence", 0)) >= 0.7 else "medium",
+            description=f"YOLO detectou {yolo.get('count', 0)} pessoa(s)",
+        )
+        return out
+
     def _maybe_save_evidence(self, metadata: dict[str, Any], *, label: str) -> dict[str, str] | None:
         if not self._yolo_save_evidence or self._last_image is None:
             return None
@@ -389,34 +466,15 @@ class V2RosTools:
         return json.dumps(self._inspect_image(question), ensure_ascii=False)
 
     def detect_person_in_frame(self, args: dict[str, Any]) -> str:
-        confirm_vlm = bool(args.get("confirm_vlm", self._yolo_confirm_vlm))
-        yolo = self._run_yolo_detection()
-        if not yolo.get("ok"):
-            return json.dumps(yolo, ensure_ascii=False)
+        confirm_vlm = args.get("confirm_vlm")
+        perceived = self._perceive_person(
+            self._memory.target_description or "",
+            confirm_vlm=None if confirm_vlm is None else bool(confirm_vlm),
+        )
+        if not perceived.get("ok"):
+            return json.dumps(perceived, ensure_ascii=False)
 
-        payload: dict[str, Any] = {
-            "ok": True,
-            "found": bool(yolo.get("found")),
-            "yolo": yolo,
-            **self._pose_metadata(),
-        }
-        if not yolo.get("found"):
-            payload["vlm_confirmed"] = False
-            return json.dumps(payload, ensure_ascii=False)
-
-        if confirm_vlm:
-            vlm = self._vlm_person_confirmation()
-            payload["vlm"] = vlm
-            payload["vlm_confirmed"] = bool(vlm.get("ok") and vlm.get("found"))
-            payload["found"] = bool(payload["vlm_confirmed"])
-            payload["confidence"] = vlm.get("confidence", "unknown")
-            payload["description"] = vlm.get("description", "")
-        else:
-            best = yolo.get("best") or {}
-            payload["vlm_confirmed"] = False
-            payload["confidence"] = "high" if float(best.get("confidence", 0)) >= 0.7 else "medium"
-            payload["description"] = f"YOLO detectou {yolo.get('count', 0)} pessoa(s)"
-
+        payload: dict[str, Any] = {**perceived, **self._pose_metadata()}
         if payload["found"]:
             evidence = self._maybe_save_evidence({**payload, "event": "person_found"}, label="person_found")
             if evidence:
@@ -463,7 +521,8 @@ class V2RosTools:
         step_deg = clamp(float(args.get("step_deg", 45.0)), 15.0, 120.0)
         settle_sec = clamp(float(args.get("settle_sec", 1.0)), 0.2, 5.0)
         stop_on_found = bool(args.get("stop_on_found", True))
-        confirm_vlm = bool(args.get("confirm_vlm", self._yolo_confirm_vlm))
+        confirm_vlm = args.get("confirm_vlm")
+        confirm_vlm = None if confirm_vlm is None else bool(confirm_vlm)
         total_steps = max(1, int(round((360.0 / step_deg) * sweeps)))
         observations: list[dict[str, Any]] = []
 
@@ -473,32 +532,17 @@ class V2RosTools:
                 self._stream_setpoints = True
                 self._wait(settle_sec)
 
-            yolo = self._run_yolo_detection()
-            if not yolo.get("ok"):
-                observations.append({"step": idx + 1, "ok": False, "error": yolo.get("error")})
+            perceived = self._perceive_person(self._memory.target_description or "", confirm_vlm=confirm_vlm)
+            if not perceived.get("ok"):
+                observations.append({"step": idx + 1, "ok": False, "error": perceived.get("error")})
                 continue
 
             observation: dict[str, Any] = {
                 "step": idx + 1,
                 "yaw_deg": round(math.degrees(self._cmd_yaw), 1),
-                "found": False,
-                "yolo": yolo,
+                **perceived,
                 **self._pose_metadata(),
             }
-
-            if yolo.get("found"):
-                if confirm_vlm:
-                    vlm = self._vlm_person_confirmation()
-                    observation["vlm"] = vlm
-                    observation["found"] = bool(vlm.get("ok") and vlm.get("found"))
-                    observation["confidence"] = vlm.get("confidence", "unknown")
-                    observation["description"] = vlm.get("description", "")
-                else:
-                    best = yolo.get("best") or {}
-                    observation["found"] = True
-                    observation["confidence"] = "high" if float(best.get("confidence", 0)) >= 0.7 else "medium"
-                    observation["description"] = f"YOLO detectou {yolo.get('count', 0)} pessoa(s)"
-                    observation["vlm_confirmed"] = False
 
             observations.append(observation)
             if observation.get("found"):
@@ -520,7 +564,7 @@ class V2RosTools:
             {
                 "ok": True,
                 "found": bool(found_items),
-                "backend": "yolo+vlm" if confirm_vlm else "yolo",
+                "backend": self._perception_mode,
                 "first_match": found_items[0] if found_items else None,
                 "observations": observations,
                 "steps_completed": len(observations),
@@ -589,7 +633,8 @@ class V2RosTools:
         sweeps = int(clamp(float(args.get("sweeps", 3)), 1.0, 6.0))
         step_deg = clamp(float(args.get("step_deg", 45.0)), 15.0, 120.0)
         settle_sec = clamp(float(args.get("settle_sec", 1.0)), 0.2, 5.0)
-        confirm_vlm = bool(args.get("confirm_vlm", self._yolo_confirm_vlm))
+        confirm_vlm = args.get("confirm_vlm")
+        confirm_vlm = None if confirm_vlm is None else bool(confirm_vlm)
         max_steps = max(1, int(round((360.0 / step_deg) * sweeps)))
 
         t0 = time.monotonic()
@@ -622,30 +667,19 @@ class V2RosTools:
                 self._stream_setpoints = True
                 self._wait(settle_sec)
 
-            yolo = self._run_yolo_detection()
-            if not yolo.get("ok"):
-                observations.append({"step": idx + 1, "ok": False, "error": yolo.get("error")})
+            perceived = self._perceive_person(description, confirm_vlm=confirm_vlm)
+            if not perceived.get("ok"):
+                observations.append({"step": idx + 1, "ok": False, "error": perceived.get("error")})
                 continue
+            if (perceived.get("yolo") or {}).get("found") or (self._perception_mode == "vlm_only" and perceived.get("vlm")):
+                candidates_checked += 1
 
             observation: dict[str, Any] = {
                 "step": idx + 1,
                 "yaw_deg": round(math.degrees(self._cmd_yaw), 1),
-                "found": False,
-                "yolo": yolo,
+                **perceived,
                 **self._pose_metadata(),
             }
-
-            if yolo.get("found"):
-                candidates_checked += 1
-                if confirm_vlm:
-                    vlm = self._vlm_person_confirmation(description)
-                    observation["vlm"] = vlm
-                    observation["found"] = bool(vlm.get("ok") and vlm.get("found"))
-                    observation["confidence"] = vlm.get("confidence", "unknown")
-                    observation["description"] = vlm.get("description", "")
-                else:
-                    observation["found"] = True
-                    observation["confidence"] = "yolo-only"
 
             observations.append(observation)
 

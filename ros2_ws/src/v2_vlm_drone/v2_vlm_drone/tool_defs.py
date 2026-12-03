@@ -19,6 +19,7 @@ Regras de segurança:
 - land é sempre permitido.
 - Para tarefas visuais simples, use inspect_camera.
 - Para detectar pessoa no frame atual, use detect_person_in_frame (YOLO local + confirmação VLM opcional).
+- O modo de percepção (hybrid | yolo_only | vlm_only) é fixado pelo operador; confirm_vlm só tem efeito em hybrid.
 - Para procurar pessoas girando o drone, use scan_for_people depois de decolar.
 - Termine toda tarefa com complete_task.
 

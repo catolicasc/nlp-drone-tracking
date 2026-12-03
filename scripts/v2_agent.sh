@@ -26,6 +26,7 @@ echo "==> Oracle Vision V2: agente VLM-only"
 echo "    Task topic: /v2/task"
 echo "    Status:     /v2/status"
 echo "    Model:      ${LVLM_MODEL:-gpt-4o-mini}"
+echo "    Percepção:  ${PERCEPTION_MODE:-hybrid} (hybrid | yolo_only | vlm_only; ou -p perception_mode:=...)"
 v2_print_ros_network
 
 exec ros2 run v2_vlm_drone v2_vlm_agent --ros-args -p use_sim_time:=false "$@"

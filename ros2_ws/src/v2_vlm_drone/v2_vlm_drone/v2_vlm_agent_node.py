@@ -32,6 +32,8 @@ class V2VlmAgentNode(Node):
         self.declare_parameter("pre_setpoints_sec", 5.0)
         self.declare_parameter("search_timeout_sec", 180.0)
         self.declare_parameter("min_battery_pct", 15.0)
+        # Modo de percepcao das tools (protocolo c01): hybrid | yolo_only | vlm_only.
+        self.declare_parameter("perception_mode", os.environ.get("PERCEPTION_MODE", "hybrid"))
 
         try:
             self._vlm = VlmClient.from_env()
@@ -56,6 +58,7 @@ class V2VlmAgentNode(Node):
             pre_setpoints_sec=self.get_parameter("pre_setpoints_sec").value,
             search_timeout_sec=self.get_parameter("search_timeout_sec").value,
             min_battery_pct=self.get_parameter("min_battery_pct").value,
+            perception_mode=str(self.get_parameter("perception_mode").value),
         )
 
         self._lock = threading.Lock()
@@ -68,7 +71,7 @@ class V2VlmAgentNode(Node):
             self._on_task,
             10,
         )
-        self._publish_status({"event": "ready", "model": self._vlm.model, "api_base": self._vlm.api_base})
+        self._publish_status({"event": "ready", "model": self._vlm.model, "api_base": self._vlm.api_base, "perception_mode": self._tools.perception_mode})
         self.get_logger().info("V2 VLM agent aguardando tarefas em /v2/task")
 
     def _publish_status(self, payload: dict[str, Any]) -> None:
@@ -116,7 +119,7 @@ class V2VlmAgentNode(Node):
                     "max_radius_m": float(self.get_parameter("max_radius_m").value),
                 },
                 "yolo_model": os.environ.get("YOLO_MODEL", "yolov8n.pt"),
-                "perception_mode": os.environ.get("PERCEPTION_MODE", "hybrid"),
+                "perception_mode": self._tools.perception_mode,
             }
         )
         self._vlm.calls = 0

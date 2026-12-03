@@ -53,3 +53,17 @@ Cada missão do agente vira um diretório com evidência persistida, no schema d
   anterior como `erro`.
 - O recorder encerrado (Ctrl-C) com run aberto grava manifest parcial com
   `valida=false`.
+
+## Modo de percepção (`perception_mode`, issue #2)
+
+Parâmetro ROS do `v2_vlm_agent` (ou env `PERCEPTION_MODE`), fixado pelo
+operador por execução e registrado em `started`/`manifest.config.perception_mode`:
+
+| Modo | `detect_person_in_frame` / `scan_for_people` / `search_for_target` | Chamadas ao VLM |
+| --- | --- | --- |
+| `hybrid` (padrão) | YOLO em todo frame; com candidato, VLM confirma contra a descrição do alvo (`confirm_vlm` pode desligar por chamada) | só nos candidatos |
+| `yolo_only` | YOLO em todo frame; `found` = detecção com conf ≥ `YOLO_CONF`; VLM nunca é chamado | 0 |
+| `vlm_only` | YOLO desligado; VLM julga todo frame contra a descrição | 1 por frame |
+
+Implementação: `V2RosTools._perceive_person` (`ros_tools.py`); testes em
+`tests/test_perception_mode.py`. Exemplo: `./scripts/v2_agent.sh -p perception_mode:=vlm_only`.
