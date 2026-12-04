@@ -337,9 +337,11 @@ class VlmClient:
         return redigir_segredos(_TOKEN.sub(_por_prefixo, texto))
 
     def credencial_configurada(self, valor: str) -> bool:
-        """`valor` e (ou contem inteira) uma chave de API configurada em algum backend do pool? Comparacao exata/por contido, sem
-        heuristica de aparencia: e o que impede um digest local de ser, na verdade, uma credencial (#122, rodada 3)."""
-        return any(k and (valor == k or valor in k) for b in self._backends for k in b.api_keys)
+        """`valor` tem relacao de contencao com uma chave de API configurada em algum backend do pool, em QUALQUER dos dois sentidos:
+        igual, contido na chave (`valor in k`) OU contendo a chave inteira (`k in valor`), de qualquer comprimento, inclusive chave curta.
+        Sem heuristica de aparencia: e o que impede um digest local de ser, na verdade, uma credencial (#122, rodadas 3 e 4). Na duvida
+        entre redigir a toa e vazar, redige: um `[chave]` a mais custa uma linha de evidencia; um vazamento custa a chave."""
+        return any(k and (k in valor or valor in k) for b in self._backends for k in b.api_keys)
 
     def redigir_valores(self, valor: Any, preservar: frozenset[str] = frozenset(),
                         caminhos_preservados: frozenset[tuple[str, ...]] = frozenset(),
@@ -350,7 +352,7 @@ class VlmClient:
         valor string no CAMINHO exato (tupla de chaves a partir de `valor`; listas nao entram no caminho), nunca pelo
         nome da chave: `CAMINHOS_DETECTOR_LOCAL` (#117). `caminhos_digest` (#122, rodada 3) e a excecao ESTREITA do digest local:
         no caminho exato o valor so sai intacto se for um digest valido (`digest_local_valido`: 64 hexadecimais) E nao for uma
-        credencial configurada; qualquer outra coisa nesse campo (string fora do formato, credencial igual ao digest, nao string)
+        credencial configurada; qualquer outra coisa nesse campo (string fora do formato, credencial igual, contida no digest ou que o contenha, nao string)
         vira `[chave]`."""
 
         def _digest(x: Any, atual: tuple[str, ...]) -> Any:

@@ -930,6 +930,13 @@ def test_redigir_valores_caminhos_digest_so_preserva_digest_valido_que_nao_e_cre
         assert igual.credencial_configurada(digest) is True
         assert igual.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": "[chave]"}}
     assert c.credencial_configurada(digest) is False
+    # colisao INVERSA (rodada 4): credencial configurada CONTIDA no digest, de qualquer tamanho, inclusive 1 e 2 caracteres
+    for tam in (32, 6, 2, 1):
+        contida = VlmClient(VlmConfig(api_base="http://x/v1", api_key="chave-primaria-0001", model="m", api_keys_extra=(digest[5:5 + tam],)))
+        assert contida.credencial_configurada(digest) is True, tam
+        assert contida.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": "[chave]"}}, tam
+    # e uma chave que NAO tem relacao de contencao com o digest nao o redige
+    assert VlmClient(VlmConfig(api_base="http://x/v1", api_key="zk-sem-relacao", model="m")).credencial_configurada(digest) is False
     # nao string no campo: so a redacao comum dos strings internos
     assert c.redigir_valores({"pool": {"corpo_sha256": {"x": digest}}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": {"x": "[chave]"}}}
 

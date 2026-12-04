@@ -742,6 +742,56 @@ def test_credencial_configurada_que_contem_o_digest_tambem_sai_chave():
     assert node.eventos[0]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
 
 
+# ------------------------------------------------------------ #122 (rodada 4): credencial CONTIDA no digest (o sentido inverso da rodada 3)
+class _VlmComCredencialContidaNoDigest(_VlmRealComPool):
+    """Cliente REAL cuja credencial do primario e um TRECHO do `corpo_sha256` que o proprio `describe()` calcula (o digest nao depende das chaves,
+    entao o calculo previo vale para o cliente final): o caso que a rodada 3 deixava passar inteiro no topico, no log e nos dois pools."""
+
+    def __init__(self, tamanho, roteiro, inicio=7):
+        digest_primario = _VlmRealComPool(["chave-provisoria-do-teste-001"], []).describe()[0]["corpo_sha256"]
+        chave = digest_primario[inicio:inicio + tamanho]
+        assert len(chave) == tamanho and chave in digest_primario
+        super().__init__([chave], roteiro)
+        self.digest_primario, self.chave = digest_primario, chave
+
+
+@pytest.mark.parametrize("tamanho", [32, 6, 2, 1])
+def test_credencial_contida_no_digest_sai_chave_no_topico_no_log_e_nos_dois_pools_do_manifest(tamanho):
+    vlm = _VlmComCredencialContidaNoDigest(tamanho, [chamada("complete_task", summary="ok", success=True)])
+    descritos = {b["nome"]: b["corpo_sha256"] for b in vlm.describe()}
+    assert vlm.chave in descritos["primary"]                              # a contencao e REAL, calculada pelo cliente, nao injetada
+    # o digest de um backend sai `[chave]` se alguma credencial do pool esta contida nele; so os que nao a contem seguem intactos
+    esperado = {nome: ("[chave]" if vlm.chave in d else d) for nome, d in descritos.items()}
+    assert esperado["primary"] == "[chave]"
+    node = _no(vlm, ToolsFalsas())
+    linhas = _logs(node)
+    node._run_task("procure pessoas")
+    started = node.eventos[0]
+    assert started["event"] == "started"
+    m = _manifest(node.eventos)
+    for onde, pool in (("topico started.vlm_pool", started["vlm_pool"]), ("topico started.amostragem.vlm_pool", started["amostragem"]["vlm_pool"]),
+                       ("manifest config.vlm_pool", m["config"]["vlm_pool"]),
+                       ("manifest config.amostragem.vlm_pool", m["config"]["amostragem"]["vlm_pool"])):
+        assert {b["nome"]: b["corpo_sha256"] for b in pool} == esperado, onde
+    publicado, log = json.dumps(node.eventos), chr(10).join(linhas)
+    for nome, d in descritos.items():
+        if esperado[nome] == "[chave]":
+            assert d not in publicado and d not in log and d not in json.dumps(m), nome
+    if tamanho >= 6:                                                      # chave de 1-2 caracteres aparece em qualquer texto; a de 6+ nao
+        assert vlm.chave not in publicado and vlm.chave not in log and vlm.chave not in json.dumps(m)
+
+
+@pytest.mark.parametrize("tamanho", [32, 6, 2, 1])
+def test_credencial_contida_no_digest_inserido_direto_no_campo_tambem_sai_chave(tamanho):
+    """Mesmo caso sem passar por `describe()`: o digest inserido DIRETO em `started`, com o redator real do cliente."""
+    digest = "0123456789abcdef" * 4
+    node = _no(VlmFalsoComChaves([digest[9:9 + tamanho]], []), ToolsFalsas())
+    node._publish_status({"event": "started", "vlm_pool": [{"nome": "primary", "corpo_sha256": digest}],
+                          "amostragem": {"vlm_pool": [{"nome": "primary", "corpo_sha256": digest}]}})
+    inicio = node.eventos[0]
+    assert inicio["vlm_pool"][0]["corpo_sha256"] == inicio["amostragem"]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
+
+
 def test_api_base_model_model_corpo_e_extra_body_chaves_seguem_redigidos_e_o_digest_so_passa_em_ready_e_started():
     """Nao regride a rodada 2: nada alem do digest ganhou excecao, e `finished`/`mission_stats`/`tool_result` redigem o digest."""
     digest = "0123456789abcdef" * 4
