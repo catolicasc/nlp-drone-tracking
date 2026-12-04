@@ -340,8 +340,20 @@ class VlmClient:
         """`valor` tem relacao de contencao com uma chave de API configurada em algum backend do pool, em QUALQUER dos dois sentidos:
         igual, contido na chave (`valor in k`) OU contendo a chave inteira (`k in valor`), de qualquer comprimento, inclusive chave curta.
         Sem heuristica de aparencia: e o que impede um digest local de ser, na verdade, uma credencial (#122, rodadas 3 e 4). Na duvida
-        entre redigir a toa e vazar, redige: um `[chave]` a mais custa uma linha de evidencia; um vazamento custa a chave."""
-        return any(k and (k in valor or valor in k) for b in self._backends for k in b.api_keys)
+        entre redigir a toa e vazar, redige: um `[chave]` a mais custa uma linha de evidencia; um vazamento custa a chave.
+
+        A comparacao e entre CONTEUDOS TEXTUAIS NATIVOS, nos dois lados (#122, rodada 7): `valor` e cada chave passam por `str.__str__`, o metodo da
+        classe nativa, que devolve uma `str` comum com o mesmo conteudo mesmo quando o argumento e subclasse de `str` (`str(k)` ou `f"{k}"` chamariam
+        o `__str__` da subclasse). Depois disso o teste de vazio e o `in` correm sobre `str` nativa: um `__contains__`/`__eq__`/`__str__`/`__bool__`
+        redefinido na chave (ou no valor) nao decide mais o resultado."""
+        nativo = str.__str__
+        v = nativo(valor)
+        for b in self._backends:
+            for k in b.api_keys:
+                kn = nativo(k)
+                if kn and (kn in v or v in kn):
+                    return True
+        return False
 
     def redigir_valores(self, valor: Any, preservar: frozenset[str] = frozenset(),
                         caminhos_preservados: frozenset[tuple[str, ...]] = frozenset(),

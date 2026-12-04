@@ -1054,6 +1054,86 @@ def test_redigir_valores_campo_do_digest_com_subclasse_de_str_vira_chave_mesmo_q
         assert em_lista[1] == {"corpo_sha256": digest if cliente is sem_chave else "[chave]"}, (nome, onde)
 
 
+# ------------------------------------- #122 (rodada 7): a CHAVE configurada tambem pode ser subclasse de `str`; a comparacao e de conteudo nativo
+
+class _StrContainsVerdadeiro(str):
+    """Mente para o outro lado: `in` e `==` sempre verdadeiros, de modo que uma comparacao que dependa dela veria relacao com QUALQUER digest."""
+
+    __hash__ = str.__hash__
+
+    def __contains__(self, item):
+        return True
+
+    def __eq__(self, outro):
+        return True
+
+    def __ne__(self, outro):
+        return False
+
+
+FORMAS_CHAVE_SUBCLASSE = {**FORMAS_SUBCLASSE_STR, "contains_verdadeiro": _StrContainsVerdadeiro}
+
+
+def _clientes_com_chave(chave):
+    """Dois clientes REAIS com `chave` configurada manualmente: no primario (`api_key`) e no fallback (`api_keys` do `VlmBackend`)."""
+    primario = VlmClient(VlmConfig(api_base="http://x/v1", api_key=chave, model="m"))
+    fallback = VlmClient(VlmConfig(
+        api_base="http://x/v1", api_key="chave-primaria-sem-relacao-01", model="m",
+        fallbacks=(VlmBackend(nome="fallback_0", api_base="http://z/v1", api_keys=(chave,), model="glm-4.6v"),)))
+    return {"primario": primario, "fallback": fallback}
+
+
+@pytest.mark.parametrize("nome", sorted(FORMAS_CHAVE_SUBCLASSE))
+def test_credencial_configurada_compara_conteudo_nativo_mesmo_com_chave_subclasse_de_str_no_primario_e_no_fallback(nome):
+    """#122 (rodada 7): com a chave em subclasse de `str` cujo `__contains__`/`__eq__`/`__str__` mentem, o resultado e o da `str` nativa de mesmo
+    conteudo: digest contido na chave, igual a ela ou contendo-a saem `[chave]`; chave sem relacao NAO redige o digest legitimo (a subclasse que
+    diz `in`/`==` sempre verdadeiro nao o redige a toa)."""
+    classe = FORMAS_CHAVE_SUBCLASSE[nome]
+    digest = hash_corpo_fixo(VlmBackend(nome="primary", api_base="http://x/v1", api_keys=("k",), model="m"))
+    caminhos = frozenset({("pool", "corpo_sha256")})
+    casos = (("chave contem o digest", "pre-" + digest + "-pos", True), ("chave igual ao digest", digest, True),
+             ("chave contida no digest (32)", digest[7:39], True), ("chave contida no digest (1)", digest[3:4], True),
+             ("chave sem relacao", "chave-sem-relacao-0001", False))
+    for descricao, texto, esperado in casos:
+        chave = classe(texto)
+        assert type(chave) is not str
+        for onde, cliente in _clientes_com_chave(chave).items():
+            nativo = _clientes_com_chave(texto)[onde]                          # mesmo conteudo, `str` nativa: a referencia
+            assert nativo.credencial_configurada(digest) is esperado, (nome, descricao, onde)
+            assert cliente.credencial_configurada(digest) is esperado, (nome, descricao, onde)
+            saida = cliente.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos)
+            assert saida == {"pool": {"corpo_sha256": "[chave]" if esperado else digest}}, (nome, descricao, onde)
+            assert saida == nativo.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos), (nome, descricao, onde)
+
+
+def test_credencial_configurada_nao_deixa_o_teste_de_vazio_nem_o_valor_subclasse_decidirem_o_resultado():
+    """O teste de vazio da chave tambem corre sobre a `str` nativa (`__bool__`/`__len__` da subclasse nao decidem); e o lado do VALOR tambem e
+    normalizado (a guarda do digest ja recusa subclasse, mas `credencial_configurada` nao depende disso)."""
+    from dataclasses import replace
+
+    class _StrVaziaMente(str):
+        def __bool__(self):
+            return False
+
+        def __len__(self):
+            return 0
+
+    digest = hash_corpo_fixo(VlmBackend(nome="primary", api_base="http://x/v1", api_keys=("k",), model="m"))
+    cliente = VlmClient(VlmConfig(api_base="http://x/v1", api_key="chave-qualquer-0001", model="m"))
+    # o filtro de construcao descarta chave "falsa"; aqui a chave mentirosa e injetada no backend depois dele, so para provar o teste de vazio
+    cliente._backends = [replace(b, api_keys=(_StrVaziaMente(digest[5:37]),)) for b in cliente._backends]
+    assert cliente.credencial_configurada(digest) is True                      # com `if k` da subclasse, seria ignorada e o digest vazaria
+    vazia = [replace(b, api_keys=(_StrVaziaMente(""),)) for b in cliente._backends]
+    cliente._backends = vazia
+    assert cliente.credencial_configurada(digest) is False                     # chave vazia nunca tem relacao com ninguem
+    # lado do valor: subclasse que mente sobre si mesma e comparada pelo conteudo
+    for classe in FORMAS_CHAVE_SUBCLASSE.values():
+        c = VlmClient(VlmConfig(api_base="http://x/v1", api_key=digest[7:39], model="m"))
+        assert c.credencial_configurada(classe(digest)) is True, classe.__name__
+        sem = VlmClient(VlmConfig(api_base="http://x/v1", api_key="chave-sem-relacao-0001", model="m"))
+        assert sem.credencial_configurada(classe(digest)) is False, classe.__name__
+
+
 # ---------------------------------------------------------------- LVLM_EXTRA_BODY nao sobrescreve o modelo (#122)
 
 def test_from_env_recusa_model_no_lvlm_extra_body_com_erro_explicito(env):

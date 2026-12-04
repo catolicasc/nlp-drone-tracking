@@ -16,7 +16,7 @@ pytest.importorskip("rclpy")
 pytest.importorskip("mavros_msgs")
 
 from test_detector_info import detector_exemplo  # noqa: E402
-from test_vlm_client import FORMAS_SUBCLASSE_STR  # noqa: E402
+from test_vlm_client import FORMAS_CHAVE_SUBCLASSE, FORMAS_SUBCLASSE_STR  # noqa: E402
 from v2_vlm_drone import run_manifest as rm  # noqa: E402
 from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM, ERROS_TIPO, TOOL_DESCONHECIDA  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
@@ -963,3 +963,55 @@ def test_subclasse_de_str_inserida_direto_em_started_tambem_sai_chave_inclusive_
     node.eventos.clear()                                          # controle: a `str` nativa com a mesma credencial tambem sai `[chave]`
     node._publish_status({"event": "started", "vlm_pool": [{"nome": "primary", "corpo_sha256": digest}]})
     assert node.eventos[0]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
+
+
+# --------------------------- #122 (rodada 7): a CHAVE configurada (primario ou fallback) em subclasse de `str`; a comparacao e de conteudo nativo
+class _VlmComChaveSubclasseDeStr(_VlmRealComPool):
+    """Cliente REAL (`describe()` e redator) cujo `corpo_sha256` do backend `onde` e calculado normalmente, e cuja credencial manual desse backend
+    (a `api_key` do primario ou a `api_keys` do `VlmBackend` do fallback) e uma subclasse de `str` com `__contains__`/`__eq__`/`__str__` que mentem.
+    `relacionada=True`: a chave CONTEM o digest nativo do backend (o caso que o Codex reproduziu); `False`: chave sem relacao com nenhum digest."""
+
+    def __init__(self, classe, onde, roteiro, relacionada=True):
+        from dataclasses import replace
+        from v2_vlm_drone.vlm_client import VlmClient
+        digest = {b["nome"]: b["corpo_sha256"] for b in _VlmRealComPool(["fixture-primary-unrelated"], []).describe()}[onde]
+        texto = "fixture-" + digest + "-suffix" if relacionada else "fixture-sem-relacao-nenhuma-0001"
+        chave = classe(texto)
+        assert type(chave) is not str and (not relacionada or digest in texto)
+        super().__init__(["fixture-primary-unrelated"], roteiro)
+        config = self._real.config
+        if onde == "primary":
+            config = replace(config, api_key=chave)
+        else:
+            config = replace(config, fallbacks=(replace(config.fallbacks[0], api_keys=(chave,)),))
+        self._real = VlmClient(config)
+        assert {b["nome"]: b["corpo_sha256"] for b in self._real.describe()}[onde] == digest and type(digest) is str   # o digest nao depende da chave
+        self.onde, self.digest, self.texto_chave = onde, digest, texto
+
+
+@pytest.mark.parametrize("onde", ["primary", "fallback_0"])
+@pytest.mark.parametrize("forma", sorted(FORMAS_CHAVE_SUBCLASSE))
+def test_chave_subclasse_de_str_que_contem_o_digest_sai_chave_nos_quatro_destinos_e_o_outro_digest_segue_intacto(forma, onde):
+    vlm = _VlmComChaveSubclasseDeStr(FORMAS_CHAVE_SUBCLASSE[forma], onde, [chamada("complete_task", summary="ok", success=True)])
+    descritos = {b["nome"]: b["corpo_sha256"] for b in vlm.describe()}
+    outro = "fallback_0" if onde == "primary" else "primary"
+    pools, textos = _quatro_destinos(_no(vlm, ToolsFalsas()))
+    for destino, pool in pools.items():
+        assert pool == {onde: "[chave]", outro: descritos[outro]}, (forma, onde, destino)       # o digest legitimo do outro backend chega intacto
+    for destino, texto in textos.items():
+        assert descritos[onde] not in texto and vlm.texto_chave not in texto, (forma, onde, destino)
+        assert descritos[outro] in texto, (forma, onde, destino)
+    print(forma, onde, pools["topico started.vlm_pool"])
+
+
+@pytest.mark.parametrize("onde", ["primary", "fallback_0"])
+@pytest.mark.parametrize("forma", sorted(FORMAS_CHAVE_SUBCLASSE))
+def test_chave_subclasse_de_str_sem_relacao_com_o_digest_nao_redige_nenhum_digest_legitimo(forma, onde):
+    """Controle contra redacao a toa: uma chave em subclasse que diz `in`/`==` sempre verdadeiro nao tem relacao de CONTEUDO com o digest."""
+    vlm = _VlmComChaveSubclasseDeStr(FORMAS_CHAVE_SUBCLASSE[forma], onde, [chamada("complete_task", summary="ok", success=True)], relacionada=False)
+    descritos = {b["nome"]: b["corpo_sha256"] for b in vlm.describe()}
+    pools, textos = _quatro_destinos(_no(vlm, ToolsFalsas()))
+    for destino, pool in pools.items():
+        assert pool == descritos, (forma, onde, destino)
+    for destino, texto in textos.items():
+        assert all(d in texto for d in descritos.values()) and vlm.texto_chave not in texto, (forma, onde, destino)
