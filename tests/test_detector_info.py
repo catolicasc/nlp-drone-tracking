@@ -264,6 +264,7 @@ def test_predict_recebe_imgsz_e_iou_que_a_descricao_registra(monkeypatch):
     monkeypatch.setattr(yd, "image_msg_to_bgr_numpy", lambda _m: object())
     det = yd.YoloPersonDetector.__new__(yd.YoloPersonDetector)
     det._model, det._conf, det._imgsz, det._iou_nms, det._device, det._model_name = _Modelo(), 0.4, 1280, 0.6, None, "yolov8n.pt"
+    det._tiling = None
     det.detect(object())
     assert chamadas == [{"conf": 0.4, "imgsz": 1280, "iou": 0.6, "verbose": False}]
     d = det.descricao()
@@ -287,7 +288,7 @@ def test_tools_descrevem_o_detector_uma_vez_e_vlm_only_nao_tem_detector(monkeypa
     from v2_vlm_drone import ros_tools
 
     n = []
-    monkeypatch.setattr(ros_tools, "descricao_detector", lambda modelo, conf: n.append((modelo, conf)) or detector_exemplo())
+    monkeypatch.setattr(ros_tools, "descricao_detector", lambda modelo, conf, **kw: n.append((modelo, conf)) or detector_exemplo())
     for modo in ("hybrid", "yolo_only"):
         t = _tools(modo)
         d = t.descricao_detector()

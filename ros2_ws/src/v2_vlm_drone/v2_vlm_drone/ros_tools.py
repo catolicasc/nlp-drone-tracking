@@ -73,10 +73,12 @@ from .tool_defs import (
     ERRO_SEM_IMAGEM,
     VISUAL_VLM_TOOLS,
 )
+from .detector_info import IMGSZ_PADRAO
 from .vlm_client import VlmClient, VlmEncerraMissao
 from .waits import esperar
 from .yolo_detector import (
     YOLO_MODELO_PADRAO, DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector, descricao_detector,
+    imgsz_do_ambiente, tiling_do_ambiente,
 )
 
 
@@ -156,6 +158,8 @@ class V2RosTools:
     _camera_info: dict[str, Any] | None = None  # intrinsecos EFETIVOS (ultimo /drone/camera/camera_info), #92
     _yolo_conf: float = YOLO_CONF_C01
     _yolo_model: str = YOLO_MODELO_PADRAO
+    _yolo_imgsz: int = IMGSZ_PADRAO  # YOLO_IMGSZ (#113); 640 = o da c01
+    _yolo_tiling: dict[str, Any] | None = None   # YOLO_TILING (#113); None = quadro inteiro
     _detector_descricao: dict[str, Any] | None = None   # cache de `descricao_detector()` (#114)
     # frescor maximo (s, relogio monotonico) de estado/pose do MAVROS e da imagem; so vale quando houve recepcao
     _state_recv_mono: float = 0.0
@@ -226,6 +230,8 @@ class V2RosTools:
         self.setpoints_clamped = 0
         self._yolo_model = os.environ.get("YOLO_MODEL", YOLO_MODELO_PADRAO)
         self._yolo_conf = float(os.environ.get("YOLO_CONF", str(YOLO_CONF_C01)))
+        self._yolo_imgsz = imgsz_do_ambiente()
+        self._yolo_tiling = tiling_do_ambiente()
         self._yolo_confirm_vlm = os.environ.get("YOLO_CONFIRM_VLM", "true").lower() in ("1", "true", "yes")
         self._yolo_save_evidence = os.environ.get("YOLO_SAVE_EVIDENCE", "true").lower() in ("1", "true", "yes")
         self._evidence_dir = Path(os.environ.get("YOLO_EVIDENCE_DIR", "./runs/search_evidence")).resolve()
@@ -579,7 +585,7 @@ class V2RosTools:
 
     def _get_yolo(self) -> YoloPersonDetector:
         if self._yolo is None:
-            self._yolo = YoloPersonDetector(self._yolo_model, conf=self._yolo_conf)
+            self._yolo = YoloPersonDetector(self._yolo_model, conf=self._yolo_conf, imgsz=self._yolo_imgsz, tiling=self._yolo_tiling)
         return self._yolo
 
     def _pose_snapshot(self) -> dict[str, Any] | None:
@@ -764,7 +770,7 @@ class V2RosTools:
         if not politica_confirmacao(self._perception_mode, vlm_confirma=self._yolo_confirm_vlm).usa_yolo:
             return None
         if self._detector_descricao is None:
-            self._detector_descricao = descricao_detector(self._yolo_model, self._yolo_conf)
+            self._detector_descricao = descricao_detector(self._yolo_model, self._yolo_conf, imgsz=self._yolo_imgsz, tiling=self._yolo_tiling)
         return self._detector_descricao
 
     @property

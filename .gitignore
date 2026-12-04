@@ -57,3 +57,7 @@ runs/ground_truth/
 
 # Fixtures de teste (runs reais copiadas): status.log nao e lixo aqui
 !tests/fixtures/**/*.log
+
+# Conjuntos de quadros do detector (#113): imagens ficam fora do git (indice e rotulos entram); pesos treinados de c02
+runs/c02_detector/dados/*/images/
+runs/c02_detector/dados/*/*/images/

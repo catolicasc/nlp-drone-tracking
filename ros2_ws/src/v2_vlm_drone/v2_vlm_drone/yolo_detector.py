@@ -15,6 +15,7 @@ from .detector_info import (
     IMGSZ_PADRAO, IOU_NMS_PADRAO, TREINO_NAO_INFORMADO, caminho_dos_pesos, modelo_dos_pesos, montar_config_detector,
     validar_treino,
 )
+from .deteccao_tiling import fundir_recortes, grade_recortes, tiling_de_texto
 from .image_utils import image_msg_to_bgr_numpy
 from .tool_defs import ERRO_DETECTOR_INDISPONIVEL, ERRO_IMAGEM_INVALIDA
 
@@ -43,6 +44,25 @@ def device_do_ambiente() -> str | None:
     """YOLO_DEVICE (`cpu`, `0`, ...); vazio = None (o ultralytics escolhe). Uma leitura so, usada pelo detector e pela descricao.
     Com VLM local + Isaac dividindo a GPU, `cpu` evita OOM (yolov8n ~30 ms/frame)."""
     return os.environ.get("YOLO_DEVICE", "").strip() or None
+
+
+def imgsz_do_ambiente() -> int:
+    """YOLO_IMGSZ (lado da inferencia, px); vazio = `IMGSZ_PADRAO` (640, o da c01). Valor invalido levanta ValueError."""
+    bruto = os.environ.get("YOLO_IMGSZ", "").strip()
+    if not bruto:
+        return IMGSZ_PADRAO
+    try:
+        valor = int(bruto)
+    except ValueError as exc:
+        raise ValueError(f"YOLO_IMGSZ invalido: {bruto!r} (esperado inteiro > 0)") from exc
+    if valor <= 0:
+        raise ValueError(f"YOLO_IMGSZ invalido: {bruto!r} (esperado inteiro > 0)")
+    return valor
+
+
+def tiling_do_ambiente() -> dict[str, Any] | None:
+    """YOLO_TILING (`2x2`, `2x2@0.2`; vazio = sem tiling) -> `config.detector.tiling`; ver `deteccao_tiling.tiling_de_texto`."""
+    return tiling_de_texto(os.environ.get("YOLO_TILING"))
 
 
 def _raiz_do_projeto() -> Path:
@@ -86,8 +106,8 @@ def descricao_detector(
 ) -> dict[str, Any]:
     """`config.detector` (#114) do detector com estes parametros: pesos (caminho relativo ao projeto + sha256), limiares,
     dispositivo (`device` ou YOLO_DEVICE), versoes do ultralytics/torch e proveniencia do treino. Fonte unica: agente, baseline
-    e no avulso a usam e a montagem fica em `detector_info.montar_config_detector`. `tiling` e sempre None enquanto o detector
-    nao recorta (a #113 o implementa e passa aqui)."""
+    e no avulso a usam e a montagem fica em `detector_info.montar_config_detector`. `tiling` = None (quadro inteiro) ou
+    `{linhas, colunas, sobreposicao}` (#113: o detector recorta o quadro em grade e funde com NMS global)."""
     pesos = caminho_dos_pesos(modelo, _raiz_do_projeto())
     return montar_config_detector(
         modelo_dos_pesos(pesos), modelo, imgsz, conf, iou_nms, tiling, device or device_do_ambiente(),
@@ -117,7 +137,7 @@ def classificar_falha_detector(exc: Exception) -> dict[str, Any] | None:
 
 class YoloPersonDetector:
     def __init__(self, model_name: str = YOLO_MODELO_PADRAO, *, conf: float = 0.35,
-                 imgsz: int = IMGSZ_PADRAO, iou_nms: float = IOU_NMS_PADRAO) -> None:
+                 imgsz: int = IMGSZ_PADRAO, iou_nms: float = IOU_NMS_PADRAO, tiling: dict[str, Any] | None = None) -> None:
         try:
             from ultralytics import YOLO
         except Exception as exc:  # noqa: BLE001 - ImportError ou falha DURANTE o import (ex.: RuntimeError de CUDA/torch)
@@ -131,23 +151,22 @@ class YoloPersonDetector:
         self._conf = float(conf)
         self._imgsz = int(imgsz)
         self._iou_nms = float(iou_nms)
+        self._tiling = None if tiling is None else dict(tiling)
         self._model_name = model_name
         self._device = device_do_ambiente()
 
     def descricao(self) -> dict[str, Any]:
         """`config.detector` DESTA instancia (os parametros que o `predict` realmente usa)."""
-        return descricao_detector(self._model_name, self._conf, imgsz=self._imgsz, iou_nms=self._iou_nms, device=self._device)
+        return descricao_detector(self._model_name, self._conf, imgsz=self._imgsz, iou_nms=self._iou_nms, tiling=self._tiling,
+                                  device=self._device)
 
-    def detect(self, msg: Image) -> dict[str, Any]:
-        """Detecta pessoas. Levanta `ImagemInvalida` se a imagem nao converte (antes da inferencia); erros de
-        `predict` propagam como estao (a inferencia ja comecou)."""
-        try:
-            bgr = image_msg_to_bgr_numpy(msg)
-        except Exception as exc:  # noqa: BLE001
-            raise ImagemInvalida(f"falha ao converter imagem: {exc}") from exc
-
+    def _predict(self, entrada: Any) -> Any:
+        """`predict` do modelo sobre UMA imagem BGR (com os parametros que `descricao()` registra)."""
         kwargs = {"device": self._device} if self._device else {}
-        results = self._model.predict(bgr, conf=self._conf, imgsz=self._imgsz, iou=self._iou_nms, verbose=False, **kwargs)
+        return self._model.predict(entrada, conf=self._conf, imgsz=self._imgsz, iou=self._iou_nms, verbose=False, **kwargs)
+
+    @staticmethod
+    def _pessoas(results: Any) -> list[PersonDetection]:
         detections: list[PersonDetection] = []
         for result in results:
             names = result.names or {}
@@ -157,16 +176,37 @@ class YoloPersonDetector:
                 class_id = int(box.cls.item())
                 if class_id not in PERSON_CLASS_IDS:
                     continue
-                xyxy = [float(v) for v in box.xyxy[0].tolist()]
-                detections.append(
-                    PersonDetection(
-                        confidence=float(box.conf.item()),
-                        bbox_xyxy=xyxy,
-                        class_id=class_id,
-                        class_name=str(names.get(class_id, "person")),
-                    )
-                )
+                detections.append(PersonDetection(
+                    confidence=float(box.conf.item()), bbox_xyxy=[float(v) for v in box.xyxy[0].tolist()],
+                    class_id=class_id, class_name=str(names.get(class_id, "person"))))
+        return detections
 
+    def detectar_bgr(self, bgr: Any) -> list[PersonDetection]:
+        """TODAS as pessoas do quadro BGR (sem o corte de 10 de `detect`), com ou sem tiling: o caminho unico da inferencia,
+        usado por `detect` e pela avaliacao offline (`scripts/avaliar_detector.py`, #113)."""
+        return self._detectar_tiling(bgr) if self._tiling else self._pessoas(self._predict(bgr))
+
+    def _detectar_tiling(self, bgr: Any) -> list[PersonDetection]:
+        """Um `predict` por recorte da grade (`imgsz` vale POR RECORTE), caixas fundidas com NMS global (`deteccao_tiling`)."""
+        altura, largura = int(bgr.shape[0]), int(bgr.shape[1])
+        grade = grade_recortes(largura, altura, self._tiling)
+        por_recorte = []
+        for r in grade:
+            dets = self._pessoas(self._predict(bgr[r[1]:r[3], r[0]:r[2]]))
+            por_recorte.append((r, [d.to_dict() | {"confidence": d.confidence, "bbox_xyxy": d.bbox_xyxy} for d in dets]))
+        fundidas = fundir_recortes(por_recorte, largura, altura, self._iou_nms)
+        return [PersonDetection(confidence=d["confidence"], bbox_xyxy=d["bbox_xyxy"], class_id=d["class_id"],
+                                class_name=d["class_name"]) for d in fundidas]
+
+    def detect(self, msg: Image) -> dict[str, Any]:
+        """Detecta pessoas. Levanta `ImagemInvalida` se a imagem nao converte (antes da inferencia); erros de
+        `predict` propagam como estao (a inferencia ja comecou)."""
+        try:
+            bgr = image_msg_to_bgr_numpy(msg)
+        except Exception as exc:  # noqa: BLE001
+            raise ImagemInvalida(f"falha ao converter imagem: {exc}") from exc
+
+        detections = self.detectar_bgr(bgr)
         detections.sort(key=lambda item: item.confidence, reverse=True)
         best = detections[0].to_dict() if detections else None
         return {

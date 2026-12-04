@@ -11,7 +11,8 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 from .yolo_detector import (
-    YOLO_MODELO_PADRAO, DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector,
+    YOLO_MODELO_PADRAO, DetectorIndisponivel, ImagemInvalida, YoloPersonDetector, classificar_falha_detector, imgsz_do_ambiente,
+    tiling_do_ambiente,
 )
 
 
@@ -27,6 +28,8 @@ class YoloPersonNode(Node):
             self._detector = YoloPersonDetector(
                 self.get_parameter("model").get_parameter_value().string_value,
                 conf=self.get_parameter("conf").value,
+                imgsz=imgsz_do_ambiente(),
+                tiling=tiling_do_ambiente(),
             )
         except RuntimeError as exc:
             self.get_logger().error(str(exc))

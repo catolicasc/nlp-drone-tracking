@@ -5,11 +5,15 @@ waypoints `x,y,z,yaw_deg,espera_s` (mundo = frame local do PX4 com o drone na or
 Servem a duas coisas, SEM agente (determinismo; nao gasta chave de API):
   * `--preset giro`: sobe a `--alt` e gira 360 graus (8 passos de 45) para que vitimas e pedestres passem pelo campo de
     visao (overlay do `v2_gt_dinamico_check.py`);
+  * `--preset dataset` (#113): conjuntos de treino/avaliacao do detector. Um giro de 4 passos a 5 m na origem (pedestres da
+    clareira) e, por vitima do ground truth, aproximacao a 30/20/12/7 m dela (9/7/5/3 m de altura) mais um ponto lateral a 10 m:
+    cobre 6-35 m de distancia e 3-9 m de altura com yaw para a vitima; espera curta (`--espera-s`), `scripts/gravar_dataset_detector.py`
+    grava os quadros durante o voo todo;
   * `--preset postura`: para cada vitima do ground truth (`--gt-json`), um ponto a 10/14/20 m dela (a partir da origem)
     em 3/6/9 m de altura, de frente e de lado, com yaw para a vitima: o conjunto de validacao da postura (#111) varia
     distancia (6-30 m), altitude (3-9 m), orientacao e borda do quadro. `scripts/coletar_postura.py` grava os quadros.
 
-Uso: v2_voo_gt.py --preset giro|postura [--alt 6] [--gt-json J] [--warmup-s 25] [--vel-ms 3.0]
+Uso: v2_voo_gt.py --preset giro|postura|dataset [--alt 6] [--gt-json J] [--warmup-s 25] [--vel-ms 3.0]
 Sai com 0 se armou, percorreu o roteiro e pousou desarmado.
 """
 from __future__ import annotations
@@ -57,6 +61,26 @@ def roteiro_postura(vitimas: list[tuple[float, float, float]], distancias_m=(10.
     return out
 
 
+def roteiro_dataset(vitimas: list[tuple[float, float, float]], espera_s: float = 3.0, raio_voo_m: float = 38.0) -> list[Waypoint]:
+    """Preset `dataset` (#113): giro de 4 passos a 5 m na origem e, por vitima (ordem do GT), aproximacao de longe para perto
+    (30/20/12/7 m dela, a 9/7/5/3 m de altura) e um ponto lateral a 10 m (5 m de altura). Yaw para a vitima; pontos limitados ao
+    raio de voo. Sem vitimas, so o giro (o chamador recusa roteiro sem vitima)."""
+    out: list[Waypoint] = [(0.0, 0.0, 5.0, float(yaw), espera_s) for yaw in range(0, 360, 90)]
+    for vx, vy, _vz in vitimas:
+        d0 = math.hypot(vx, vy)
+        if d0 < 1.0:
+            continue
+        ux, uy = vx / d0, vy / d0
+        pts = [(vx - d * ux, vy - d * uy, z) for d, z in zip((30.0, 20.0, 12.0, 7.0), (9.0, 7.0, 5.0, 3.0))]
+        pts.append((vx + 10.0 * uy, vy - 10.0 * ux, 5.0))               # lateral: a 10 m, perpendicular a reta de aproximacao
+        for px, py, pz in pts:
+            r = math.hypot(px, py)
+            if r > raio_voo_m:
+                px, py = px * raio_voo_m / r, py * raio_voo_m / r
+            out.append((px, py, pz, math.degrees(math.atan2(vy - py, vx - px)), espera_s))
+    return out
+
+
 def _quat_yaw(yaw_deg: float) -> tuple[float, float]:
     return math.sin(math.radians(yaw_deg) / 2.0), math.cos(math.radians(yaw_deg) / 2.0)
 
@@ -68,12 +92,13 @@ def _vitimas(gt_json: Path) -> list[tuple[float, float, float]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--preset", choices=("giro", "postura"), required=True)
+    ap.add_argument("--preset", choices=("giro", "postura", "dataset"), required=True)
     ap.add_argument("--alt", type=float, default=6.0, help="altura do preset giro e da decolagem (m)")
     ap.add_argument("--gt-json", default="", help="ground_truth_*.json (preset postura; padrao: o mais recente de runs/ground_truth)")
     ap.add_argument("--warmup-s", type=float, default=25.0)
     ap.add_argument("--chegada-m", type=float, default=1.5, help="raio para dar o waypoint como atingido (m)")
     ap.add_argument("--tempo-max-s", type=float, default=240.0, help="limite de simulacao por waypoint antes de seguir")
+    ap.add_argument("--espera-s", type=float, default=3.0, help="espera por waypoint do preset dataset (s de simulacao)")
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
     if a.preset == "giro":
@@ -81,7 +106,8 @@ def main() -> int:
     else:
         gt = Path(a.gt_json) if a.gt_json else sorted((Path(__file__).resolve().parents[1] / "runs" / "ground_truth").glob(
             "ground_truth_cenario_*.json"), key=lambda p: p.stat().st_mtime)[-1]
-        rota = roteiro_postura(_vitimas(gt))
+        vit = _vitimas(gt)
+        rota = roteiro_postura(vit) if a.preset == "postura" else (roteiro_dataset(vit, a.espera_s) if vit else [])
     if not rota:
         print("FALHA: roteiro vazio (sem vitimas no ground truth)")
         return 1
