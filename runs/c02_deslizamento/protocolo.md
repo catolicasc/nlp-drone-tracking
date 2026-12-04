@@ -77,7 +77,7 @@ anotador. Não coletadas: GPU/VRAM (a menos que #5 esteja pronto), distância a 
 - [x] #92 (agente: confirmação por instância) mergeado e conferido pelo Codex (fechada).
 - [x] #93 (Isaac: anotador, trajetória dos pedestres, cenário c02) mergeado e conferido (fechada).
 - [x] Este protocolo aprovado (§0) e congelado (cabeçalho; #116).
-- [ ] Lote de fumaça 4/4 com `agregar_runs.py --validar` OK, IoU registrado e conferência dos manifests (#116): `config.detector.sha256` = pesos da §0, `imgsz` 960,
+- [x] (2026-12-04, errata 1) Lote de fumaça 4/4 com `agregar_runs.py --validar` OK, IoU registrado e conferência dos manifests (#116): `config.detector.sha256` = pesos da §0, `imgsz` 960,
   `config.yolo_conf` 0,5, `politica_postura_sem_vlm = qualquer_pessoa`, `associacao = origem` nas confirmações com caixa, `gt_por_frame` casados, `reinicios = 0`.
 
 ## 8. Congelamento e erratas
@@ -88,3 +88,4 @@ linha **Base de tempo** = `MAVROS_USE_SIM_TIME=true` com a medição do smoke (#
 
 | data | commit | errata | efeito nas runs |
 | --- | --- | --- | --- |
+| 2026-12-04 | `21fcf85` (código dos manifests do lote) | **Errata 1** — lote de fumaça (seed 1 × 4 condições, `run_001_1`…`run_004_1`) concluído e conferido (`diario.md`). (i) §7: a caixa do lote de fumaça foi marcada. (ii) §3: a taxa sim/parede do lote foi **0,566–0,589×** (≥ 0,5×, o limiar do rascunho), não os 0,40–0,45× da #105 em que o texto do congelamento se apoiou; a razão varia com a deriva da máquina e com a duração da missão (as 4 runs duram 17–83 s de simulação), então a leitura de §3 fica: **`config.sim_rate` é registrado por run e é informativo, nunca excludente** — nada mais muda. | nenhum (as 4 runs são válidas; o protocolo, o ambiente e o driver seguem como congelados) |

@@ -1,0 +1,87 @@
+# Reprodução da campanha c02 (`c02_deslizamento`)
+
+Roteiro para refazer a **campanha** c02 (com a máquina de simulação) e a **análise** (a partir do repositório). Modelo: `docs/reproducao_c01.md`.
+Protocolo **congelado em 2026-12-04** (`runs/c02_deslizamento/protocolo.md`, conteúdo no commit `e7515c6`); diário e lote de fumaça:
+`runs/c02_deslizamento/diario.md`; formato dos dados: `docs/gravacao_runs.md`; detector: `docs/detector_historico.md`. Issues: #116 (refs #91, #94, #105, #106, #111, #113, #114).
+
+## 1. O que está versionado e o que não está
+
+| Dado | Versionado? | Onde |
+| --- | --- | --- |
+| Protocolo, diário, ambiente (`ambiente.env`), lançador (`lancar.sh`), `seeds.txt`, saída do driver (`driver*.out`) | sim | `runs/c02_deslizamento/` |
+| Pesos do detector `c02_yolov8s_person.pt` (22,5 MB) e sidecar de treino | sim | `models/` |
+| `manifest.json`, `ground_truth.json`, `gt_frames.jsonl`, `pose.csv`, `range_down.csv`, `pedestres.csv` de cada run | sim | `runs/c02_deslizamento/run_NNN_S/` |
+| Quadros confirmados do lote de fumaça (PNG + JSON) | sim | `runs/c02_deslizamento/evidencias_fumaca/` |
+| `sim_seed<S>.yaml` (o `config/sim.yaml` efetivo de cada seed) | sim | `runs/c02_deslizamento/logs/` |
+| `status.log` por run, `isaac_seed<S>.log`, `runs/search_evidence/` | **não** (`*.log` é ignorado; os originais ficam na máquina da campanha) | — |
+
+## 2. Seeds e desenho
+
+- 12 seeds, `1 … 12` (`runs/c02_deslizamento/seeds.txt`); em cada boot, `people.victims.seed = people.seed = S` (gravado em `config/sim.yaml` por
+  `scripts/lib/yamlset.py`) e `scenario.profile = c02` (5 vítimas a 18–35 m, raio de voo 40 m, anotador de instâncias, pedestres a 2 Hz). Um boot do Isaac por seed.
+- 4 condições por seed (`hibrido`, `yolo_only`, `vlm_only`, `varredura_fixa`) em ordem embaralhada por `random.Random(S).shuffle` → 48 missões válidas.
+  Seed 1: `varredura_fixa`, `hibrido`, `vlm_only`, `yolo_only`.
+- Tarefa (igual nas 4 condições): `Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse.`
+- Orçamento: 600 s de simulação, `max_steps 25`, envelope 0,5–10 m e raio 40 m.
+
+## 3. Versões e ambiente
+
+| Componente | Versão / valor |
+| --- | --- |
+| Isaac Sim | 6.2.0 (`C:\projs\isaac`), headless, RTX 5090, Windows 11; Pegasus PR #144 (`isaac6`) com `scripts/patches/pegasus-fast-step.patch` |
+| PX4 SITL / MAVROS / ROS 2 | PX4 v1.14.4 (lockstep); `ros-jazzy-mavros 2.14.0-1noble.20260615.151804`; ROS 2 Jazzy, WSL Ubuntu 24.04 |
+| Simulação | `world.physics_hz 250`, `world.render_hz 30`, câmera 960×540 a 15 Hz, pitch 25°, `/clock` ligado |
+| **Detector** | YOLOv8s fine-tune `models/c02_yolov8s_person.pt`, **sha256 `2331d7a25b6ec377e4ac014110a3bdd00bae91a307af19a556cfd20eaf1f0a5b`**; `YOLO_IMGSZ=960`, `YOLO_CONF=0.5`, sem tiling, NMS 0,7, CPU; `ultralytics 8.4.224`, `torch 2.15.0` (venv do WSL, `scripts/install_yolo_deps.sh`); treino e avaliação: `docs/detector_historico.md`, sidecar `models/c02_yolov8s_person.pt.treino.json` |
+| **Base de tempo do MAVROS** | `MAVROS_USE_SIM_TIME=true` (launch `config/mavros_px4.launch`); agente, recorder e baseline em `use_sim_time:=false` |
+| Postura nos braços sem VLM | política (a) `qualquer_pessoa` (`POLITICA_POSTURA_SEM_VLM`); gravada em `config.amostragem.politica_postura_sem_vlm` |
+| VLM | `gemini-2.5-flash` (API OpenAI-compatível do Google AI Studio), fallback declarado `gpt-5-mini`; `config.vlm_pool` de cada run lista backend e modelo, sem chaves |
+| Análise | Python 3.12, só stdlib no agregador (matplotlib opcional para `--figuras`) |
+
+Esses valores NÃO ficam no `.env` (o `.env` do repositório ainda tem `YOLO_MODEL=yolov8n.pt` da c01): estão em `runs/c02_deslizamento/ambiente.env` e o driver os repassa ao WSL
+comando a comando. `v2_load_dotenv` (`scripts/lib/env.sh`) deixa o export do chamador prevalecer sobre o `.env` para `YOLO_MODEL`, `YOLO_IMGSZ`, `YOLO_CONF`, `YOLO_DEVICE` e `YOLO_TILING`;
+sem isso o `.env` sobrescreveria o detector da campanha em silêncio. Confira sempre `config.detector.sha256` no primeiro manifest.
+
+## 4. Refazer a campanha (precisa de Isaac + WSL)
+
+Pré-requisitos: `docs/setup-windows-wsl.md`; `.env` com `LVLM_API_BASE`, `LVLM_MODEL=gemini-2.5-flash`, `LVLM_API_KEY` (e `OPENAI_*` como fallback) — **as chaves só no `.env`**, nunca em log, chat ou commit;
+nenhum Isaac/PX4/MAVROS/nó vivo (`tasklist`, `pgrep`); `./scripts/build_ros.sh` no WSL. No Git Bash do Windows, na raiz do tracking:
+
+```bash
+# lote de fumaça (seed 1 x 4 condicoes), o que rodou em 2026-12-04 (~9 min)
+bash runs/c02_deslizamento/lancar.sh "1"
+#   = bash scripts/win/campanha.sh c02_deslizamento --seeds "1" --retomar > runs/c02_deslizamento/driver_seeds_1.out 2>&1
+
+# a campanha inteira (12 seeds x 4 condicoes; --retomar pula (seed, condicao) ja valida, inclusive o lote de fumaca)
+bash runs/c02_deslizamento/lancar.sh
+#   = bash scripts/win/campanha.sh c02_deslizamento --seeds "1 2 3 4 5 6 7 8 9 10 11 12" --retomar > runs/c02_deslizamento/driver.out 2>&1
+
+# pares invalidos por infraestrutura (protocolo §4): reexecutar so as seeds afetadas
+bash runs/c02_deslizamento/lancar.sh "3 6"
+```
+
+O driver lê `ambiente.env` e registra no `campanha.log` o ambiente efetivo (`ambiente: export YOLO_MODEL='models/c02_yolov8s_person.pt'; … | perfil=c02 | yolo_conf_min=0.5 | timeout_missao=1800s`).
+Por seed: grava as seeds e `scenario.profile=c02` no `config/sim.yaml` (cópia efetiva em `runs/c02_deslizamento/logs/sim_seed<S>.yaml`), sobe o Isaac headless, PX4 e MAVROS
+(`MAVROS_USE_SIM_TIME=true`), roda as condições em ordem embaralhada — cada uma com um `v2_run_recorder` novo (`./scripts/v2_recorder.sh c02_deslizamento <seed> <condicao> -p yolo_conf_min:=0.5`),
+o agente (`PERCEPTION_MODE=<hybrid|yolo_only|vlm_only> ./scripts/v2_agent.sh` + `./scripts/v2_send_task.sh`) ou a varredura (`./scripts/v2_baseline.sh`) — espera `armed: false` entre missões e derruba tudo ao fim da seed.
+Ao sair (inclusive por Ctrl+C/`SIGTERM`), o driver **restaura** o `config/sim.yaml` original. Tempo observado: ≈ 1,5 min de boot + 0,5–2,5 min por missão no lote (razão sim/parede 0,566–0,589×);
+na #105 a razão com PX4 + agente ficou em 0,40–0,45×, então as missões longas (600 s de simulação) podem levar até ≈ 25 min de parede (teto do driver: 1800 s por missão).
+A reexecução **não** reproduz os números bit a bit: o VLM hospedado não é determinístico e o PhysX/RTX varia entre execuções; reproduzível é a análise dos dados gravados.
+
+## 5. Refazer a análise (a partir do repositório)
+
+Da raiz do repositório pai:
+
+```bash
+# 1. validar os manifests (schema 1 + campos aditivos; avisa FORTE se o sha256 do detector difere entre as runs)
+python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-drone-tracking/runs/c02_deslizamento --validar
+
+# 2. tabelas, CSV, figuras e contrastes (protocolo §6)
+python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-drone-tracking/runs/c02_deslizamento \
+  --saida npl-drone-artigo/results/c02_deslizamento --latex --csv --figuras \
+  --baseline varredura_fixa vlm_only yolo_only --condicao hibrido --familia
+```
+
+## 6. Testes do que é puro
+
+No WSL, em `npl-drone-tracking/`: `./scripts/build_ros.sh && source /opt/ros/jazzy/setup.bash && python3 -m pytest tests -q` e `python3 tests/test_arquitetura.py` (sem saída = sem violações).
+`tests/test_campanha_ambiente.py` confere o `ambiente.env` contra os pesos (sha256), o `sim.yaml` e o protocolo, a precedência do chamador sobre o `.env` e o driver em `--dry`.
