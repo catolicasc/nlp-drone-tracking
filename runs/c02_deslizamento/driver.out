@@ -1,0 +1,50 @@
+2026-12-04T08:09:51 === campanha c02_deslizamento | seeds: 1 2 3 4 5 6 7 8 9 10 11 12  | condicoes: hibrido,yolo_only,vlm_only,varredura_fixa | retomar=1 dry=0 | parar_apos_infra=2
+2026-12-04T08:09:51 ambiente: export YOLO_MODEL='models/c02_yolov8s_person.pt'; export YOLO_IMGSZ='960'; export YOLO_CONF='0.5'; export YOLO_DEVICE='cpu'; export YOLO_TILING=''; export YOLO_CONFIRM_VLM='true'; export MAVROS_USE_SIM_TIME='true'; export LVLM_MODEL='gemini-2.5-flash'; export LVLM_API_BASE='https://generativelanguage.googleapis.com/v1beta/openai'; export OPENAI_MODEL='gpt-5-mini'; export OPENAI_API_BASE='https://api.openai.com/v1'; export LVLM_FALLBACKS='';  | perfil=c02 | yolo_conf_min=0.5 | timeout_missao=1800s
+2026-12-04T08:09:51 seed 1 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:09:51 seed 1 hibrido: ja tem run valida, pulando
+2026-12-04T08:09:51 seed 1 vlm_only: ja tem run valida, pulando
+2026-12-04T08:09:51 seed 1 yolo_only: ja tem run valida, pulando
+2026-12-04T08:09:51 seed 2 yolo_only: ja tem run valida, pulando
+2026-12-04T08:09:51 seed 2 vlm_only: ja tem run valida, pulando
+2026-12-04T08:09:51 seed 2 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:09:51 seed 2 hibrido: ja tem run valida, pulando
+2026-12-04T08:09:52 seed 3 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:09:52 seed 3 hibrido: ja tem run valida, pulando
+2026-12-04T08:09:52 seed 3 vlm_only: ja tem run valida, pulando
+2026-12-04T08:09:52 seed 3 yolo_only: ja tem run valida, pulando
+2026-12-04T08:09:52 seed 4 vlm_only: ja tem run valida, pulando
+2026-12-04T08:09:52 seed 4 hibrido: ja tem run valida, pulando
+2026-12-04T08:09:52 seed 4 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:09:52 --- seed 4: ordem  yolo_only
+2026-12-04T08:12:23 seed 4 yolo_only: run_048_4 | valida=True sucesso=True termino=complete_task passos=5 ttd=23.04 fp=0
+2026-12-04T08:12:25 seed 5 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:12:25 --- seed 5: ordem  hibrido yolo_only vlm_only
+2026-12-04T08:15:47 seed 5 hibrido: run_049_5 | valida=True sucesso=True termino=complete_task passos=5 ttd=43.68 fp=0
+2026-12-04T08:17:12 seed 5 yolo_only: run_050_5 | valida=True sucesso=True termino=complete_task passos=5 ttd=18.34 fp=0
+2026-12-04T08:19:44 seed 5 vlm_only: run_051_5 | valida=True sucesso=True termino=complete_task passos=5 ttd=49.31 fp=0
+2026-12-04T08:19:45 seed 6 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:19:45 seed 6 yolo_only: ja tem run valida, pulando
+2026-12-04T08:19:45 --- seed 6: ordem  vlm_only hibrido
+2026-12-04T08:23:47 seed 6 vlm_only: run_052_6 | valida=True sucesso=False termino=complete_task passos=5 ttd=72.93 fp=1
+2026-12-04T08:25:58 seed 6 hibrido: run_053_6 | valida=True sucesso=True termino=complete_task passos=5 ttd=38.56 fp=0
+2026-12-04T08:25:59 seed 7 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:25:59 --- seed 7: ordem  yolo_only hibrido vlm_only
+2026-12-04T08:28:26 seed 7 yolo_only: run_054_7 | valida=True sucesso=False termino=complete_task passos=5 ttd=22.14 fp=1
+2026-12-04T08:29:56 seed 7 hibrido: run_055_7 | valida=True sucesso=True termino=complete_task passos=5 ttd=15.39 fp=0
+2026-12-04T08:32:03 seed 7 vlm_only: run_056_7 | valida=True sucesso=True termino=complete_task passos=6 ttd=26.78 fp=0
+2026-12-04T08:32:05 seed 8 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:32:05 --- seed 8: ordem  hibrido vlm_only yolo_only
+2026-12-04T08:34:59 seed 8 hibrido: run_057_8 | valida=True sucesso=True termino=complete_task passos=5 ttd=32.51 fp=0
+2026-12-04T08:38:12 seed 8 vlm_only: run_058_8 | valida=True sucesso=False termino=complete_task passos=5 ttd=66.37 fp=1
+2026-12-04T08:40:01 seed 8 yolo_only: run_059_8 | valida=True sucesso=False termino=complete_task passos=5 ttd=15.81 fp=1
+2026-12-04T08:40:02 seed 9 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:40:02 --- seed 9: ordem  hibrido yolo_only vlm_only
+2026-12-04T08:42:29 seed 9 hibrido: run_060_9 | valida=True sucesso=True termino=complete_task passos=5 ttd=24.99 fp=0
+2026-12-04T08:44:04 seed 9 yolo_only: run_061_9 | valida=True sucesso=False termino=complete_task passos=5 ttd=14.88 fp=1
+2026-12-04T08:49:16 seed 9 vlm_only: run_062_9 | valida=True sucesso=False termino=land_seguranca passos=4 ttd=None fp=0
+2026-12-04T08:49:17 seed 10 varredura_fixa: ja tem run valida, pulando
+2026-12-04T08:49:17 --- seed 10: ordem  vlm_only yolo_only hibrido
+2026-12-04T08:54:29 seed 10 vlm_only: run_063_10 | valida=True sucesso=False termino=complete_task passos=5 ttd=115.46 fp=1
+2026-12-04T08:57:15 seed 10 yolo_only: run_064_10 | valida=False sucesso=False termino=erro passos=1 ttd=None fp=0
+2026-12-04T08:59:42 seed 10 hibrido: run_065_10 | valida=False sucesso=False termino=erro passos=1 ttd=None fp=0
+2026-12-04T08:59:42 PARADA: 2 missoes consecutivas com infra do VLM (run_064_10 run_065_10); quota/chave/rede do VLM fora do ar. Derrubando a pilha; nada mais sera executado. Corrija a causa e relance com --retomar (repete so os pares invalidos e os ausentes). Registrado em /c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/c02_deslizamento/diario.md

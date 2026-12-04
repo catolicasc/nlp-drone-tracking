@@ -1,0 +1,304 @@
+{
+  "schema": 1,
+  "campanha": "c02_deslizamento",
+  "run": "run_051_5",
+  "mission_id": "491f31b3ef18",
+  "seed": 5,
+  "valida": true,
+  "motivo_invalida": "",
+  "inicio": "2026-12-04T08:18:00-03:00",
+  "fim": "2026-12-04T08:19:33-03:00",
+  "commit_tracking": "58e5043",
+  "config": {
+    "sim_yaml_sha256": "01397ce7c5be469278de2da2113a95f956ff6ea73d9bf96a2c2cce2eaa6d514f",
+    "terrain": "cenario_deslizamento",
+    "amostragem": {
+      "camera_hz": 15,
+      "render_hz": 30,
+      "espera_gt_s": 2.0,
+      "settle_sec_padrao": 1.0,
+      "step_deg_padrao": 45.0,
+      "search_timeout_sec": 180.0,
+      "max_steps": 25,
+      "image_max_age_s": 3.0,
+      "setpoint_rate_hz": 20.0,
+      "yolo_model": "models/c02_yolov8s_person.pt",
+      "yolo_conf": 0.5,
+      "vlm_model": "gemini-2.5-flash",
+      "vlm_pool": [
+        {
+          "nome": "primary",
+          "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
+          "model": "gemini-2.5-flash",
+          "chaves": 1
+        },
+        {
+          "nome": "fallback_0",
+          "api_base": "https://api.openai.com/v1",
+          "model": "gpt-5-mini",
+          "chaves": 1
+        }
+      ],
+      "razao_deitada_min": 1.2,
+      "razao_em_pe_max": 0.8,
+      "fracao_borda": 0.01,
+      "altura_pe_min_m": 1.2,
+      "extensao_deitada_min_m": 1.0,
+      "extensao_deitada_max_m": 2.4,
+      "politica_postura_sem_vlm": "qualquer_pessoa",
+      "lado_min_norm": 0.01,
+      "area_max_norm": 0.9,
+      "iou_instancia_min": 0.5,
+      "pose_dt_max_s": 0.1,
+      "camera_info_dt_max_s": 0.5,
+      "camera_pitch_down_deg": 25.0
+    },
+    "ground_truth_dir": "",
+    "people_count": 10,
+    "people_animated": true,
+    "victims_count": 5,
+    "victims_seed": 5,
+    "perfil_cenario": "c02",
+    "raio_voo_m": 40.0,
+    "cena_hash": "3a49f73b759dd6e1853c3b8d29ea808c6ce42b036d0aa652c326add77c31d0cc",
+    "topico_instancias": "/drone/camera/instances",
+    "vlm_model": "gemini-2.5-flash",
+    "yolo_model": "models/c02_yolov8s_person.pt",
+    "ground_truth": {
+      "arquivo": "/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/ground_truth/ground_truth_cenario_deslizamento_5.json",
+      "session_id": "568bf5ae7ad6412fab98803678a16de9",
+      "seed": 5,
+      "seed_origem": "victims.seed",
+      "seeds": {
+        "vitimas": 5,
+        "pedestres_plano": 5,
+        "ira": 5,
+        "estaticas": null,
+        "people_seed_configurada": 5
+      },
+      "cena_hash": "3a49f73b759dd6e1853c3b8d29ea808c6ce42b036d0aa652c326add77c31d0cc",
+      "terrain": "cenario_deslizamento",
+      "gerado_em": "2026-12-04T08:12:49-03:00",
+      "problema": ""
+    },
+    "yolo_conf_min": 0.5,
+    "yolo_conf": 0.5,
+    "vlm_pool": [
+      {
+        "nome": "primary",
+        "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-2.5-flash",
+        "chaves": 1
+      },
+      {
+        "nome": "fallback_0",
+        "api_base": "https://api.openai.com/v1",
+        "model": "gpt-5-mini",
+        "chaves": 1
+      }
+    ],
+    "yolo_confirm_vlm": true,
+    "limites": {
+      "min_alt_m": 0.5,
+      "max_alt_m": 10.0,
+      "max_radius_m": 40.0
+    },
+    "detector": null,
+    "max_steps": 25,
+    "perception_mode": "vlm_only",
+    "orcamento_s": 600.0,
+    "sim_rate": 0.616,
+    "relogio": "sim",
+    "tempo_base": "simulacao(/clock)",
+    "clock": {
+      "mensagens": 1788,
+      "regressoes": 0,
+      "congelado_s": 0.02996449499994469,
+      "pausa_max_s": 0.4823389059999954,
+      "problema": ""
+    },
+    "projecao_alvo": {
+      "disponivel": true,
+      "terreno": "cenario_deslizamento",
+      "heightmap_sha256": "44a89b886d202101f8a1927beaa02973b1cf866e1f446983eef09d439f35796f",
+      "motivo": "",
+      "camera": {
+        "width": 960,
+        "height": 540,
+        "fx": 824.6241947029349,
+        "fy": 824.7772592278319,
+        "cx": 480.0,
+        "cy": 270.0,
+        "pitch_down_deg": 25.0,
+        "offset_corpo": [
+          0.18,
+          0.0,
+          -0.01
+        ],
+        "alcance_m": 200.0
+      },
+      "raio_m": 3.0
+    }
+  },
+  "tarefa": "Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse.",
+  "condicao": "vlm_only",
+  "resultado": {
+    "sucesso": true,
+    "sucesso_agente": true,
+    "criterio_tempo": "ok",
+    "sucesso_sem_tempo": true,
+    "criterio": "confirmacao_elegivel_por_instancia_iou>=0.5_e_complete_task_ok_em_25_passos_e_600s_simulacao|cenario_com_pedestres(nao_verificavel)",
+    "passos": 5,
+    "t_primeira_deteccao_s": 49.31,
+    "t_primeira_verdadeira_s": 49.31,
+    "t_primeira_deteccao_sim_s": 49.31,
+    "t_primeira_deteccao_sim_motivo_nulo": null,
+    "t_primeira_deteccao_parede_s": 80.58,
+    "t_missao_s": 57.22,
+    "t_missao_sim_s": 57.22,
+    "t_missao_parede_s": 92.95,
+    "termino": "complete_task",
+    "resumo_agente": "Drone decolou até 5 metros, realizou varredura na área do deslizamento e confirmou visualmente a pessoa deitada no chão. O pouso (AUTO.LAND) foi executado com sucesso após a confirmação do alvo."
+  },
+  "tools": {
+    "contagem": {
+      "get_drone_status": 1,
+      "takeoff": 1,
+      "search_for_target": 1,
+      "land": 1,
+      "complete_task": 1
+    }
+  },
+  "vlm": {
+    "chamadas": 12,
+    "latencias_ms": [
+      5528.8,
+      857.4,
+      5205.6,
+      7972.0,
+      6053.5,
+      7481.5,
+      7666.4,
+      6925.6,
+      12861.4,
+      7272.1,
+      1184.1,
+      899.8
+    ],
+    "chamadas_planejamento": 5,
+    "chamadas_visao": 7,
+    "latencias_planejamento_ms": [
+      5528.8,
+      857.4,
+      5205.6,
+      1184.1,
+      899.8
+    ],
+    "latencias_visao_ms": [
+      7972.0,
+      6053.5,
+      7481.5,
+      7666.4,
+      6925.6,
+      12861.4,
+      7272.1
+    ],
+    "erros": {},
+    "telemetria_ausente": false,
+    "backend_trocado": false,
+    "backend_usado": "primary",
+    "modelos_usados": [
+      "gemini-2.5-flash"
+    ],
+    "trocas_chave": 0,
+    "trocas_backend": 0,
+    "chaves_usadas": [
+      0
+    ],
+    "erros_por_chave": {},
+    "eventos_pool": []
+  },
+  "trajetoria": {
+    "distancia_m": 6.85,
+    "arquivo": "pose.csv",
+    "amostras": 413
+  },
+  "seguranca": {
+    "agl_min_m": 0.34,
+    "obst_min_m": null,
+    "colisoes": null,
+    "setpoints_recusados": 0,
+    "setpoints_clampados": 0
+  },
+  "deteccao": {
+    "gt_por_frame": {
+      "analisados": 7,
+      "casados": 7,
+      "perdidos": 0,
+      "expirados": 0,
+      "reinicios": 0
+    },
+    "confirmadas": 1,
+    "verdadeiras": 1,
+    "falsos_positivos": 0,
+    "nao_verificaveis": 0,
+    "sem_ground_truth": 0,
+    "sem_pose_medida": 0,
+    "candidatos_nao_pontuados": 0,
+    "raio_fp_m": 15.0,
+    "evidencias": [
+      "/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/search_evidence/search_20261204_081928/target_step_007.json"
+    ],
+    "erro_pos_m": [
+      23.32
+    ],
+    "pessoas_reais": 5,
+    "pessoas_animadas": 10,
+    "abstencoes": 6,
+    "confirmacoes": [
+      {
+        "t_s": 80.58,
+        "tool": "search_for_target",
+        "classe": "verdadeira",
+        "dist_m": 23.32,
+        "backend": "vlm",
+        "conf_yolo": null,
+        "mission_id": "491f31b3ef18",
+        "frame_t_wall": 1796383161.2306385,
+        "frame_t_sim": 235.976,
+        "evidencia": "/mnt/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/search_evidence/search_20261204_081928/target_step_007.json",
+        "posture": "lying",
+        "box": [
+          600.0,
+          70.2,
+          662.4,
+          89.1
+        ],
+        "box_origem": "vlm",
+        "abstain": false,
+        "classe_instancia": "vitima",
+        "criterio_classe": "instancia",
+        "instancia_prim": "/World/Victims/victim_2",
+        "iou_instancia": 0.8902510215995338,
+        "associacao": "origem",
+        "calibracao": "origem",
+        "base_origem": "simulacao",
+        "pose_dt_s": 0.003112897,
+        "camera_info_dt_s": 0.032,
+        "motivo_associacao": ""
+      }
+    ],
+    "candidatos": []
+  },
+  "arquivos": [
+    "pose.csv",
+    "range_down.csv",
+    "status.log",
+    "gt_frames.jsonl",
+    "pedestres.csv",
+    "ground_truth.json"
+  ],
+  "anomalias": {
+    "recuo_clock": []
+  }
+}

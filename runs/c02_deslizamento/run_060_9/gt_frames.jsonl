@@ -1,0 +1,5 @@
+{"chave_ns": 49320000000, "estado": "casado", "instancias": []}
+{"chave_ns": 53800000000, "estado": "casado", "instancias": []}
+{"chave_ns": 55400000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_4", "classe": "vitima", "bbox": [496.0, 20.0, 530.0, 30.0]}]}
+{"chave_ns": 60328000000, "estado": "casado", "instancias": []}
+{"chave_ns": 61896000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_2", "classe": "vitima", "bbox": [591.0, 24.0, 639.0, 34.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_0", "classe": "pedestre", "bbox": [306.0, 28.0, 324.0, 92.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_9", "classe": "pedestre", "bbox": [23.0, 0.0, 50.0, 56.0]}]}

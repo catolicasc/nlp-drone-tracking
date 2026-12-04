@@ -79,3 +79,9 @@ com `VLM HTTP 429 … (pool esgotado apos 2 tentativa(s); quarentena: ['fallback
 | `run_046_12` | 12 | `yolo_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
 
 **A re-executar (protocolo §4, `lancar.sh` com `--retomar`; 24 missões):** seed 4: yolo_only; seed 5: hibrido, vlm_only, yolo_only; seed 6: hibrido, vlm_only; seed 7: hibrido, vlm_only, yolo_only; seed 8: hibrido, vlm_only e **yolo_only** (par ausente: o driver registrou `seed 8 yolo_only: SEM RUN FECHADO` em 04:29 e a seed 8 ficou com 3 runs; causa não investigada, os `/tmp/campanha_*.log` do WSL foram sobrescritos pelas missões seguintes); seed 9: hibrido, vlm_only, yolo_only; seed 10: hibrido, vlm_only, yolo_only; seed 11: hibrido, vlm_only, yolo_only; seed 12: hibrido, vlm_only, yolo_only. Pré-condição: quota/chaves do VLM disponíveis (decisão do pesquisador); com o driver novo, **2 missões consecutivas com infra do VLM param a campanha** e a linha entra em "Paradas do driver" abaixo.
+
+## Paradas do driver por infraestrutura do VLM (#123)
+
+| data | seed | condicao | runs consecutivas | acao |
+| --- | --- | --- | --- | --- |
+| 2026-12-04 08:59 | 10 | hibrido | run_064_10, run_065_10 | driver PAROU apos 2 missoes consecutivas com `infra: vlm indisponivel` (quota, chave ou rede do VLM); nada mais foi executado. Corrigir a causa e relancar com `--retomar` (repete so os pares invalidos e os ausentes) |

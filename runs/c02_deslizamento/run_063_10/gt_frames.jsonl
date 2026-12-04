@@ -1,0 +1,11 @@
+{"chave_ns": 50056000000, "estado": "casado", "instancias": []}
+{"chave_ns": 54376000000, "estado": "casado", "instancias": []}
+{"chave_ns": 67272000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_4", "classe": "vitima", "bbox": [394.0, 21.0, 439.0, 32.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_3", "classe": "pedestre", "bbox": [487.0, 114.0, 520.0, 215.0]}]}
+{"chave_ns": 80776000000, "estado": "casado", "instancias": [{"prim": "/World/Characters/pedestrians/pedestrians_0", "classe": "pedestre", "bbox": [787.0, 90.0, 823.0, 180.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_6", "classe": "pedestre", "bbox": [117.0, 10.0, 154.0, 86.0]}]}
+{"chave_ns": 105128000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_2", "classe": "vitima", "bbox": [278.0, 50.0, 337.0, 61.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_4", "classe": "pedestre", "bbox": [328.0, 0.0, 347.0, 53.0]}]}
+{"chave_ns": 111016000000, "estado": "casado", "instancias": []}
+{"chave_ns": 114504000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_3", "classe": "vitima", "bbox": [253.0, 51.0, 290.0, 64.0]}, {"prim": "/World/Victims/victim_5", "classe": "vitima", "bbox": [440.0, 18.0, 485.0, 27.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_2", "classe": "pedestre", "bbox": [432.0, 0.0, 440.0, 8.0]}]}
+{"chave_ns": 123016000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_3", "classe": "vitima", "bbox": [958.0, 85.0, 959.0, 88.0]}]}
+{"chave_ns": 132808000000, "estado": "casado", "instancias": []}
+{"chave_ns": 137256000000, "estado": "casado", "instancias": [{"prim": "/World/Characters/pedestrians/pedestrians_3", "classe": "pedestre", "bbox": [254.0, 169.0, 332.0, 288.0]}]}
+{"chave_ns": 150632000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_4", "classe": "vitima", "bbox": [404.0, 21.0, 448.0, 32.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_9", "classe": "pedestre", "bbox": [331.0, 79.0, 354.0, 159.0]}]}

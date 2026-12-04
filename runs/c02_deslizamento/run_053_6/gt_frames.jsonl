@@ -1,0 +1,9 @@
+{"chave_ns": 166632000000, "estado": "casado", "instancias": []}
+{"chave_ns": 170120000000, "estado": "casado", "instancias": [{"prim": "/World/Characters/pedestrians/pedestrians_0", "classe": "pedestre", "bbox": [635.0, 414.0, 710.0, 539.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_2", "classe": "pedestre", "bbox": [693.0, 0.0, 696.0, 4.0]}]}
+{"chave_ns": 175560000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_3", "classe": "vitima", "bbox": [460.0, 58.0, 511.0, 69.0]}, {"prim": "/World/Victims/victim_5", "classe": "vitima", "bbox": [488.0, 32.0, 539.0, 44.0]}]}
+{"chave_ns": 183112000000, "estado": "casado", "instancias": []}
+{"chave_ns": 184232000000, "estado": "casado", "instancias": []}
+{"chave_ns": 185288000000, "estado": "casado", "instancias": []}
+{"chave_ns": 186376000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_4", "classe": "vitima", "bbox": [362.0, 0.0, 399.0, 3.0]}]}
+{"chave_ns": 187432000000, "estado": "casado", "instancias": [{"prim": "/World/Characters/pedestrians/pedestrians_0", "classe": "pedestre", "bbox": [19.0, 180.0, 86.0, 305.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_3", "classe": "pedestre", "bbox": [72.0, 0.0, 89.0, 21.0]}]}
+{"chave_ns": 193192000000, "estado": "casado", "instancias": [{"prim": "/World/Victims/victim_2", "classe": "vitima", "bbox": [332.0, 41.0, 384.0, 54.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_0", "classe": "pedestre", "bbox": [764.0, 425.0, 834.0, 539.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_2", "classe": "pedestre", "bbox": [410.0, 0.0, 421.0, 26.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_3", "classe": "pedestre", "bbox": [886.0, 0.0, 907.0, 30.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_9", "classe": "pedestre", "bbox": [11.0, 0.0, 29.0, 47.0]}]}
