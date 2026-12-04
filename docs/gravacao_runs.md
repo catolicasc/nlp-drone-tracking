@@ -1110,6 +1110,18 @@ rodou a 0,395× contra 0,45× antes, já nos primeiros 120 s, antes das missões
 com VLM hospedado gravada em `true` (só a híbrida acidental, sem gravador), então o Δt e a taxa de `origem` de uma missão híbrida
 completa ficam para o lote de fumaça da c02.
 
+### Precedência do ambiente da campanha (#118)
+
+O tratamento de cada run vem do **ambiente do processo** (`PERCEPTION_MODE`, `YOLO_*`, `YOLO_CONFIRM_VLM`, `MAVROS_USE_SIM_TIME`), e o gravador só o **registra**
+(`config.perception_mode`, `config.detector`, `config.yolo_confirm_vlm`; `condicao` é o rótulo passado ao gravador). A ordem de precedência é
+**export do driver > `runs/<campanha>/ambiente.env` > `.env`**: o driver (`scripts/win/campanha.sh`) exporta ao WSL, comando a comando, as chaves do `ambiente.env` e `PERCEPTION_MODE` por condição,
+e `v2_load_dotenv` (`scripts/lib/env.sh`) **nunca sobrescreve variável já exportada** (inclusive exportada vazia: `YOLO_TILING=` é "quadro inteiro", não "ausente"); o `.env` só preenche o que falta
+(segredos do VLM, caminhos). Sem `ambiente.env` (c01, uso interativo) nada é exportado pelo driver e o `.env` vale como sempre. Detalhe da c02: `docs/reproducao_c02.md` ("Precedência do ambiente").
+
+O validador não confia no rótulo: `agregar_runs.py --validar` reprova manifest cuja `condicao` não bate com `config.perception_mode` (`hibrido→hybrid`, `yolo_only→yolo_only`, `vlm_only→vlm_only`,
+`varredura_fixa→yolo_only`), e `--protocolo c02` (ou `config.perfil_cenario == "c02"`) reprova `config.detector.tiling` ≠ `null`, híbrido com `config.yolo_confirm_vlm` ≠ `true` e, só com a opção explícita,
+o que não é verificável (perfil, modo ou detector ausentes). Confirmação com caixa e `associacao` ≠ `origem` é **aviso forte** (não invalida): com `MAVROS_USE_SIM_TIME=true` a pose casa na origem.
+
 ### Continuidade do `/clock` entre missões do mesmo boot (#112)
 
 Seis missões em três boots do Isaac (001+002, 003+004 e 005+006: um boot por par): `config.clock.regressoes = 0` e

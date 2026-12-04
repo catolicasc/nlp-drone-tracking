@@ -7,8 +7,9 @@
 #
 # O ambiente da campanha (detector, base de tempo do MAVROS, perfil do cenario, piso do YOLO, teto de parede) esta em
 # `runs/c02_deslizamento/ambiente.env` (congelado com o protocolo) e e lido pelo driver, que o repassa ao WSL comando a
-# comando: YOLO_MODEL=models/c02_yolov8s_person.pt YOLO_IMGSZ=960 YOLO_CONF=0.5 YOLO_DEVICE=cpu MAVROS_USE_SIM_TIME=true,
-# scenario.profile=c02 e `-p yolo_conf_min:=0.5` no gravador. Nada de chave de API aqui: elas ficam so no .env.
+# comando: YOLO_MODEL=models/c02_yolov8s_person.pt YOLO_IMGSZ=960 YOLO_CONF=0.5 YOLO_DEVICE=cpu YOLO_TILING= (vazio) YOLO_CONFIRM_VLM=true
+# MAVROS_USE_SIM_TIME=true, mais PERCEPTION_MODE por condicao, scenario.profile=c02 e `-p yolo_conf_min:=0.5` no gravador. Precedencia
+# (errata 2, #118): export do driver > ambiente.env > .env (v2_load_dotenv nunca sobrescreve variavel exportada). Chave de API: so no .env.
 cd /c/projs/msc/npl-drone-mestrado/npl-drone-tracking || exit 1
 SEEDS="${1:-$(tr '\n' ' ' < runs/c02_deslizamento/seeds.txt)}"
 SAIDA=runs/c02_deslizamento/driver.out

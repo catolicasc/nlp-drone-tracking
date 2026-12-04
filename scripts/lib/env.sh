@@ -14,23 +14,29 @@ if [ -z "${PROJECT_ROOT:-}" ]; then
   return 1 2>/dev/null || exit 1
 fi
 
-# Carrega .env tolerando CRLF (arquivo pode ter sido editado no Windows).
-# Variaveis do DETECTOR que o chamador exporta ANTES (driver de campanha, #116) e que prevalecem sobre o .env: sem isso o
-# `YOLO_MODEL=yolov8n.pt` do .env sobrescreveria os pesos da campanha em silencio. So estas: o resto do .env segue valendo.
-V2_ENV_DO_CHAMADOR_PREVALECE="YOLO_MODEL YOLO_IMGSZ YOLO_CONF YOLO_DEVICE YOLO_TILING"
-
+# Carrega .env tolerando CRLF.
+# PRECEDENCIA (#118, regra geral): variavel JA EXPORTADA no ambiente NUNCA e sobrescrita pelo `.env`; o `.env` so preenche o que
+# falta (os segredos, como LVLM_API_KEY, continuam vindo dele). Vale para toda variavel exportada, inclusive a exportada VAZIA
+# (`export YOLO_TILING=` = "quadro inteiro" e nao "ausente"). Ordem efetiva numa campanha: export do driver > `ambiente.env`
+# (o driver o exporta) > `.env`. Antes (#116) so cinco `YOLO_*` prevaleciam; um `.env` com PERCEPTION_MODE, MAVROS_USE_SIM_TIME
+# ou YOLO_CONFIRM_VLM trocava o braco ou o relogio da campanha em silencio. Variavel so de shell (nao exportada) nao conta.
 v2_load_dotenv() {
   local f="$PROJECT_ROOT/.env" n
   [ -f "$f" ] || return 0
-  local -a salvos=()
-  for n in $V2_ENV_DO_CHAMADOR_PREVALECE; do
-    if [ -n "${!n+x}" ]; then salvos+=("$n=${!n}"); fi
-  done
+  local -a nomes=() valores=()
+  while IFS= read -r n; do
+    [[ "$n" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue   # `compgen -e` tambem lista funcoes exportadas (BASH_FUNC_x%%)
+    [ "$n" = "_" ] && continue
+    nomes+=("$n"); valores+=("${!n}")
+  done < <(compgen -e)
   set -a
   # shellcheck source=/dev/null
-  source <(sed 's/\r$//' "$f")
+  source <(sed 's/$//' "$f")
   set +a
-  for n in "${salvos[@]}"; do export "$n"; done
+  local i
+  for i in "${!nomes[@]}"; do
+    export "${nomes[$i]}=${valores[$i]}" 2>/dev/null || true   # readonly (UID, BASHOPTS...) nao muda mesmo: ignora
+  done
   return 0
 }
 

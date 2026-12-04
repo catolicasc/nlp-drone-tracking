@@ -78,38 +78,212 @@ def test_arquivo_inexistente_e_erro(tmp_path):
     assert r.returncode == 1 and "inexistente" in r.stderr
 
 
-# ----------------------------------------------------------------------------------------- precedencia sobre o .env
+# ----------------------------------------------------------------------------------------- precedencia sobre o .env (#118)
+
+# Tudo que o driver exporta ao agente/MAVROS/baseline (ambiente.env + PERCEPTION_MODE por condicao) com um valor "do protocolo"
+# e um valor HOSTIL que um `.env` de maquina poderia ter. Mais SCENARIO_PROFILE (nao e lido pelo codigo, mas e o exemplo de variavel
+# de campanha do #118) e uma variavel arbitraria.
+VARIAVEIS_DO_DRIVER = {
+    "PERCEPTION_MODE": ("vlm_only", "hybrid"),
+    "MAVROS_USE_SIM_TIME": ("true", "false"),
+    "YOLO_CONFIRM_VLM": ("true", "false"),
+    "YOLO_MODEL": ("models/c02_yolov8s_person.pt", "yolov8n.pt"),
+    "YOLO_IMGSZ": ("960", "640"),
+    "YOLO_CONF": ("0.5", "0.25"),
+    "YOLO_DEVICE": ("cpu", "cuda:0"),
+    "YOLO_TILING": ("", "2x2@0.2"),          # exportado VAZIO = quadro inteiro; o `.env` nao pode liga-lo
+    "SCENARIO_PROFILE": ("c02", "c01"),
+    "OUTRA_VARIAVEL_QUALQUER": ("do_chamador", "do_env"),
+}
+PREFIXOS_LIDOS = "|".join(sorted(VARIAVEIS_DO_DRIVER)) + "|LVLM_API_KEY|SO_DO_ENV"
+
 
 def _carregar_dotenv(tmp_path: Path, dotenv: str, antes: str = "", set_u: bool = True) -> dict[str, str]:
     (tmp_path / ".env").write_text(dotenv, encoding="utf-8")
     script = (f'{"set -u; " if set_u else ""}export PROJECT_ROOT="{tmp_path.as_posix()}"; {antes} source "{ENV_SH.as_posix()}"; '
-              'v2_load_dotenv; env | grep -E "^(YOLO_|OUTRA_)" | sort')
+              f'v2_load_dotenv; env | grep -E "^({PREFIXOS_LIDOS})=" | sort')
     r = _bash(script)
     assert r.returncode == 0, r.stderr
     return dict(l.split("=", 1) for l in r.stdout.splitlines())
 
 
-def test_export_do_chamador_prevalece_sobre_o_dotenv_no_detector(tmp_path):
-    """O trap do #116: o `.env` tem YOLO_MODEL=yolov8n.pt e sobrescrevia o modelo exportado pelo driver."""
-    got = _carregar_dotenv(tmp_path, "YOLO_MODEL=yolov8n.pt\nYOLO_CONF=0.35\nYOLO_DEVICE=cpu\nOUTRA_X=do_env\n",
-                           antes="export YOLO_MODEL=models/c02.pt YOLO_IMGSZ=960 YOLO_CONF=0.5;")
-    assert got == {"YOLO_MODEL": "models/c02.pt", "YOLO_IMGSZ": "960", "YOLO_CONF": "0.5", "YOLO_DEVICE": "cpu", "OUTRA_X": "do_env"}
+def _bash_exports(variaveis: dict[str, str]) -> str:
+    return "".join(f"export {k}='{v}'; " for k, v in variaveis.items())
 
 
-def test_sem_export_do_chamador_o_dotenv_vale_como_na_c01(tmp_path):
-    got = _carregar_dotenv(tmp_path, "YOLO_MODEL=yolov8n.pt\nYOLO_CONF=0.5\r\nOUTRA_X=1\n")
-    assert got == {"YOLO_MODEL": "yolov8n.pt", "YOLO_CONF": "0.5", "OUTRA_X": "1"}
+def _dotenv_hostil() -> str:
+    return "".join(f"{k}={hostil}\n" for k, (_, hostil) in VARIAVEIS_DO_DRIVER.items())
 
 
-def test_so_as_chaves_do_detector_prevalecem(tmp_path):
-    """Qualquer outra variavel exportada antes continua sendo sobrescrita pelo .env (comportamento anterior)."""
-    got = _carregar_dotenv(tmp_path, "OUTRA_X=do_env\n", antes="export OUTRA_X=do_chamador;")
-    assert got == {"OUTRA_X": "do_env"}
+@pytest.mark.parametrize("nome", sorted(VARIAVEIS_DO_DRIVER))
+def test_variavel_exportada_nunca_e_sobrescrita_pelo_dotenv(tmp_path, nome):
+    """Regra geral do #118, uma variavel por vez: o `.env` traz o valor hostil, o chamador exportou o do protocolo."""
+    protocolo, hostil = VARIAVEIS_DO_DRIVER[nome]
+    got = _carregar_dotenv(tmp_path, f"{nome}={hostil}\n", antes=_bash_exports({nome: protocolo}))
+    assert got == {nome: protocolo}
+
+
+def test_todas_as_variaveis_do_driver_juntas_prevalecem_sobre_um_dotenv_hostil(tmp_path):
+    got = _carregar_dotenv(tmp_path, _dotenv_hostil(), antes=_bash_exports({k: v[0] for k, v in VARIAVEIS_DO_DRIVER.items()}))
+    assert got == {k: v[0] for k, v in VARIAVEIS_DO_DRIVER.items()}
+
+
+def test_export_vazio_do_chamador_prevalece_e_nao_conta_como_ausente(tmp_path):
+    """`export YOLO_TILING=` (quadro inteiro) e uma escolha do driver: o `.env` com tiling nao a desfaz (a sonda do Codex, #116)."""
+    got = _carregar_dotenv(tmp_path, "YOLO_TILING=2x2@0.2\n", antes="export YOLO_TILING=;")
+    assert got == {"YOLO_TILING": ""}
+
+
+def test_sem_export_do_chamador_o_dotenv_vale(tmp_path):
+    """Caso inverso: nada exportado, o `.env` preenche tudo (c01, uso interativo, segredos)."""
+    got = _carregar_dotenv(tmp_path, _dotenv_hostil() + "LVLM_API_KEY=segredo\r\nSO_DO_ENV=1\n")
+    assert got == {**{k: v[1] for k, v in VARIAVEIS_DO_DRIVER.items()}, "LVLM_API_KEY": "segredo", "SO_DO_ENV": "1"}
+
+
+def test_dotenv_so_preenche_o_que_falta_e_o_segredo_vem_dele(tmp_path):
+    got = _carregar_dotenv(tmp_path, "YOLO_MODEL=yolov8n.pt\nYOLO_CONF=0.35\nLVLM_API_KEY=segredo\n",
+                           antes="export YOLO_MODEL=models/c02.pt YOLO_IMGSZ=960;")
+    assert got == {"YOLO_MODEL": "models/c02.pt", "YOLO_IMGSZ": "960", "YOLO_CONF": "0.35", "LVLM_API_KEY": "segredo"}
+
+
+def test_variavel_de_shell_nao_exportada_nao_prevalece(tmp_path):
+    """So conta o que esta EXPORTADO (o que um processo filho herda); uma variavel local do shell nao e do chamador."""
+    got = _carregar_dotenv(tmp_path, "OUTRA_VARIAVEL_QUALQUER=do_env\n", antes="OUTRA_VARIAVEL_QUALQUER=local;")
+    assert got == {"OUTRA_VARIAVEL_QUALQUER": "do_env"}
+
+
+def test_valor_exportado_com_espacos_e_aspas_volta_intacto(tmp_path):
+    got = _carregar_dotenv(tmp_path, "SO_DO_ENV=x\nOUTRA_VARIAVEL_QUALQUER=y\n", antes="export OUTRA_VARIAVEL_QUALQUER=\"a b 'c' \\$d\";")
+    assert got == {"OUTRA_VARIAVEL_QUALQUER": "a b 'c' $d", "SO_DO_ENV": "x"}
 
 
 def test_dotenv_ausente_nao_falha(tmp_path):
     r = _bash(f'set -eu; export PROJECT_ROOT="{tmp_path.as_posix()}"; source "{ENV_SH.as_posix()}"; v2_load_dotenv; echo ok')
     assert r.returncode == 0 and r.stdout.strip() == "ok"
+
+
+def test_dotenv_que_tenta_mudar_variavel_somente_leitura_nao_derruba_o_carregamento(tmp_path):
+    (tmp_path / ".env").write_text("SO_DO_ENV=1\n", encoding="utf-8")
+    r = _bash(f'set -eu; export PROJECT_ROOT="{tmp_path.as_posix()}"; source "{ENV_SH.as_posix()}"; v2_load_dotenv; echo "$SO_DO_ENV"')
+    assert r.returncode == 0 and r.stdout.strip() == "1"
+
+
+# ------------------------------------------- ambiente efetivo da campanha: ambiente.env + driver + `.env` hostil (#118)
+
+CONDICAO_PARA_MODO = {"hibrido": "hybrid", "yolo_only": "yolo_only", "vlm_only": "vlm_only", "varredura_fixa": "yolo_only"}
+DOTENV_HOSTIL_C02 = (
+    "YOLO_TILING=2x2@0.2\nPERCEPTION_MODE=hybrid\nMAVROS_USE_SIM_TIME=false\nYOLO_CONFIRM_VLM=false\n"
+    "YOLO_MODEL=yolov8n.pt\nYOLO_IMGSZ=640\nYOLO_CONF=0.25\nYOLO_DEVICE=cuda:0\nSCENARIO_PROFILE=c01\nLVLM_API_KEY=segredo\n")
+# o que o protocolo da c02 fixa (§0/§2) para toda condicao, menos PERCEPTION_MODE (por condicao, no driver)
+AMBIENTE_C02_ESPERADO = {
+    "YOLO_MODEL": "models/c02_yolov8s_person.pt", "YOLO_IMGSZ": "960", "YOLO_CONF": "0.5", "YOLO_DEVICE": "cpu", "YOLO_TILING": "",
+    "YOLO_CONFIRM_VLM": "true", "MAVROS_USE_SIM_TIME": "true",
+}
+
+
+def test_driver_mapeia_cada_condicao_para_o_modo_de_percepcao_do_protocolo():
+    """`rodar_condicao` de scripts/win/campanha.sh: o export inline `PERCEPTION_MODE=$modo` sai deste `case`."""
+    texto = (RAIZ / "scripts" / "win" / "campanha.sh").read_text(encoding="utf-8")
+    case = re.search(r'case "\$cond" in (.*?) esac', texto, re.S).group(1)
+    achado = dict(re.findall(r"(\w+)\) modo=(\w+) ;;", case))
+    assert achado == {"hibrido": "hybrid", "yolo_only": "yolo_only", "vlm_only": "vlm_only", "varredura_fixa": "yolo_only"} == CONDICAO_PARA_MODO
+    assert 'PERCEPTION_MODE=$modo nohup setsid ./scripts/v2_agent.sh' in texto
+    baseline = (RAIZ / "scripts" / "v2_baseline.sh").read_text(encoding="utf-8")
+    assert baseline.index("v2_load_dotenv") < baseline.index("export PERCEPTION_MODE=yolo_only")   # a varredura fixa fixa o modo DEPOIS do .env
+
+
+def _ambiente_efetivo(tmp_path: Path, dotenv: str, modo: str) -> dict[str, str]:
+    """Reproduz o que o driver faz ao lancar o agente no WSL: `ambiente_campanha_exports` do ambiente.env da c02, `PERCEPTION_MODE=$modo`
+    inline, e o script le o `.env` com `v2_load_dotenv`. Devolve o ambiente que o processo do agente enxerga."""
+    (tmp_path / ".env").write_text(dotenv, encoding="utf-8")
+    nomes = "|".join(list(AMBIENTE_C02_ESPERADO) + ["PERCEPTION_MODE", "SCENARIO_PROFILE", "LVLM_API_KEY"])
+    script = (f'source "{LIB.as_posix()}"; eval "$(ambiente_campanha_exports "{(C02 / "ambiente.env").as_posix()}")"; '
+              f'PERCEPTION_MODE={modo} bash -c \'export PROJECT_ROOT="{tmp_path.as_posix()}"; source "{ENV_SH.as_posix()}"; '
+              f'v2_load_dotenv; env | grep -E "^({nomes})="\' | sort')
+    r = _bash(script)
+    assert r.returncode == 0, r.stderr
+    return dict(l.split("=", 1) for l in r.stdout.splitlines())
+
+
+@pytest.mark.parametrize("condicao", sorted(CONDICAO_PARA_MODO))
+def test_ambiente_efetivo_da_c02_e_o_do_protocolo_mesmo_com_dotenv_hostil(tmp_path, condicao):
+    efetivo = _ambiente_efetivo(tmp_path, DOTENV_HOSTIL_C02, CONDICAO_PARA_MODO[condicao])
+    assert efetivo.pop("LVLM_API_KEY") == "segredo"                       # o .env continua dando o que o protocolo nao fixa
+    assert efetivo.pop("SCENARIO_PROFILE") == "c01"                       # nao e do driver (o perfil vai pelo sim.yaml): o .env vale
+    assert efetivo == {**AMBIENTE_C02_ESPERADO, "PERCEPTION_MODE": CONDICAO_PARA_MODO[condicao]}
+
+
+def test_ambiente_da_c02_exporta_explicitamente_tiling_vazio_e_confirmacao_do_hibrido():
+    r = _bash(f'source "{LIB.as_posix()}"; ambiente_campanha_exports "{(C02 / "ambiente.env").as_posix()}"')
+    assert r.returncode == 0, r.stderr
+    assert "export YOLO_TILING=''; " in r.stdout and "export YOLO_CONFIRM_VLM='true'; " in r.stdout
+    assert "export MAVROS_USE_SIM_TIME='true'; " in r.stdout
+    assert "PERCEPTION_MODE" not in r.stdout, "o modo e por condicao: quem o exporta e o driver, nao o arquivo congelado"
+
+
+def test_ambiente_env_recusa_perception_mode_no_arquivo(tmp_path):
+    r = _exports(_ambiente(tmp_path, "PERCEPTION_MODE=hybrid\n"))
+    assert r.returncode == 1 and "chave nao permitida" in r.stderr
+
+
+# --------------------------------------- cadeia real: scripts do agente e do MAVROS com `ros2` falso (parametros efetivos) (#118)
+
+SCRIPTS_CADEIA = ("v2_agent.sh", "v2_start_mavros.sh", "run_mavros_px4.sh")
+
+
+def _arvore_cadeia(tmp_path: Path) -> Path:
+    """Copia dos scripts reais (env.sh, v2_agent.sh, v2_start_mavros.sh, run_mavros_px4.sh) com `v2_source_ros` neutro e um `ros2` falso
+    que imprime os argumentos e as variaveis que o processo final enxerga. `ros2_ws` e `config` sao links para os reais."""
+    raiz = tmp_path / "trk"
+    (raiz / "scripts" / "lib").mkdir(parents=True)
+    for rel in ("scripts/lib/env.sh", "scripts/lib/yolo_env.sh", "scripts/lib/simcfg.py", *(f"scripts/{s}" for s in SCRIPTS_CADEIA)):
+        shutil.copy(RAIZ / rel, raiz / rel)
+    with (raiz / "scripts" / "lib" / "env.sh").open("a", encoding="utf-8", newline="\n") as f:
+        f.write("\nv2_source_ros() { :; }\nv2_print_clock_status() { :; }\n")   # sem ROS: o foco e a precedencia do .env
+    (raiz / "ros2_ws").symlink_to(RAIZ / "ros2_ws")
+    (raiz / "config").symlink_to(RAIZ / "config")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    ros2 = bin_ / "ros2"
+    ros2.write_text('#!/usr/bin/env bash\n'
+                    'case "$1" in pkg) exit 0 ;; topic) exit 1 ;; esac\n'
+                    'echo "ARGS=$*"; for n in PERCEPTION_MODE MAVROS_USE_SIM_TIME YOLO_CONFIRM_VLM YOLO_MODEL YOLO_IMGSZ YOLO_CONF YOLO_DEVICE '
+                    'YOLO_TILING; do echo "$n=${!n-<ausente>}"; done\n', encoding="utf-8")
+    ros2.chmod(0o755)
+    return raiz
+
+
+def _rodar_script(raiz: Path, tmp_path: Path, script: str, modo: str | None) -> dict[str, str]:
+    exports = _bash(f'source "{LIB.as_posix()}"; ambiente_campanha_exports "{(C02 / "ambiente.env").as_posix()}"').stdout
+    inline = f"PERCEPTION_MODE={modo} " if modo else ""
+    r = _bash(f'PATH="{tmp_path.as_posix()}/bin:$PATH" GEOGRAPHICLIB_DATA=/x; {exports} {inline}bash scripts/{script}', cwd=raiz)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return dict(l.split("=", 1) for l in r.stdout.splitlines() if re.match(r"^[A-Z_]+=", l))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="cadeia dos scripts do WSL (bash + python3 + PyYAML); no Windows so no WSL")
+@pytest.mark.parametrize("condicao", ["hibrido", "yolo_only", "vlm_only"])
+def test_agente_recebe_o_modo_e_o_detector_do_protocolo_apesar_do_dotenv(tmp_path, condicao):
+    pytest.importorskip("yaml")
+    raiz = _arvore_cadeia(tmp_path)
+    (raiz / ".env").write_text(DOTENV_HOSTIL_C02, encoding="utf-8")
+    saida = _rodar_script(raiz, tmp_path, "v2_agent.sh", CONDICAO_PARA_MODO[condicao])
+    assert {k: saida[k] for k in AMBIENTE_C02_ESPERADO} == AMBIENTE_C02_ESPERADO
+    assert saida["PERCEPTION_MODE"] == CONDICAO_PARA_MODO[condicao]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="cadeia dos scripts do WSL")
+def test_mavros_sobe_com_use_sim_time_true_apesar_do_dotenv(tmp_path):
+    raiz = _arvore_cadeia(tmp_path)
+    (raiz / ".env").write_text(DOTENV_HOSTIL_C02, encoding="utf-8")
+    r = _bash(f'PATH="{tmp_path.as_posix()}/bin:$PATH" GEOGRAPHICLIB_DATA=/x; export MAVROS_USE_SIM_TIME=true; bash scripts/v2_start_mavros.sh',
+              cwd=raiz)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "use_sim_time:=true" in r.stdout and "use_sim_time:=false" not in r.stdout
+    # contraprova: sem o export do driver o .env vale (comportamento da c01 e do uso interativo)
+    r = _bash(f'PATH="{tmp_path.as_posix()}/bin:$PATH" GEOGRAPHICLIB_DATA=/x; bash scripts/v2_start_mavros.sh', cwd=raiz)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "use_sim_time:=false" in r.stdout
 
 
 # ------------------------------------------------------------------------------- ambiente.env da c02 x pesos x protocolo
@@ -123,6 +297,8 @@ def _par(chave: str) -> str:
 def test_ambiente_da_c02_vale_para_o_detector_escolhido_na_113():
     assert _par("YOLO_MODEL") == "models/c02_yolov8s_person.pt"
     assert _par("YOLO_IMGSZ") == "960" and _par("YOLO_CONF") == "0.5" and _par("YOLO_TILING") == ""
+    assert _par("YOLO_CONFIRM_VLM") == "true"
+    assert re.search(r"^YOLO_TILING=$", (C02 / "ambiente.env").read_text(encoding="utf-8"), re.M), "o tiling desligado tem de ser EXPLICITO (#118)"
     assert _par("YOLO_DEVICE") == "cpu"
     assert _par("MAVROS_USE_SIM_TIME") == "true"
     assert _par("CAMPANHA_PERFIL") == "c02" and _par("CAMPANHA_YOLO_CONF_MIN") == "0.5"
@@ -149,6 +325,7 @@ def test_protocolo_congelado_cita_o_mesmo_detector_e_o_mesmo_ambiente():
         assert esperado in texto, esperado
     assert re.search(r"imgsz\s*(=|\*\*)?\s*960", texto) or "960" in texto
     assert "YOLOv8n conf" not in texto, "o §2 ainda descreve o detector da c01"
+    assert "**Errata 2**" in texto and "export do driver > `ambiente.env` > `.env`" in texto and "YOLO_TILING=" in texto   # #118
     assert re.search(r"CONGELADO em 2026-12-04 no commit `[0-9a-f]{7,40}`", texto), "cabecalho sem data e commit do congelamento"
 
 
@@ -192,6 +369,7 @@ def test_driver_dry_loga_o_ambiente_e_nao_mexe_no_sim_yaml(tmp_path, com_ambient
     assert re.search(r"--- seed 1: ordem(\s+\w+){4}\s*$", log, re.M) and "--- seed 2: ordem" in log
     if com_ambiente:
         assert "export YOLO_MODEL='models/c02_yolov8s_person.pt'" in log and "export MAVROS_USE_SIM_TIME='true'" in log
+        assert "export YOLO_TILING=''" in log and "export YOLO_CONFIRM_VLM='true'" in log      # explicitos (#118)
         assert "perfil=c02" in log and "yolo_conf_min=0.5" in log and "timeout_missao=1800s" in log
     else:
         assert "ambiente: (nenhum" in log and "timeout_missao=900s" in log

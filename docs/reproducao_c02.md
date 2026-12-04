@@ -38,8 +38,28 @@ Protocolo **congelado em 2026-12-04** (`runs/c02_deslizamento/protocolo.md`, con
 | Análise | Python 3.12, só stdlib no agregador (matplotlib opcional para `--figuras`) |
 
 Esses valores NÃO ficam no `.env` (o `.env` do repositório ainda tem `YOLO_MODEL=yolov8n.pt` da c01): estão em `runs/c02_deslizamento/ambiente.env` e o driver os repassa ao WSL
-comando a comando. `v2_load_dotenv` (`scripts/lib/env.sh`) deixa o export do chamador prevalecer sobre o `.env` para `YOLO_MODEL`, `YOLO_IMGSZ`, `YOLO_CONF`, `YOLO_DEVICE` e `YOLO_TILING`;
-sem isso o `.env` sobrescreveria o detector da campanha em silêncio. Confira sempre `config.detector.sha256` no primeiro manifest.
+comando a comando. Confira sempre `config.detector.sha256` no primeiro manifest.
+
+### Precedência do ambiente (errata 2, #118)
+
+**export do driver > `ambiente.env` > `.env`.** `v2_load_dotenv` (`scripts/lib/env.sh`) **nunca sobrescreve variável já exportada**: o `.env` só preenche o que falta
+(as chaves do VLM, caminhos e o que o protocolo não fixa). Antes da #118 só cinco `YOLO_*` prevaleciam, e um `.env` com `PERCEPTION_MODE`, `MAVROS_USE_SIM_TIME` ou `YOLO_CONFIRM_VLM`
+trocava o braço, a base de tempo da pose ou a confirmação do híbrido em silêncio (Codex, #116). Quem exporta o quê:
+
+| Variável | Quem exporta | Valor na c02 |
+| --- | --- | --- |
+| `YOLO_MODEL`, `YOLO_IMGSZ`, `YOLO_CONF`, `YOLO_DEVICE` | `ambiente.env` → driver | `models/c02_yolov8s_person.pt`, `960`, `0.5`, `cpu` |
+| `YOLO_TILING` | `ambiente.env` → driver | **vazio** = quadro inteiro (`export YOLO_TILING=''`; um `.env` com `2x2@0.2` não o liga) |
+| `YOLO_CONFIRM_VLM` | `ambiente.env` → driver | `true` (só o híbrido a lê; as outras condições ignoram) |
+| `MAVROS_USE_SIM_TIME` | `ambiente.env` → driver (PX4/MAVROS e agente/baseline herdam) | `true` |
+| `PERCEPTION_MODE` | driver, por condição (`rodar_condicao`) | `hibrido→hybrid`, `yolo_only→yolo_only`, `vlm_only→vlm_only`, `varredura_fixa→yolo_only` (o baseline o fixa de novo) |
+| perfil do cenário | driver grava `scenario.profile=c02` em `config/sim.yaml` (`CAMPANHA_PERFIL`) | `c02`; `config.perfil_cenario` no manifest |
+| `LVLM_*`, `OPENAI_*`, caminhos | só o `.env` | — |
+
+O que o `.env` ainda decide (segredos, caminhos, `LVLM_MODEL`…) não muda o tratamento. Uma variável só de shell (não exportada) não conta como "já exportada".
+**Conferência por run:** `agregar_runs.py … --validar --protocolo c02` reprova manifest cujo `condicao` difere do `config.perception_mode` efetivo, com `config.detector.tiling` ≠ `null`,
+com `config.perfil_cenario` ≠ `c02` ou híbrido com `config.yolo_confirm_vlm` ≠ `true`, e dá **aviso forte** (sem invalidar) para confirmação com caixa e `associacao` ≠ `origem`
+(sintoma de `MAVROS_USE_SIM_TIME` errado). A seed 1 (lote de fumaça) foi conferida e permanece válida (4/4, `tiling` null, `associacao=origem`).
 
 ## 4. Refazer a campanha (precisa de Isaac + WSL)
 
@@ -72,8 +92,9 @@ A reexecução **não** reproduz os números bit a bit: o VLM hospedado não é 
 Da raiz do repositório pai:
 
 ```bash
-# 1. validar os manifests (schema 1 + campos aditivos; avisa FORTE se o sha256 do detector difere entre as runs)
-python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-drone-tracking/runs/c02_deslizamento --validar
+# 1. validar os manifests (schema 1 + campos aditivos; avisa FORTE se o sha256 do detector difere entre as runs;
+#    --protocolo c02: rótulo x modo efetivo, sem tiling, perfil c02, híbrido com confirmação do VLM; #118)
+python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-drone-tracking/runs/c02_deslizamento --validar --protocolo c02
 
 # 2. tabelas, CSV, figuras e contrastes (protocolo §6)
 python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-drone-tracking/runs/c02_deslizamento \
@@ -84,4 +105,5 @@ python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-dron
 ## 6. Testes do que é puro
 
 No WSL, em `npl-drone-tracking/`: `./scripts/build_ros.sh && source /opt/ros/jazzy/setup.bash && python3 -m pytest tests -q` e `python3 tests/test_arquitetura.py` (sem saída = sem violações).
-`tests/test_campanha_ambiente.py` confere o `ambiente.env` contra os pesos (sha256), o `sim.yaml` e o protocolo, a precedência do chamador sobre o `.env` e o driver em `--dry`.
+`tests/test_campanha_ambiente.py` confere o `ambiente.env` contra os pesos (sha256), o `sim.yaml` e o protocolo, a precedência (toda variável exportada prevalece sobre o `.env`; um `.env` hostil com tiling,
+modo, `MAVROS_USE_SIM_TIME` e `YOLO_CONFIRM_VLM` trocados não altera o ambiente efetivo das 4 condições, inclusive na cadeia real de `v2_agent.sh` e `v2_start_mavros.sh` com um `ros2` falso) e o driver em `--dry`.

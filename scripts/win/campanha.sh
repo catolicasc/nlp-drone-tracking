@@ -15,7 +15,8 @@
 # antes do baseline publicar `started`, senao o evento vira orfao e nao ha run.
 #
 # Ambiente da campanha (#116): se existir `runs/<campanha>/ambiente.env` (formato e chaves em scripts/lib/campanha_ambiente.sh),
-# o driver (a) exporta ao WSL, inline em cada comando, o detector (YOLO_MODEL/IMGSZ/CONF/DEVICE) e MAVROS_USE_SIM_TIME;
+# o driver (a) exporta ao WSL, inline em cada comando, o detector (YOLO_MODEL/IMGSZ/CONF/DEVICE/TILING), YOLO_CONFIRM_VLM e
+# MAVROS_USE_SIM_TIME (e PERCEPTION_MODE por condicao; precedencia #118: export do driver > ambiente.env > .env, ver scripts/lib/env.sh);
 # (b) troca `scenario.profile` do sim.yaml (CAMPANHA_PERFIL); (c) passa `-p yolo_conf_min:=` ao gravador; (d) fixa o teto de
 # parede por missao. Sem o arquivo (c01) nada disso acontece. O driver faz copia do config/sim.yaml antes de edita-lo
 # e o RESTAURA ao sair; a copia efetiva de cada seed fica em logs/sim_seed<S>.yaml.
@@ -141,4 +142,4 @@ for seed in $SEEDS; do
   done
   derrubar_tudo
 done
-log "=== fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/$CAMPANHA --validar"
+log "=== fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/$CAMPANHA --validar${PERFIL:+ --protocolo $PERFIL}"
