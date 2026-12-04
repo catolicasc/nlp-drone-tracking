@@ -1,0 +1,180 @@
+{
+  "step": 5,
+  "yaw_deg": 180.5,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": true,
+  "perception_mode": "hybrid",
+  "backend": "yolo+vlm",
+  "confirmacao": {
+    "found": true,
+    "posture": "lying",
+    "box": [
+      323.1,
+      73.5,
+      387.8,
+      89.8
+    ],
+    "box_origem": "yolo",
+    "abstain": false,
+    "motivo": "",
+    "box_id": 2,
+    "box_conf": 0.8749,
+    "n_candidatos": 2
+  },
+  "frame_t_wall": 1796361057.8038611,
+  "frame_t_sim": 94.664,
+  "image_age_s": 0.02,
+  "frame_t_sim_fonte": "origem",
+  "frame_t_origem_s": 94.664,
+  "frame_base_origem": "simulacao",
+  "associacao_quadro": {
+    "pose": {
+      "associacao": "origem",
+      "base": "simulacao",
+      "dt_s": 0.0,
+      "tol_s": 0.1,
+      "motivo": ""
+    },
+    "camera_info": {
+      "associacao": "origem",
+      "base": "simulacao",
+      "dt_s": 0.0,
+      "tol_s": 0.5,
+      "motivo": "",
+      "intrinsecos": {
+        "width": 960,
+        "height": 540,
+        "fx": 824.6242065429688,
+        "fy": 824.6242065429688,
+        "cx": 480.0,
+        "cy": 270.0
+      }
+    }
+  },
+  "instancias_chave_ns": 94664000000,
+  "pose": {
+    "x": -0.023598838597536087,
+    "y": -0.011144524440169334,
+    "z": 4.943413257598877,
+    "yaw_deg": 178.2,
+    "idade_s": 0.0,
+    "associacao": "origem",
+    "t_origem_s": 94.664,
+    "base_origem": "simulacao",
+    "t_recepcao_mono_s": 251.296069495,
+    "quat_xyzw": [
+      -0.0006015090382810992,
+      0.0030349516735584587,
+      -0.9998743852771664,
+      -0.015543757730817787
+    ]
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 180.5,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 2,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.9291,
+      "bbox_xyxy": [
+        904.3,
+        115.4,
+        946.3,
+        224.2
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.9291,
+        "bbox_xyxy": [
+          904.3,
+          115.4,
+          946.3,
+          224.2
+        ]
+      },
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8749,
+        "bbox_xyxy": [
+          323.1,
+          73.5,
+          387.8,
+          89.8
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "models/c02_yolov8s_person.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "vlm": {
+    "ok": true,
+    "found": true,
+    "confidence": "high",
+    "description": "Pessoa deitada no chão vestindo roupas escuras/claras, correspondendo ao alvo de resgate.",
+    "raw_answer": "{\"box_id\": 2, \"posture\": \"lying\", \"abstain\": false, \"confidence\": \"high\", \"description\": \"Pessoa deitada no chão vestindo roupas escuras/claras, correspondendo ao alvo de resgate.\"}"
+  },
+  "confidence": "high",
+  "description": "Pessoa deitada no chão vestindo roupas escuras/claras, correspondendo ao alvo de resgate.",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, com roupas claras",
+  "mission_id": "9e5fe153e79f",
+  "pose_6dof": {
+    "x": -0.023598838597536087,
+    "y": -0.011144524440169334,
+    "z": 4.943413257598877,
+    "quat_xyzw": [
+      -0.0006015090382810992,
+      0.0030349516735584587,
+      -0.9998743852771664,
+      -0.015543757730817787
+    ],
+    "yaw_deg": 178.2,
+    "idade_s": 0.0,
+    "convencao": "ENU local (MAVROS /local_position/pose); quat_xyzw = base_link FLU -> mundo",
+    "associacao": "origem",
+    "t_origem_s": 94.664,
+    "base_origem": "simulacao",
+    "t_recepcao_mono_s": 251.296069495
+  },
+  "intrinsecos": {
+    "fonte": "camera_info",
+    "frame_id": "drone_camera",
+    "width": 960,
+    "height": 540,
+    "fx": 824.6242065429688,
+    "fy": 824.6242065429688,
+    "cx": 480.0,
+    "cy": 270.0,
+    "k": [
+      824.6242065429688,
+      0.0,
+      480.0,
+      0.0,
+      824.6242065429688,
+      270.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "plumb_bob",
+    "d": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "t_origem_s": 94.664,
+    "t_origem_ns": 94664000000,
+    "t_recepcao_wall_s": 1796361057.7809403
+  }
+}

@@ -1,0 +1,8 @@
+2026-12-04T02:07:39 === campanha c02_deslizamento | seeds: 1 | condicoes: hibrido,yolo_only,vlm_only,varredura_fixa | retomar=1 dry=0
+2026-12-04T02:07:39 ambiente: export YOLO_MODEL='models/c02_yolov8s_person.pt'; export YOLO_IMGSZ='960'; export YOLO_CONF='0.5'; export YOLO_DEVICE='cpu'; export MAVROS_USE_SIM_TIME='true';  | perfil=c02 | yolo_conf_min=0.5 | timeout_missao=1800s
+2026-12-04T02:07:39 --- seed 1: ordem  varredura_fixa hibrido vlm_only yolo_only
+2026-12-04T02:09:50 seed 1 varredura_fixa: run_001_1 | valida=True sucesso=False termino=complete_task passos=1 ttd=15.23 fp=1
+2026-12-04T02:11:16 seed 1 hibrido: run_002_1 | valida=True sucesso=True termino=complete_task passos=5 ttd=16.99 fp=0
+2026-12-04T02:14:42 seed 1 vlm_only: run_003_1 | valida=True sucesso=False termino=land_seguranca passos=4 ttd=None fp=0
+2026-12-04T02:16:14 seed 1 yolo_only: run_004_1 | valida=True sucesso=False termino=complete_task passos=5 ttd=13.25 fp=1
+2026-12-04T02:16:15 === fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c02_deslizamento --validar

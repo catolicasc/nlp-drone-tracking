@@ -13,13 +13,31 @@
 # que ja tem run VALIDA em runs/<campanha>/. Log: runs/<campanha>/campanha.log.
 # Licao do lote de fumaca (seed 1): o recorder precisa estar 'pronto' + ~8 s de descoberta DDS
 # antes do baseline publicar `started`, senao o evento vira orfao e nao ha run.
+#
+# Ambiente da campanha (#116): se existir `runs/<campanha>/ambiente.env` (formato e chaves em scripts/lib/campanha_ambiente.sh),
+# o driver (a) exporta ao WSL, inline em cada comando, o detector (YOLO_MODEL/IMGSZ/CONF/DEVICE) e MAVROS_USE_SIM_TIME;
+# (b) troca `scenario.profile` do sim.yaml (CAMPANHA_PERFIL); (c) passa `-p yolo_conf_min:=` ao gravador; (d) fixa o teto de
+# parede por missao. Sem o arquivo (c01) nada disso acontece. O driver faz copia do config/sim.yaml antes de edita-lo
+# e o RESTAURA ao sair; a copia efetiva de cada seed fica em logs/sim_seed<S>.yaml.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WSL_ROOT="/mnt/c${ROOT#/c}"
 WSL="wsl -d ${WSL_DISTRO:-Ubuntu-24.04} -e bash -lc"
 CAMPANHA="${1:?uso: campanha.sh <campanha> --seeds \"1 2\" [--condicoes a,b] [--retomar]}"; shift
-SEEDS=""; CONDS="hibrido,yolo_only,vlm_only,varredura_fixa"; RETOMAR=0; DRY=0; TIMEOUT_MISSAO=900
+DIR="$ROOT/runs/$CAMPANHA"
+# shellcheck source=../lib/campanha_ambiente.sh
+source "$ROOT/scripts/lib/campanha_ambiente.sh"
+AMB_WSL=""; PERFIL=""; CONF_MIN=""; TIMEOUT_MISSAO=900
+if [ -f "$DIR/ambiente.env" ]; then
+  AMB_WSL="$(ambiente_campanha_exports "$DIR/ambiente.env")" || exit 2
+  PERFIL="$(ambiente_campanha_valor "$DIR/ambiente.env" CAMPANHA_PERFIL)" || exit 2
+  CONF_MIN="$(ambiente_campanha_valor "$DIR/ambiente.env" CAMPANHA_YOLO_CONF_MIN)" || exit 2
+  TIMEOUT_MISSAO="$(ambiente_campanha_valor "$DIR/ambiente.env" CAMPANHA_TIMEOUT_MISSAO_S)" || exit 2
+  TIMEOUT_MISSAO="${TIMEOUT_MISSAO:-900}"
+fi
+ARGS_RECORDER=""; [ -n "$CONF_MIN" ] && ARGS_RECORDER="-p yolo_conf_min:=$CONF_MIN"
+SEEDS=""; CONDS="hibrido,yolo_only,vlm_only,varredura_fixa"; RETOMAR=0; DRY=0
 TASK="Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse."
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,11 +51,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$SEEDS" ] || { echo "--seeds obrigatorio" >&2; exit 2; }
-DIR="$ROOT/runs/$CAMPANHA"; mkdir -p "$DIR"
+mkdir -p "$DIR"
 LOG="$DIR/campanha.log"; ISAAC_LOG_DIR="$DIR/logs"; mkdir -p "$ISAAC_LOG_DIR"
 # shellcheck source=../lib/isaac_boot.sh
 source "$ROOT/scripts/lib/isaac_boot.sh"
 log() { printf '%s %s\n' "$(date +%FT%T)" "$*" | tee -a "$LOG"; }
+
+# config/sim.yaml e editado por seed (e pelo perfil): guarda-se a copia deste inicio e ela volta ao sair (EXIT/INT/TERM), para o
+# repositorio nao ficar com a seed/perfil da campanha. (Um kill -9 do driver deixa o arquivo editado: `git diff config/sim.yaml`.)
+SIM_YAML="$ROOT/config/sim.yaml"; SIM_YAML_ORIGINAL="$(mktemp)" || exit 1
+cp "$SIM_YAML" "$SIM_YAML_ORIGINAL" || exit 1
+restaurar_sim_yaml() { cp "$SIM_YAML_ORIGINAL" "$SIM_YAML" && rm -f "$SIM_YAML_ORIGINAL"; }
 
 # (seed, condicao) ja tem run valida? -> 0
 tem_run_valida() {
@@ -71,7 +95,7 @@ subir_isaac() {  # $1 = seed; falha rapido se o app aborta (saida fatal no log) 
 }
 
 subir_px4_mavros() {
-  $WSL "cd $WSL_ROOT && nohup setsid ./scripts/v2_start_px4.sh > /tmp/campanha_px4.log 2>&1 < /dev/null & disown; sleep 25; cd $WSL_ROOT && nohup setsid ./scripts/v2_start_mavros.sh > /tmp/campanha_mavros.log 2>&1 < /dev/null & disown; for i in \$(seq 1 40); do grep -q 'Got HEARTBEAT' /tmp/campanha_mavros.log 2>/dev/null && exit 0; sleep 3; done; exit 1"
+  $WSL "${AMB_WSL}cd $WSL_ROOT && nohup setsid ./scripts/v2_start_px4.sh > /tmp/campanha_px4.log 2>&1 < /dev/null & disown; sleep 25; cd $WSL_ROOT && nohup setsid ./scripts/v2_start_mavros.sh > /tmp/campanha_mavros.log 2>&1 < /dev/null & disown; for i in \$(seq 1 40); do grep -q 'Got HEARTBEAT' /tmp/campanha_mavros.log 2>/dev/null && exit 0; sleep 3; done; exit 1"
 }
 
 esperar_desarme() {
@@ -81,17 +105,19 @@ esperar_desarme() {
 rodar_condicao() {  # $1 = seed, $2 = condicao  -> imprime a linha 'run fechado' do recorder
   local seed="$1" cond="$2" modo
   case "$cond" in hibrido) modo=hybrid ;; yolo_only) modo=yolo_only ;; vlm_only) modo=vlm_only ;; varredura_fixa) modo=yolo_only ;; *) log "condicao desconhecida: $cond"; return 1 ;; esac
-  $WSL "cd $WSL_ROOT; pkill -f 'v2_run_recorde[r]'; pkill -f 'v2_vlm_agen[t]'; sleep 2; nohup setsid ./scripts/v2_recorder.sh $CAMPANHA $seed $cond > /tmp/campanha_rec.log 2>&1 < /dev/null & disown; for i in \$(seq 1 30); do grep -q 'Gravador pronto' /tmp/campanha_rec.log 2>/dev/null && break; sleep 2; done; sleep 8" >/dev/null 2>&1
+  $WSL "${AMB_WSL}cd $WSL_ROOT; pkill -f 'v2_run_recorde[r]'; pkill -f 'v2_vlm_agen[t]'; sleep 2; nohup setsid ./scripts/v2_recorder.sh $CAMPANHA $seed $cond $ARGS_RECORDER > /tmp/campanha_rec.log 2>&1 < /dev/null & disown; for i in \$(seq 1 30); do grep -q 'Gravador pronto' /tmp/campanha_rec.log 2>/dev/null && break; sleep 2; done; sleep 8" >/dev/null 2>&1
   if [ "$cond" = "varredura_fixa" ]; then
-    $WSL "cd $WSL_ROOT && timeout $TIMEOUT_MISSAO ./scripts/v2_baseline.sh --task \"$TASK\" > /tmp/campanha_baseline.log 2>&1; sleep 8" >/dev/null 2>&1
+    $WSL "${AMB_WSL}cd $WSL_ROOT && timeout $TIMEOUT_MISSAO ./scripts/v2_baseline.sh --task \"$TASK\" > /tmp/campanha_baseline.log 2>&1; sleep 8" >/dev/null 2>&1
   else
-    $WSL "cd $WSL_ROOT; PERCEPTION_MODE=$modo nohup setsid ./scripts/v2_agent.sh > /tmp/campanha_agent.log 2>&1 < /dev/null & disown; for i in \$(seq 1 40); do grep -q 'aguardando tarefas' /tmp/campanha_agent.log 2>/dev/null && break; sleep 3; done; sleep 5; cd $WSL_ROOT && ./scripts/v2_send_task.sh \"$TASK\" >/dev/null 2>&1; for i in \$(seq 1 $((TIMEOUT_MISSAO / 5))); do grep -q '\"event\": \"finished\"\|\"event\": \"error\"' /tmp/campanha_agent.log 2>/dev/null && break; sleep 5; done; sleep 8" >/dev/null 2>&1
+    $WSL "${AMB_WSL}cd $WSL_ROOT; PERCEPTION_MODE=$modo nohup setsid ./scripts/v2_agent.sh > /tmp/campanha_agent.log 2>&1 < /dev/null & disown; for i in \$(seq 1 40); do grep -q 'aguardando tarefas' /tmp/campanha_agent.log 2>/dev/null && break; sleep 3; done; sleep 5; cd $WSL_ROOT && ./scripts/v2_send_task.sh \"$TASK\" >/dev/null 2>&1; for i in \$(seq 1 $((TIMEOUT_MISSAO / 5))); do grep -q '\"event\": \"finished\"\|\"event\": \"error\"' /tmp/campanha_agent.log 2>/dev/null && break; sleep 5; done; sleep 8" >/dev/null 2>&1
   fi
   $WSL "grep 'run fechado' /tmp/campanha_rec.log | tail -1 | sed 's/.*run fechado: //'"
 }
 
 log "=== campanha $CAMPANHA | seeds: $SEEDS | condicoes: $CONDS | retomar=$RETOMAR dry=$DRY"
-trap 'log "interrompida; derrubando a pilha"; derrubar_tudo' INT TERM
+log "ambiente: ${AMB_WSL:-(nenhum; sem $DIR/ambiente.env)} | perfil=${PERFIL:-(do sim.yaml)} | yolo_conf_min=${CONF_MIN:-(padrao do gravador)} | timeout_missao=${TIMEOUT_MISSAO}s"
+trap 'log "interrompida; derrubando a pilha"; derrubar_tudo; exit 130' INT TERM
+trap 'restaurar_sim_yaml' EXIT
 for seed in $SEEDS; do
   # ordem embaralhada por bloco de seed (determinada pela seed: reproduzivel)
   ordem=$(python -I -X utf8 -c "import random,sys; c=sys.argv[1].split(','); random.Random(int(sys.argv[2])).shuffle(c); print(' '.join(c))" "$CONDS" "$seed")
@@ -104,6 +130,8 @@ for seed in $SEEDS; do
   [ "$DRY" = 1 ] && continue
   derrubar_tudo
   python -I -X utf8 "$ROOT/scripts/lib/yamlset.py" "people.victims.seed=$seed" "people.seed=$seed" >/dev/null
+  if [ -n "$PERFIL" ]; then python -I -X utf8 "$ROOT/scripts/lib/yamlset.py" "scenario.profile=$PERFIL" >/dev/null || { log "ERRO: nao consegui gravar scenario.profile=$PERFIL"; continue; }; fi
+  cp "$SIM_YAML" "$ISAAC_LOG_DIR/sim_seed$seed.yaml"
   subir_isaac "$seed" || { derrubar_tudo; continue; }
   subir_px4_mavros || { log "ERRO: PX4/MAVROS nao conectaram (seed $seed)"; derrubar_tudo; continue; }
   for cond in $pend; do

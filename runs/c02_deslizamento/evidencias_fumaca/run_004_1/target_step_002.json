@@ -1,0 +1,185 @@
+{
+  "step": 2,
+  "yaw_deg": 216.8,
+  "ok": true,
+  "found": true,
+  "vlm_confirmed": false,
+  "perception_mode": "yolo_only",
+  "backend": "yolo",
+  "confirmacao": {
+    "found": true,
+    "posture": "lying",
+    "box": [
+      291.3,
+      73.1,
+      328.6,
+      184.7
+    ],
+    "box_origem": "yolo",
+    "abstain": false,
+    "motivo": "postura_nao_avaliada",
+    "box_id": 1,
+    "box_conf": 0.9278,
+    "n_candidatos": 3
+  },
+  "frame_t_wall": 1796361359.4000714,
+  "frame_t_sim": 268.072,
+  "image_age_s": 0.03,
+  "frame_t_sim_fonte": "origem",
+  "frame_t_origem_s": 268.072,
+  "frame_base_origem": "simulacao",
+  "associacao_quadro": {
+    "pose": {
+      "associacao": "origem",
+      "base": "simulacao",
+      "dt_s": 0.003916266,
+      "tol_s": 0.1,
+      "motivo": ""
+    },
+    "camera_info": {
+      "associacao": "origem",
+      "base": "simulacao",
+      "dt_s": 0.0,
+      "tol_s": 0.5,
+      "motivo": "",
+      "intrinsecos": {
+        "width": 960,
+        "height": 540,
+        "fx": 824.6242065429688,
+        "fy": 824.6242065429688,
+        "cx": 480.0,
+        "cy": 270.0
+      }
+    }
+  },
+  "instancias_chave_ns": 268072000000,
+  "pose": {
+    "x": 0.017751755192875862,
+    "y": 0.002113486174494028,
+    "z": 4.388220310211182,
+    "yaw_deg": -143.6,
+    "idade_s": 0.004,
+    "associacao": "origem",
+    "t_origem_s": 268.068083734,
+    "base_origem": "simulacao",
+    "t_recepcao_mono_s": 552.871808583,
+    "quat_xyzw": [
+      0.00098963728768692,
+      -0.0015645010801076103,
+      -0.9500778205412723,
+      0.31200761936241783
+    ]
+  },
+  "pose_medida": true,
+  "setpoint_yaw_deg": 216.8,
+  "yolo": {
+    "ok": true,
+    "found": true,
+    "count": 3,
+    "best": {
+      "class_id": 0,
+      "class_name": "person",
+      "confidence": 0.9278,
+      "bbox_xyxy": [
+        291.3,
+        73.1,
+        328.6,
+        184.7
+      ]
+    },
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.9278,
+        "bbox_xyxy": [
+          291.3,
+          73.1,
+          328.6,
+          184.7
+        ]
+      },
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8606,
+        "bbox_xyxy": [
+          902.5,
+          67.3,
+          960.0,
+          86.5
+        ]
+      },
+      {
+        "class_id": 0,
+        "class_name": "person",
+        "confidence": 0.8216,
+        "bbox_xyxy": [
+          492.7,
+          0.0,
+          513.6,
+          34.1
+        ]
+      }
+    ],
+    "backend": "yolo",
+    "model": "models/c02_yolov8s_person.pt"
+  },
+  "yolo_conf_limiar": 0.5,
+  "candidato_sem_confirmacao": false,
+  "confidence": "high",
+  "description": "YOLO detectou 3 pessoa(s); confirmacao: postura_nao_avaliada",
+  "event": "target_found",
+  "target": "pessoa deitada no chao, possivelmente ferida, com roupas claras",
+  "mission_id": "19ca9fcc4736",
+  "pose_6dof": {
+    "x": 0.017751755192875862,
+    "y": 0.002113486174494028,
+    "z": 4.388220310211182,
+    "quat_xyzw": [
+      0.00098963728768692,
+      -0.0015645010801076103,
+      -0.9500778205412723,
+      0.31200761936241783
+    ],
+    "yaw_deg": -143.6,
+    "idade_s": 0.004,
+    "convencao": "ENU local (MAVROS /local_position/pose); quat_xyzw = base_link FLU -> mundo",
+    "associacao": "origem",
+    "t_origem_s": 268.068083734,
+    "base_origem": "simulacao",
+    "t_recepcao_mono_s": 552.871808583
+  },
+  "intrinsecos": {
+    "fonte": "camera_info",
+    "frame_id": "drone_camera",
+    "width": 960,
+    "height": 540,
+    "fx": 824.6242065429688,
+    "fy": 824.6242065429688,
+    "cx": 480.0,
+    "cy": 270.0,
+    "k": [
+      824.6242065429688,
+      0.0,
+      480.0,
+      0.0,
+      824.6242065429688,
+      270.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "distortion_model": "plumb_bob",
+    "d": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "t_origem_s": 268.072,
+    "t_origem_ns": 268072000000,
+    "t_recepcao_wall_s": 1796361359.3870873
+  }
+}
