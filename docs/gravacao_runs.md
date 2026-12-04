@@ -151,7 +151,7 @@ explícito. Configuração no `.env` (as chaves ficam só lá; ver `.env.example
 | `LVLM_API_KEY` + `LVLM_API_KEYS_EXTRA` | pool do mesmo provedor/modelo (extras separadas por vírgula; vazios e duplicadas são ignorados) |
 | `LVLM_KEY_QUARANTINE_S` (300) / `LVLM_KEY_BACKOFF_S` (0,5) | quarentena da chave rejeitada / backoff entre chaves (dobra a cada troca, teto 5 s) |
 | `LVLM_INFRA_RETRIES` (3) / `LVLM_INFRA_BACKOFF_S` (2,0) | retentativas EXTRAS na mesma chave em 5xx/timeout/conexão / backoff base (2 → 4 → 8 s, teto 30 s); o backoff é limitado pelo prazo restante da missão (#62/#63) |
-| `OPENAI_API_BASE` / `OPENAI_API_KEY` / `OPENAI_MODEL` | fallback OpenAI (só vale com `LVLM_API_KEY` definida; sem ela `OPENAI_API_KEY` é o backend principal, como antes) |
+| `OPENAI_API_BASE` / `OPENAI_API_KEY` / `OPENAI_MODEL` | fallback em API OpenAI-compatível (só vale com `LVLM_API_KEY` definida; sem ela `OPENAI_API_KEY` é o backend principal, como antes). Na c02 é o GLM da Z.ai (`glm-4.6v`, `https://api.z.ai/api/paas/v4`) desde a Emenda 1 (#124): mesmo caminho e mesmos tratamentos de 429/401/5xx; a troca vira `vlm.backend_trocado=true` (`[fallback]`, fora da família confirmatória) e `config.amostragem.vlm_pool[fallback_0]` registra o modelo e a `api_base` |
 | `LVLM_FALLBACKS` | lista JSON de fallbacks `{api_base, model, api_key \| api_key_env, max_tokens?, extra_body?}` (prefira `api_key_env`) |
 
 **Rotação.** HTTP 429 ou 401 → a chamada é refeita com a próxima chave (começa pela última que

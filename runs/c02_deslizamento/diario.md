@@ -79,3 +79,23 @@ com `VLM HTTP 429 … (pool esgotado apos 2 tentativa(s); quarentena: ['fallback
 | `run_046_12` | 12 | `yolo_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
 
 **A re-executar (protocolo §4, `lancar.sh` com `--retomar`; 24 missões):** seed 4: yolo_only; seed 5: hibrido, vlm_only, yolo_only; seed 6: hibrido, vlm_only; seed 7: hibrido, vlm_only, yolo_only; seed 8: hibrido, vlm_only e **yolo_only** (par ausente: o driver registrou `seed 8 yolo_only: SEM RUN FECHADO` em 04:29 e a seed 8 ficou com 3 runs; causa não investigada, os `/tmp/campanha_*.log` do WSL foram sobrescritos pelas missões seguintes); seed 9: hibrido, vlm_only, yolo_only; seed 10: hibrido, vlm_only, yolo_only; seed 11: hibrido, vlm_only, yolo_only; seed 12: hibrido, vlm_only, yolo_only. Pré-condição: quota/chaves do VLM disponíveis (decisão do pesquisador); com o driver novo, **2 missões consecutivas com infra do VLM param a campanha** e a linha entra em "Paradas do driver" abaixo.
+
+## Emenda 1 — fallback do VLM: `gpt-5-mini` (OpenAI) → `glm-4.6v` (Z.ai) (#124, 2026-12-04)
+
+**Motivo.** A OpenAI respondeu HTTP 429 por **billing** em 2026-12-04 (o `gpt-5-mini` também esgotou nas 23 missões da errata 6) e a campanha não pode parar quando a quota do `gemini-2.5-flash` cair. Decisão do pesquisador: o fallback declarado passa a ser um GLM de visão da Z.ai (API OpenAI-compatível `https://api.z.ai/api/paas/v4`). É **emenda** (muda um valor do §0), não errata; nada muda na análise: missão servida pelo fallback segue `[fallback]`, fora de H1–H3 e S1–S7.
+
+**Vigência.** Missões com `inicio` ≥ 2026-12-04T08:45:00-03:00 (= `EMENDA1_VIGENCIA` no agregador; data/hora do commit da emenda no tracking). `gpt-5-mini` segue aceito pelo validador só em run iniciada antes disso (as 24 válidas já gravadas, inclusive a seed 1).
+
+**Ping real com imagem** (via `VlmClient.chat`, mesmo caminho do agente; PNG 64×64 base64 com a metade esquerda vermelha e a direita verde; pergunta curta; `max_tokens=300`; chave lida do `.env` sem ser impressa: 49 caracteres, formato válido):
+
+| modelo | HTTP | latência | respondeu ao conteúdo da imagem |
+| --- | --- | --- | --- |
+| `glm-4.5v` | 200 | 3,6 s | sim (esquerda vermelha, direita verde) |
+| `glm-4.6v` | 200 | 2,6 s | sim (esquerda vermelha, direita verde) |
+| `glm-4.1v-thinking-flash` | 400 | — | (ping de texto do orquestrador; descartado) |
+
+Chamada de ferramenta com `tools` e `tool_choice=auto` em `glm-4.6v`: `finish_reason=tool_calls` com a função pedida. Modelo inexistente: HTTP 400 com corpo `{"error": ...}` (tratado como `VlmRequisicaoError`, sem rotação). Respostas trazem `reasoning_content` e `usage` detalhado (campos extras ignorados pelo cliente). **Escolhido `glm-4.6v`**: ambos acertam a imagem; o 4.6v é o mais recente da família de visão, foi o mais rápido na amostra e aceita ferramentas nativas. O formato do 429 da Z.ai (`{"error": {"code", "message"}}`, sem `Retry-After`) é o da documentação e **não foi provocado** (não se força 429 em API paga); está coberto por double em `tests/test_vlm_client.py`.
+
+**`vlm_client.py`.** Nenhuma mudança de código: o caminho `OPENAI_*` serve (corpo com `image_url` em data URI, `max_tokens` só se configurado, `choices[0].message`, 429/401 rotacionam, 400 sobe). Dois testes novos com double (resposta no formato Z.ai com imagem; 429 por saldo em todo o pool vira `VlmIndisponivelError` `http_429`). O manifest registra `vlm_pool[fallback_0]` com `model=glm-4.6v` e `api_base=https://api.z.ai/api/paas/v4` (`describe()`); `config.vlm_model` segue o primário.
+
+**Arquivos.** `ambiente.env` (`OPENAI_MODEL`, `OPENAI_API_BASE`), `protocolo.md` (§0 "Modelo VLM", linha **Emenda 1** na tabela, "Fora do plano"), `docs/reproducao_c02.md`, `docs/gravacao_runs.md`, testes; agregador no repo pai (`FALLBACK_C02`, `FALLBACK_C02_ANTERIOR`, `EMENDA1_VIGENCIA`).

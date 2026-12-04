@@ -232,9 +232,9 @@ sys.path.insert(0, str(RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
 from v2_vlm_drone.vlm_client import VlmClient  # noqa: E402
 
 VLM_PRIMARIO = "gemini-2.5-flash"                                    # protocolo §0 "Modelo VLM"
-VLM_FALLBACK = "gpt-5-mini"                                          # fallback declarado
+VLM_FALLBACK = "glm-4.6v"                                            # fallback declarado desde a EMENDA 1 (#124; antes: gpt-5-mini)
 VLM_BASE_PRIMARIO = "https://generativelanguage.googleapis.com/v1beta/openai"
-VLM_BASE_FALLBACK = "https://api.openai.com/v1"
+VLM_BASE_FALLBACK = "https://api.z.ai/api/paas/v4"                       # Z.ai, API OpenAI-compativel
 VARIAVEIS_VLM = ("LVLM_MODEL", "LVLM_API_BASE", "OPENAI_MODEL", "OPENAI_API_BASE", "LVLM_FALLBACKS", "LVLM_API_KEY", "LVLM_API_KEYS_EXTRA",
                  "OPENAI_API_KEY", "MINHA_CHAVE_RESERVA")
 # Um `.env` de maquina que troca o primario, o fallback e a URL, e traz um fallback em JSON com outro modelo. Chaves SINTETICAS.
@@ -285,6 +285,18 @@ def test_cliente_efetivo_usa_o_vlm_do_protocolo_mesmo_com_dotenv_hostil(tmp_path
     assert c.model == VLM_PRIMARIO
     # as chaves vieram do `.env` (o arquivo versionado nao as tem): sao as sinteticas do .env hostil
     assert c._backends[0].api_keys == ("chave-sintetica-primaria",) and c._backends[1].api_keys == ("chave-sintetica-reserva",)
+
+
+def test_emenda_1_o_fallback_e_o_glm_da_zai_e_o_validador_do_pai_usa_o_mesmo_modelo():
+    """O modelo do `ambiente.env` e o fallback do validador (`FALLBACK_C02`, repo pai) sao o mesmo; a vigencia do validador esta no protocolo."""
+    assert _par("OPENAI_MODEL") == "glm-4.6v" and _par("OPENAI_API_BASE") == "https://api.z.ai/api/paas/v4" and _par("LVLM_FALLBACKS") == ""
+    agregador = RAIZ.parent / ".zcode" / "skills" / "analise-resultados" / "scripts" / "agregar_runs.py"
+    if not agregador.exists():                                    # tracking isolado (sem o repo pai): nada a cruzar
+        pytest.skip("repo pai ausente")
+    codigo = agregador.read_text(encoding="utf-8")
+    assert re.search(r'^FALLBACK_C02 = "glm-4\.6v"', codigo, re.M)
+    vigencia = re.search(r'^EMENDA1_VIGENCIA = "([^"]+)"', codigo, re.M).group(1)
+    assert vigencia in (C02 / "protocolo.md").read_text(encoding="utf-8"), "a vigencia do validador nao esta no protocolo"
 
 
 def test_dotenv_com_fallback_em_json_hostil_nao_cria_fallback_nem_troca_o_primario(tmp_path, monkeypatch):
@@ -416,7 +428,9 @@ def test_protocolo_congelado_cita_o_mesmo_detector_e_o_mesmo_ambiente():
     assert re.search(r"imgsz\s*(=|\*\*)?\s*960", texto) or "960" in texto
     assert "YOLOv8n conf" not in texto, "o §2 ainda descreve o detector da c01"
     assert "**Errata 2**" in texto and "export do driver > `ambiente.env` > `.env`" in texto and "YOLO_TILING=" in texto   # #118
-    assert "**Errata 5**" in texto and "LVLM_MODEL=gemini-2.5-flash" in texto and "OPENAI_MODEL=gpt-5-mini" in texto   # #121
+    assert "**Errata 5**" in texto and "LVLM_MODEL=gemini-2.5-flash" in texto and "OPENAI_MODEL=gpt-5-mini" in texto   # #121 (texto historico da errata)
+    assert "**Emenda 1**" in texto and "OPENAI_MODEL=glm-4.6v" in texto and "https://api.z.ai/api/paas/v4" in texto   # #124
+    assert re.search(r"\| Modelo VLM \|[^\n]*`glm-4\.6v`[^\n]*Emenda 1", texto),"§0 'Modelo VLM' sem o fallback novo e a emenda"
     assert re.search(r"CONGELADO em 2026-12-04 no commit `[0-9a-f]{7,40}`", texto), "cabecalho sem data e commit do congelamento"
 
 
