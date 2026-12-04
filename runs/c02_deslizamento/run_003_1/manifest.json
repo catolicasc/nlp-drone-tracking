@@ -110,13 +110,6 @@
     "sim_rate": 0.589,
     "relogio": "sim",
     "tempo_base": "simulacao(/clock)",
-    "clock": {
-      "mensagens": 2584,
-      "regressoes": 0,
-      "congelado_s": 0.05149270900000147,
-      "pausa_max_s": 0.219201073000022,
-      "problema": ""
-    },
     "projecao_alvo": {
       "disponivel": true,
       "terreno": "cenario_deslizamento",
@@ -138,6 +131,21 @@
         "alcance_m": 200.0
       },
       "raio_m": 3.0
+    },
+    "reconstrucao": {
+      "script": "scripts/reconstruir_manifest.py",
+      "em": "2026-12-04T05:04:23-03:00",
+      "config_de": "manifest_anterior",
+      "clock_de": "manifest_anterior",
+      "gt_problema_de": "manifest_anterior",
+      "yolo_conf_min_de": "manifest_anterior"
+    },
+    "clock": {
+      "mensagens": 2584,
+      "regressoes": 0,
+      "congelado_s": 0.05149270900000147,
+      "pausa_max_s": 0.219201073000022,
+      "problema": ""
     }
   },
   "tarefa": "Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse.",

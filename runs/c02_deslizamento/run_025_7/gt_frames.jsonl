@@ -1,0 +1,5 @@
+{"chave_ns": 45256000000, "estado": "casado", "instancias": []}
+{"chave_ns": 48936000000, "estado": "casado", "instancias": []}
+{"chave_ns": 50024000000, "estado": "casado", "instancias": []}
+{"chave_ns": 51144000000, "estado": "casado", "instancias": []}
+{"chave_ns": 52264000000, "estado": "casado", "instancias": [{"prim": "/World/Characters/pedestrians/pedestrians_0", "classe": "pedestre", "bbox": [213.0, 0.0, 256.0, 99.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_6", "classe": "pedestre", "bbox": [385.0, 0.0, 411.0, 62.0]}, {"prim": "/World/Characters/pedestrians/pedestrians_9", "classe": "pedestre", "bbox": [0.0, 185.0, 115.0, 455.0]}]}

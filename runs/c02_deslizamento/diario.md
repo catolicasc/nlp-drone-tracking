@@ -38,3 +38,44 @@ Nenhuma divergência: nenhum item exigiu corrigir e repetir o lote. Observaçõe
 - A confirmação do `yolo_only` ocorreu num quadro de `frame_t_sim` 268 s, enquanto `t_primeira_deteccao_s` é 13,25 s: são relógios diferentes (`frame_t_sim` é o carimbo absoluto do `/clock` do Isaac desde o boot, que acumula as missões anteriores do mesmo boot e a decolagem; `t_primeira_deteccao_s` conta desde o início da missão); sem recuo nem reinício.
 - O lote de fumaça conta como o **bloco da seed 1** da campanha (protocolo §4): `lancar.sh` com `--retomar` não o repete. Se o pesquisador preferir descartá-lo, apagar os diretórios `run_001_1`…`run_004_1` inteiros (nunca o manifest) antes de disparar a campanha.
 - Evidências dos 3 quadros confirmados (PNG + JSON) em `evidencias_fumaca/`; o `isaac_seed1.log` fica na máquina (`*.log` é ignorado).
+
+
+## Seeds 2–12 (2026-12-04 03:34–04:46) e a reclassificação das runs de HTTP 429 (#123)
+
+O lote das seeds 2–12 gravou **47 runs** (a seed 8 ficou com 3 condições). De `run_016_4` (seed 4, 03:55) em diante, **23 missões dos braços com agente** (`hibrido` 8, `vlm_only` 8, `yolo_only` 7) terminaram em `event=error`
+com `VLM HTTP 429 … (pool esgotado apos 2 tentativa(s); quarentena: ['fallback_0:0', 'primary:0'])`, `vlm.erros={'http_429': 2}`, `erro_tipo` ausente, `termino=erro`, `passos` 1–3, e entraram como `valida=true` (o validador `--protocolo c02` aceitava: 47 válidas).
+**Causa:** o cliente só levantava `VlmIndisponivelError` (caminho infra da #62: `safe_abort` + `erro_tipo=infra_vlm` + `valida=false`) para 5xx/timeout/conexão; o esgotamento do pool por 429 subia como `VlmClientError` comum e o agente o gravava como `event=error` sem `erro_tipo`
+(e sem `safe_abort`: o drone ficava armado no ar). A cota diária (`gemini-2.5-flash`) acabou na seed 4 e o fallback (`gpt-5-mini`, OpenAI) também respondeu 429; o pool do primário tinha **1 chave** (`LVLM_API_KEYS_EXTRA=""` no `.env`) e o do fallback, 1.
+
+| data | run | evento | ação |
+| --- | --- | --- | --- |
+| 2026-12-04 (pós-lote) | 23 runs (tabela abaixo) | `termino=erro`, 429 com o pool esgotado, gravadas `valida=true` | **reclassificadas por reconstrução** (`scripts/reconstruir_manifest.py runs/c02_deslizamento/run_*`, código da #123; nenhum manifest editado à mão; o anterior de cada run está em `manifest.anterior.json`): `valida=false`, `infra: vlm indisponivel (http_429)`; as 24 restantes ficam iguais campo a campo, exceto `config.reconstrucao` (a reconstrução leu o `sim.yaml` de cada seed em `logs/sim_seed<S>.yaml`, conferido por sha256; sem ele o bloco `config.projecao_alvo` das válidas mudaria) |
+| 2026-12-04 (pós-lote) | — | `agregar_runs.py runs/c02_deslizamento --validar --protocolo c02` | antes da reconstrução, com o validador novo: **23 problemas** (`termino=erro` com `valida=true`); depois: **24 válidas, 23 inválidas por infra (grupo "re-executar"), 0 problemas** |
+
+| run | seed | condição | passos | chamadas VLM | `vlm.erros` | `valida` antes → depois | `motivo_invalida` (depois) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `run_016_4` | 4 | `yolo_only` | 3 | 4 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_017_5` | 5 | `hibrido` | 3 | 4 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_018_5` | 5 | `yolo_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_020_5` | 5 | `vlm_only` | 2 | 3 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_022_6` | 6 | `vlm_only` | 4 | 6 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_024_6` | 6 | `hibrido` | 3 | 4 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_026_7` | 7 | `yolo_only` | 2 | 3 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_027_7` | 7 | `hibrido` | 3 | 4 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_028_7` | 7 | `vlm_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_029_8` | 8 | `hibrido` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_030_8` | 8 | `vlm_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_032_9` | 9 | `hibrido` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_033_9` | 9 | `yolo_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_034_9` | 9 | `vlm_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_037_10` | 10 | `vlm_only` | 2 | 3 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_038_10` | 10 | `yolo_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_039_10` | 10 | `hibrido` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_040_11` | 11 | `hibrido` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_041_11` | 11 | `yolo_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_042_11` | 11 | `vlm_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_044_12` | 12 | `hibrido` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_045_12` | 12 | `vlm_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+| `run_046_12` | 12 | `yolo_only` | 1 | 2 | `{"http_429": 2}` | `true` → `false` | `infra: vlm indisponivel (http_429)` |
+
+**A re-executar (protocolo §4, `lancar.sh` com `--retomar`; 24 missões):** seed 4: yolo_only; seed 5: hibrido, vlm_only, yolo_only; seed 6: hibrido, vlm_only; seed 7: hibrido, vlm_only, yolo_only; seed 8: hibrido, vlm_only e **yolo_only** (par ausente: o driver registrou `seed 8 yolo_only: SEM RUN FECHADO` em 04:29 e a seed 8 ficou com 3 runs; causa não investigada, os `/tmp/campanha_*.log` do WSL foram sobrescritos pelas missões seguintes); seed 9: hibrido, vlm_only, yolo_only; seed 10: hibrido, vlm_only, yolo_only; seed 11: hibrido, vlm_only, yolo_only; seed 12: hibrido, vlm_only, yolo_only. Pré-condição: quota/chaves do VLM disponíveis (decisão do pesquisador); com o driver novo, **2 missões consecutivas com infra do VLM param a campanha** e a linha entra em "Paradas do driver" abaixo.
