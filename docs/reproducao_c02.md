@@ -34,7 +34,7 @@ Protocolo **congelado em 2026-12-04** (`runs/c02_deslizamento/protocolo.md`, con
 | **Detector** | YOLOv8s fine-tune `models/c02_yolov8s_person.pt`, **sha256 `2331d7a25b6ec377e4ac014110a3bdd00bae91a307af19a556cfd20eaf1f0a5b`**; `YOLO_IMGSZ=960`, `YOLO_CONF=0.5`, sem tiling, NMS 0,7, CPU; `ultralytics 8.4.224`, `torch 2.15.0` (venv do WSL, `scripts/install_yolo_deps.sh`); treino e avaliação: `docs/detector_historico.md`, sidecar `models/c02_yolov8s_person.pt.treino.json` |
 | **Base de tempo do MAVROS** | `MAVROS_USE_SIM_TIME=true` (launch `config/mavros_px4.launch`); agente, recorder e baseline em `use_sim_time:=false` |
 | Postura nos braços sem VLM | política (a) `qualquer_pessoa` (`POLITICA_POSTURA_SEM_VLM`); gravada em `config.amostragem.politica_postura_sem_vlm` |
-| VLM | `gemini-2.5-flash` (API OpenAI-compatível do Google AI Studio), fallback declarado `gpt-5-mini`; `config.vlm_pool` de cada run lista backend e modelo, sem chaves |
+| VLM | `gemini-2.5-flash` (API OpenAI-compatível do Google AI Studio), fallback declarado **`glm-4.6v`** (Z.ai, `https://api.z.ai/api/paas/v4`, API OpenAI-compatível) desde a **Emenda 1** (#124; vigência 2026-12-04T09:29:00-03:00; antes: `gpt-5-mini`/OpenAI, 429 por billing); `config.vlm_pool` de cada run lista backend e modelo, sem chaves |
 | Análise | Python 3.12, só stdlib no agregador (matplotlib opcional para `--figuras`) |
 
 Esses valores NÃO ficam no `.env` (o `.env` do repositório ainda tem `YOLO_MODEL=yolov8n.pt` da c01): estão em `runs/c02_deslizamento/ambiente.env` e o driver os repassa ao WSL
@@ -54,17 +54,17 @@ trocava o braço, a base de tempo da pose ou a confirmação do híbrido em sil�
 | `MAVROS_USE_SIM_TIME` | `ambiente.env` → driver (PX4/MAVROS e agente/baseline herdam) | `true` |
 | `PERCEPTION_MODE` | driver, por condição (`rodar_condicao`) | `hibrido→hybrid`, `yolo_only→yolo_only`, `vlm_only→vlm_only`, `varredura_fixa→yolo_only` (o baseline o fixa de novo) |
 | perfil do cenário | driver grava `scenario.profile=c02` em `config/sim.yaml` (`CAMPANHA_PERFIL`) | `c02`; `config.perfil_cenario` no manifest |
-| `LVLM_MODEL`, `LVLM_API_BASE`, `OPENAI_MODEL`, `OPENAI_API_BASE`, `LVLM_FALLBACKS` | `ambiente.env` → driver (errata 5, #121) | `gemini-2.5-flash`, URL do Google AI Studio, `gpt-5-mini`, `https://api.openai.com/v1`, **vazio** (sem fallback em JSON) |
+| `LVLM_MODEL`, `LVLM_API_BASE`, `OPENAI_MODEL`, `OPENAI_API_BASE`, `LVLM_FALLBACKS` | `ambiente.env` → driver (errata 5, #121) | `gemini-2.5-flash`, URL do Google AI Studio, `glm-4.6v`, `https://api.z.ai/api/paas/v4` (Emenda 1, #124; antes `gpt-5-mini` e `https://api.openai.com/v1`), **vazio** (sem fallback em JSON) |
 | chaves do VLM (`LVLM_API_KEY[S_EXTRA]`, `OPENAI_API_KEY`), demais `LVLM_*`/`OPENAI_*`, caminhos | só o `.env` | — (nunca em arquivo versionado) |
 
 O que o `.env` ainda decide (segredos, caminhos…) não muda o tratamento; o **modelo** do VLM primário e do fallback não é mais dele (errata 5, #121): um `.env` com `LVLM_MODEL=gpt-4o-mini` é ignorado na c02. Uma variável só de shell (não exportada) não conta como "já exportada".
 **Conferência por run:** `agregar_runs.py … --validar --protocolo c02` reprova manifest cujo `condicao` difere do `config.perception_mode` efetivo, com `config.detector.tiling` ≠ `null`,
-com `config.perfil_cenario` ≠ `c02`, híbrido com `config.yolo_confirm_vlm` ≠ `true`, `hibrido`/`vlm_only` com `config.amostragem.vlm_model` ausente ou ≠ `gemini-2.5-flash` (e `vlm_pool` com fallback ≠ `gpt-5-mini`; errata 5, #121), e dá **aviso forte** (sem invalidar) para confirmação com caixa e `associacao` ≠ `origem`
+com `config.perfil_cenario` ≠ `c02`, híbrido com `config.yolo_confirm_vlm` ≠ `true`, `hibrido`/`vlm_only` com `config.amostragem.vlm_model` ausente ou ≠ `gemini-2.5-flash` (e `vlm_pool` com fallback ≠ `glm-4.6v`; errata 5, #121; `gpt-5-mini` só é aceito em run com `inicio` anterior à vigência da Emenda 1, `EMENDA1_VIGENCIA` no agregador), e dá **aviso forte** (sem invalidar) para confirmação com caixa e `associacao` ≠ `origem`
 (sintoma de `MAVROS_USE_SIM_TIME` errado). A seed 1 (lote de fumaça) foi conferida e permanece válida (4/4, `tiling` null, `associacao=origem`).
 
 ## 4. Refazer a campanha (precisa de Isaac + WSL)
 
-Pré-requisitos: `docs/setup-windows-wsl.md`; `.env` com `LVLM_API_KEY` (e `OPENAI_API_KEY` para o fallback `gpt-5-mini`); modelos e URLs do VLM vêm do `ambiente.env` (errata 5) — **as chaves só no `.env`**, nunca em log, chat ou commit;
+Pré-requisitos: `docs/setup-windows-wsl.md`; `.env` com `LVLM_API_KEY` (e `OPENAI_API_KEY` = chave da **Z.ai** para o fallback `glm-4.6v`, Emenda 1 / #124; antes era a da OpenAI para `gpt-5-mini`); modelos e URLs do VLM vêm do `ambiente.env` (errata 5) — **as chaves só no `.env`**, nunca em log, chat ou commit;
 nenhum Isaac/PX4/MAVROS/nó vivo (`tasklist`, `pgrep`); `./scripts/build_ros.sh` no WSL. No Git Bash do Windows, na raiz do tracking:
 
 ```bash

@@ -492,6 +492,40 @@ def test_primario_e_fallback_em_429_como_na_c02_vira_indisponivel_http_429(fake)
     assert ei.value.tipo == "http_429" and c.stats()["vlm_errors"] == {"http_429": 2}
 
 
+def test_fallback_glm_zai_429_do_primario_e_resposta_com_imagem_e_campos_extras(fake):
+    """Emenda 1 (#124): o fallback do caminho `OPENAI_*` aponta para a Z.ai (GLM de visao, API OpenAI-compativel). Double com a FORMA da Z.ai:
+    erro `{"error": {"code", "message"}}` e resposta com `reasoning_content`, `usage` detalhado e `finish_reason`. Nada disso exige mudanca no cliente."""
+    primario = fake(regra=esgotada({"KEY-A"}, 429))
+    zai_ok = {"id": "x", "model": "glm-4.6v", "choices": [{"index": 0, "finish_reason": "stop", "message": {
+        "role": "assistant", "content": "vermelha e verde", "reasoning_content": "..."}}],
+        "usage": {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100, "completion_tokens_details": {"reasoning_tokens": 5}}}
+    reserva = fake(regra=lambda tok, b: (200, zai_ok, 0))
+    fb = VlmBackend(nome="fallback_0", api_base=reserva.url, api_keys=("ZAI-KEY",), model="glm-4.6v", timeout_sec=5.0)
+    c, _ = pool(primario.url, ["KEY-A"], fallbacks=[fb])
+    imagem = [{"role": "user", "content": [{"type": "text", "text": "cores?"},
+                                           {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]
+    r = c.chat(imagem, kind="visao")
+    assert VlmClient.assistant_message(r)["content"] == "vermelha e verde"
+    req = reserva.requisicoes[0]
+    assert req["auth"] == "Bearer ZAI-KEY" and req["body"]["model"] == "glm-4.6v"
+    assert req["body"]["messages"][0]["content"][1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}   # imagem base64 intacta
+    assert c.stats()["vlm_modelos_usados"] == ["glm-4.6v"] and c.stats()["vlm_backend_trocado"] is True
+    assert [b["model"] for b in c.describe()] == ["gemini-x", "glm-4.6v"]
+
+
+def test_zai_429_por_saldo_sem_retry_after_e_esgotamento_do_pool_como_na_c02(fake):
+    """Z.ai 429 (codigos 1113 saldo / 1302 e 1305 taxa) tem corpo `{"error": {...}}` sem `Retry-After`: mesma rotacao/quarentena do 429 da OpenAI."""
+    corpo = {"error": {"code": "1113", "message": "Insufficient balance or no resource package."}}
+    primario = fake(regra=lambda tok, b: (429, corpo, 0))
+    reserva = fake(regra=lambda tok, b: (429, corpo, 0))
+    fb = VlmBackend(nome="fallback_0", api_base=reserva.url, api_keys=("ZAI-KEY",), model="glm-4.6v", timeout_sec=5.0)
+    c, _ = pool_infra(primario.url, ["KEY-A"], fallbacks=[fb])
+    with pytest.raises(VlmIndisponivelError) as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "http_429" and c.stats()["vlm_errors"] == {"http_429": 2}
+    assert "Insufficient" not in str(ei.value)                 # so nomes de campo, nunca o texto do provedor
+
+
 def test_quarentena_total_por_429_de_missao_anterior_tambem_e_indisponivel(fake):
     srv = fake(regra=esgotada({"KEY-A", "KEY-B"}, 429))
     c, _ = pool_infra(srv.url, ["KEY-A", "KEY-B"])
