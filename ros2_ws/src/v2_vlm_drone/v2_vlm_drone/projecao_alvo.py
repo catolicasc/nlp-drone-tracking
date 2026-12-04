@@ -201,16 +201,19 @@ def contexto_de_projecao(sim_cfg: Mapping[str, Any] | None, project_root: Path, 
     return ContextoProjecao(cam=cam, hm=hm, terreno=nome, heightmap_sha256=sha, motivo="")
 
 
-def contexto_do_repositorio(project_root: Path, terrain: str | None, *, sim_yaml_sha256_da_run: str = "") -> ContextoProjecao:
+def contexto_do_repositorio(project_root: Path, terrain: str | None, *, sim_yaml_sha256_da_run: str = "",
+                            sim_yaml_bytes: bytes | None = None) -> ContextoProjecao:
     """`contexto_de_projecao` a partir de `<project_root>/config/sim.yaml` (camera) e do heightmap do `terrain`. Com
     `sim_yaml_sha256_da_run` (reconstrucao), um sim.yaml DIFERENTE do da run torna o contexto indisponivel: a camera
-    de hoje nao e a da aquisicao. PyYAML ausente ou yaml ilegivel = indisponivel com o motivo."""
+    de hoje nao e a da aquisicao. PyYAML ausente ou yaml ilegivel = indisponivel com o motivo. `sim_yaml_bytes`: o yaml da
+    aquisicao quando o driver o editou por seed e o do repositorio ja nao e o da run (`logs/sim_seed<S>.yaml`, #123); a
+    conferencia do sha256 continua valendo sobre ele."""
     raiz = Path(project_root)
     yaml_path = raiz / "config" / "sim.yaml"
     try:
         import yaml  # type: ignore
 
-        bruto = yaml_path.read_bytes()
+        bruto = sim_yaml_bytes if sim_yaml_bytes is not None else yaml_path.read_bytes()
         cfg = yaml.safe_load(bruto.decode("utf-8")) or {}
     except ImportError:
         return ContextoProjecao(terreno=(terrain or ""), motivo="PyYAML ausente: camera do sim.yaml nao lida")

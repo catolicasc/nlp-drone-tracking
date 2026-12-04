@@ -236,3 +236,103 @@ def test_reconstrucao_preserva_config_amostragem_do_manifest_anterior(run):
     antes["config"]["amostragem"] = {"camera_hz": 15, "render_hz": 30, "settle_sec_padrao": 1.0}
     arq.write_text(json.dumps(antes), encoding="utf-8")
     assert rec.reconstruir(run)["config"]["amostragem"] == {"camera_hz": 15, "render_hz": 30, "settle_sec_padrao": 1.0}
+
+
+# ---------------------------------------------------------------- #123: c02 run_016_4 REAL (pool esgotado por HTTP 429)
+
+FIXTURE_C02 = ROOT / "tests" / "fixtures" / "c02_run_016_4"
+
+
+def _diferencas(a: dict, b: dict, prefixo: str = "") -> set[str]:
+    out: set[str] = set()
+    for k in set(a) | set(b):
+        if k not in a or k not in b:
+            out.add(prefixo + k)
+        elif isinstance(a[k], dict) and isinstance(b[k], dict):
+            out |= _diferencas(a[k], b[k], f"{prefixo}{k}.")
+        elif a[k] != b[k]:
+            out.add(prefixo + k)
+    return out
+
+
+@pytest.fixture()
+def run_c02(tmp_path) -> Path:
+    destino = tmp_path / "c02_deslizamento" / "run_016_4"
+    shutil.copytree(FIXTURE_C02, destino)
+    return destino
+
+
+def test_run_c02_com_pool_esgotado_por_429_gravada_como_valida_sai_invalida_por_infra_na_reconstrucao(run_c02):
+    """Evidencia real da c02: `event=error` 'VLM HTTP 429 ... pool esgotado', `erro_tipo` ausente, `vlm.erros={'http_429': 2}`, valida=True."""
+    antes = json.loads((run_c02 / "manifest.json").read_text(encoding="utf-8"))
+    assert antes["valida"] is True and antes["resultado"]["termino"] == "erro" and antes["vlm"]["erros"] == {"http_429": 2}
+    assert "erro_tipo" not in antes["resultado"] or antes["resultado"]["erro_tipo"] is None   # o defeito que a #123 corrige
+    m = rec.reconstruir(run_c02)
+    assert m["valida"] is False and m["motivo_invalida"] == "infra: vlm indisponivel (http_429)"
+    assert m["resultado"]["sucesso"] is False and m["resultado"]["termino"] == "erro"
+    # so a validade (e o texto do criterio que a espelha) muda; nada medido
+    assert _diferencas(antes, m) == {"valida", "motivo_invalida", "resultado.criterio", "config.reconstrucao"}
+    assert m["resultado"]["criterio"] == antes["resultado"]["criterio"] + "|run_invalida"
+    assert m["vlm"] == antes["vlm"] and m["tools"] == antes["tools"] and m["trajetoria"] == antes["trajetoria"]
+
+
+def test_run_c02_reconstruida_duas_vezes_e_estavel(run_c02):
+    original = (run_c02 / "manifest.json").read_text(encoding="utf-8")
+    assert rec.main([str(run_c02)]) == 0
+    primeiro = json.loads((run_c02 / "manifest.json").read_text(encoding="utf-8"))
+    assert rec.main([str(run_c02)]) == 0
+    segundo = json.loads((run_c02 / "manifest.json").read_text(encoding="utf-8"))
+    assert _diferencas(primeiro, segundo) <= {"config.reconstrucao.em"}      # idempotente (so o carimbo de quando muda)
+    assert segundo["valida"] is False and (run_c02 / rec.BACKUP).read_text(encoding="utf-8") == original   # o backup e o original
+
+
+# ---------------------------------------------------------------- #123: o sim.yaml da aquisicao (logs/sim_seed<S>.yaml) para a projecao
+
+FIXTURE_C02_VALIDA = ROOT / "tests" / "fixtures" / "c02_run_014_4"        # hibrido, valida, com confirmacao estruturada (projecao_alvo)
+FIXTURE_C02_LOGS = ROOT / "tests" / "fixtures" / "c02_logs"                 # sim_seed4.yaml: o do driver, ja com seed/perfil da c02
+
+
+@pytest.fixture()
+def campanha_c02(tmp_path) -> Path:
+    base = tmp_path / "c02_deslizamento"
+    shutil.copytree(FIXTURE_C02_VALIDA, base / "run_014_4")
+    shutil.copytree(FIXTURE_C02_LOGS, base / "logs")
+    return base
+
+
+def test_run_valida_da_c02_reconstruida_fica_igual_com_o_yaml_da_aquisicao_em_logs(campanha_c02):
+    """O `config/sim.yaml` do repositorio nao e o da seed 4; sem `logs/sim_seed4.yaml` a camera da projecao some e o bloco muda."""
+    run = campanha_c02 / "run_014_4"
+    antes = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert antes["valida"] is True and antes["config"]["projecao_alvo"]["disponivel"] is True
+    m = rec.reconstruir(run)
+    assert _diferencas(antes, m) == {"config.reconstrucao"}      # nada mais mudou: nem a validade nem o bloco da projecao
+
+
+def test_sem_o_yaml_da_aquisicao_a_projecao_fica_indisponivel_como_antes(campanha_c02):
+    shutil.rmtree(campanha_c02 / "logs")
+    run = campanha_c02 / "run_014_4"
+    m = rec.reconstruir(run)
+    assert m["config"]["projecao_alvo"]["disponivel"] is False and "sim.yaml atual difere" in m["config"]["projecao_alvo"]["motivo"]
+    assert m["valida"] is True                                    # so a projecao de apoio e afetada; a classificacao por instancia vale
+
+
+@pytest.mark.parametrize("eol", ["lf", "crlf"])
+def test_yaml_da_aquisicao_aceita_a_copia_versionada_em_lf_e_o_sha_do_arquivo_em_crlf(campanha_c02, eol):
+    """A copia por seed fica em LF no git (`eol=lf`) mas o recorder hasheou o arquivo do Windows (CRLF, o caso da seed 1 da c02)."""
+    import hashlib
+
+    run = campanha_c02 / "run_014_4"
+    yaml_lf = (campanha_c02 / "logs" / "sim_seed4.yaml").read_bytes().replace(rec.CRLF, rec.LF)
+    (campanha_c02 / "logs" / "sim_seed4.yaml").write_bytes(yaml_lf)
+    alvo = yaml_lf if eol == "lf" else yaml_lf.replace(rec.LF, rec.CRLF)
+    antes = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    antes["config"]["sim_yaml_sha256"] = hashlib.sha256(alvo).hexdigest()
+    (run / "manifest.json").write_text(json.dumps(antes), encoding="utf-8")
+    assert rec.yaml_da_aquisicao(run, antes["config"]["sim_yaml_sha256"]) == alvo
+    assert rec.reconstruir(run)["config"]["projecao_alvo"]["disponivel"] is True
+
+
+def test_yaml_da_aquisicao_so_serve_com_o_sha_da_run(campanha_c02):
+    run = campanha_c02 / "run_014_4"
+    assert rec.yaml_da_aquisicao(run, "0" * 64) is None and rec.yaml_da_aquisicao(run, "") is None

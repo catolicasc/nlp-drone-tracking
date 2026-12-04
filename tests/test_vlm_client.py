@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM  # noqa: E402
 from v2_vlm_drone.vlm_client import (  # noqa: E402
     DESFECHO_TIMEOUT, DESFECHO_URL_ERROR, PrazoMissaoExcedido, VlmRequisicaoError, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
-    eh_desfecho_infra, redigir_segredos,
+    DESFECHO_COTA, eh_desfecho_indisponivel, eh_desfecho_infra, redigir_segredos,
 )
 
 OK_BODY = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
@@ -463,19 +463,102 @@ def test_http_400_nao_e_infra_nem_e_retentado(fake):
     assert not isinstance(ei.value, VlmIndisponivelError) and rel.dormiu == [] and len(srv.requisicoes) == 1
 
 
-def test_429_continua_rotacionando_e_o_esgotamento_de_cota_nao_e_infra(fake):
+def test_429_com_outra_chave_respondendo_nao_e_infra_e_so_rotaciona(fake):
+    srv = fake(regra=esgotada({"KEY-A"}, 429))
+    c, _ = pool_infra(srv.url, ["KEY-A", "KEY-B"])
+    assert c.chat(MSG) == OK_BODY                       # a rotacao resolveu: nada a classificar
+    assert [a["outcome"] for a in c.attempts] == ["http_429", "ok"]
+
+
+def test_esgotar_o_pool_por_429_e_vlm_indisponivel_http_429_e_nao_erro_comum(fake):
+    """#123: o pool (2 chaves) todo em 429 antes era `VlmClientError` puro e o agente o gravava como `event=error` sem `erro_tipo`."""
     srv = fake(regra=esgotada({"KEY-A", "KEY-B"}, 429))
     c, _ = pool_infra(srv.url, ["KEY-A", "KEY-B"])
-    with pytest.raises(VlmClientError) as ei:
+    with pytest.raises(VlmIndisponivelError) as ei:
         c.chat(MSG)
-    assert not isinstance(ei.value, VlmIndisponivelError) and len(srv.requisicoes) == 2
+    assert ei.value.tipo == DESFECHO_COTA == "http_429" and len(srv.requisicoes) == 2
+    assert "VLM HTTP 429" in str(ei.value) and "pool esgotado apos 2 tentativa(s)" in str(ei.value)   # texto da regra legada do manifest
+    assert isinstance(ei.value, VlmClientError)         # quem capturava VlmClientError continua capturando
+
+
+def test_primario_e_fallback_em_429_como_na_c02_vira_indisponivel_http_429(fake):
+    """Forma exata da c02 (run_016_4): 1 chave no primario + 1 no fallback, ambos 429 -> 2 tentativas, quarentena nos dois."""
+    primario = fake(regra=esgotada({"KEY-A"}, 429))
+    reserva = fake(regra=esgotada({"OPENAI-KEY"}, 429))
+    fb = VlmBackend(nome="fallback_0", api_base=reserva.url, api_keys=("OPENAI-KEY",), model="gpt-5-mini", timeout_sec=5.0)
+    c, _ = pool_infra(primario.url, ["KEY-A"], fallbacks=[fb])
+    with pytest.raises(VlmIndisponivelError, match=r"pool esgotado apos 2 tentativa\(s\); quarentena: \['fallback_0:0', 'primary:0'\]") as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "http_429" and c.stats()["vlm_errors"] == {"http_429": 2}
+
+
+def test_quarentena_total_por_429_de_missao_anterior_tambem_e_indisponivel(fake):
+    srv = fake(regra=esgotada({"KEY-A", "KEY-B"}, 429))
+    c, _ = pool_infra(srv.url, ["KEY-A", "KEY-B"])
+    with pytest.raises(VlmIndisponivelError):
+        c.chat(MSG)
+    c.reset_stats()                                     # nova missao: a quarentena persiste, sem nenhuma tentativa
+    n = len(srv.requisicoes)
+    with pytest.raises(VlmIndisponivelError, match="todas as chaves.*quarentena") as ei:
+        c.chat(MSG)
+    assert ei.value.tipo == "http_429" and len(srv.requisicoes) == n and c.attempts == []
+
+
+def test_pool_esgotado_so_por_401_continua_erro_comum_de_configuracao(fake):
+    srv = fake(regra=esgotada({"KEY-A", "KEY-B"}, 401))
+    c, _ = pool_infra(srv.url, ["KEY-A", "KEY-B"])
+    with pytest.raises(VlmClientError, match="HTTP 401") as ei:
+        c.chat(MSG)
+    assert not isinstance(ei.value, VlmIndisponivelError)
+    with pytest.raises(VlmClientError, match="quarentena") as ei2:   # tudo em quarentena por 401: tambem nao e cota
+        c.chat(MSG)
+    assert not isinstance(ei2.value, VlmIndisponivelError)
+
+
+def test_quarentena_vencida_deixa_de_contar_como_cota(fake):
+    srv = fake(regra=esgotada({"KEY-A"}, 429))
+    c, rel = pool_infra(srv.url, ["KEY-A"])
+    with pytest.raises(VlmIndisponivelError):
+        c.chat(MSG)
+    assert c._motivos_da_quarentena() == {"http_429"}
+    rel.t += 301
+    assert c._motivos_da_quarentena() == set()
+    c._ordem_chaves(0)                                  # a chave sai da quarentena e o motivo some junto
+    assert c._quarentena_http == {}
 
 
 def test_classificacao_de_desfechos_de_infra():
     assert all(eh_desfecho_infra(o) for o in ("http_500", "http_503", "http_599", "timeout", "url_error"))
     assert not any(eh_desfecho_infra(o) for o in ("ok", "http_429", "http_401", "http_400", "resposta_nao_json", "http_5", "http_5xx"))
+    # regra legada do manifest (#123): a ULTIMA tentativa de uma missao em `error` ser 429 tambem e VLM indisponivel
+    assert all(eh_desfecho_indisponivel(o) for o in ("http_429", "http_503", "timeout", "url_error"))
+    assert not any(eh_desfecho_indisponivel(o) for o in ("ok", "http_401", "http_400", "http_404", "resposta_nao_json", "resposta_invalida", ""))
     assert ERRO_TIPO_INFRA_VLM == "infra_vlm"
     assert eh_desfecho_infra(DESFECHO_TIMEOUT) and eh_desfecho_infra(DESFECHO_URL_ERROR)
+
+
+def test_from_env_avisa_quando_keys_extra_esta_definida_mas_vazia(env):
+    """#123: o `.env` da c02 tinha `LVLM_API_KEYS_EXTRA=""`: pool de 1 chave, sem aviso algum."""
+    import v2_vlm_drone.vlm_client as vc
+
+    avisos: list[str] = []
+    env.setattr(vc.log, "warning", lambda msg, *a: avisos.append(msg % a if a else msg))
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_API_KEYS_EXTRA", "")
+    assert VlmClient.from_env().describe()[0]["chaves"] == 1
+    assert any("LVLM_API_KEYS_EXTRA" in m and "VAZIA" in m for m in avisos)
+    assert not any("k1" in m.replace("1 chave", "") for m in avisos)       # nunca o valor da chave
+    avisos.clear()
+    env.setenv("LVLM_API_KEYS_EXTRA", " , ,")        # so separadores: o mesmo caso
+    VlmClient.from_env()
+    assert any("VAZIA" in m for m in avisos)
+    avisos.clear()
+    env.setenv("LVLM_API_KEYS_EXTRA", "k2")           # preenchida: sem aviso de vazia
+    assert VlmClient.from_env().describe()[0]["chaves"] == 2
+    assert not any("VAZIA" in m for m in avisos)
+    env.delenv("LVLM_API_KEYS_EXTRA")                 # ausente: sem aviso (pool de 1 chave e uma escolha)
+    VlmClient.from_env()
+    assert not any("VAZIA" in m for m in avisos)
 
 
 def test_from_env_le_retentativas_de_infra(env):

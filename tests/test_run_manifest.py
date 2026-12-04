@@ -641,10 +641,55 @@ def test_erro_legado_sem_erro_tipo_cuja_ultima_tentativa_foi_5xx_tambem_invalida
     assert m["valida"] is False and m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (http_503)"
 
 
-@pytest.mark.parametrize("tentativas", [["ok", "http_429"], ["ok", "http_400"], ["http_503", "ok"], ["ok", "resposta_nao_json"]])
+@pytest.mark.parametrize("tentativas", [["ok", "http_400"], ["http_503", "ok"], ["ok", "resposta_nao_json"], ["http_429", "ok"],
+                                        ["ok", "http_401"], ["ok", "resposta_invalida"]])
 def test_erro_que_nao_e_indisponibilidade_do_vlm_continua_valido(tentativas):
     m = _build(_erro(tentativas))
     assert m["valida"] is True and m["motivo_invalida"] == ""
+
+
+# ---- #123: cota esgotada (429 em todo o pool) e VLM indisponivel, tambem em run LEGADA sem `erro_tipo`
+
+TEXTO_POOL_429 = ("VLM HTTP 429: corpo JSON (283 caracteres; campos: error; corpo omitido) "
+                  "(pool esgotado apos 2 tentativa(s); quarentena: ['fallback_0:0', 'primary:0'])")
+
+
+def test_erro_legado_com_ultima_tentativa_429_invalida_por_infra_mesmo_sem_erro_tipo():
+    """Run c02 (run_016_4..): `termino=erro`, `vlm.erros={'http_429': 2}`, `erro_tipo=None` ficou `valida=True`."""
+    m = _build(_erro(["ok", "ok", "http_429", "http_429"]))
+    assert m["valida"] is False and m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (http_429)"
+    assert m["resultado"]["termino"] == "erro" and m["resultado"]["sucesso"] is False and m["vlm"]["erros"] == {"http_429": 2}
+
+
+def test_erro_novo_marcado_como_infra_vlm_http_429_invalida_igual():
+    m = _build(_erro(["ok", "http_429", "http_429"], erro_tipo=rm.ERRO_TIPO_INFRA_VLM, vlm_tipo="http_429"))
+    assert m["valida"] is False and m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (http_429)"
+
+
+def test_erro_legado_so_com_o_texto_de_pool_esgotado_sem_tentativas_tambem_invalida():
+    ev = _erro([])
+    ev[-1]["error"] = TEXTO_POOL_429
+    m = _build(ev)
+    assert m["valida"] is False and m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} (http_429)"
+
+
+def test_erro_legado_com_tudo_em_quarentena_sem_tentativas_invalida_com_tipo_quarentena():
+    ev = _erro([])
+    ev[-1]["error"] = "VLM: todas as chaves dos 2 backend(s) estao em quarentena (2 chave(s); a primeira libera em 120s)"
+    m = _build(ev)
+    assert m["valida"] is False and m["motivo_invalida"] == f"{rm.MOTIVO_INFRA_VLM} ({rm.TIPO_INFRA_QUARENTENA})"
+
+
+def test_pool_esgotado_por_401_nao_e_cota():
+    ev = _erro(["ok"])
+    ev[-1]["error"] = "VLM HTTP 401: corpo JSON (10 caracteres; corpo omitido) (pool esgotado apos 2 tentativa(s); quarentena: ['primary:0'])"
+    assert _build(ev)["valida"] is True                         # 401 = configuracao, nao cota
+
+
+def test_termino_nao_erro_com_429_absorvido_nao_invalida():
+    ev = eventos_sucesso()
+    ev.insert(-1, _stats_com(["http_429", "ok"]))   # a rotacao resolveu e a missao terminou bem
+    assert "infra: vlm" not in _build(ev)["motivo_invalida"]
 
 
 def test_infra_vlm_so_vale_para_termino_em_erro():

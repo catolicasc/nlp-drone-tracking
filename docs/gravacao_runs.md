@@ -160,6 +160,15 @@ se maior) e a quarentena vale entre missões. Outros erros 4xx (400, 403...) **n
 de chave: sobem como antes (inclusive o 400 de "não suporta tools" que alterna o agente para o
 protocolo JSON). Com todas as chaves em quarentena e sem fallback a chamada falha com erro claro.
 
+**Cota esgotada = VLM indisponível (issue #123).** Esgotados o pool inteiro e o fallback com **algum 429**
+(`pool esgotado apos N tentativa(s); quarentena: [...]`), ou com todas as chaves ainda em quarentena por 429 de
+uma missão anterior, o cliente levanta `VlmIndisponivelError` com `tipo=http_429` (`vlm_client.DESFECHO_COTA`),
+como no 5xx persistente: o agente tenta `safe_abort` e encerra com `erro_tipo=infra_vlm`. Antes subia um
+`VlmClientError` comum e a c02 gravou 23 missões como `valida=true`. Pool esgotado **só por 401** (chave inválida)
+continua erro comum de configuração (nunca é cota). `LVLM_API_KEYS_EXTRA` **definida mas vazia** gera um aviso no boot
+do agente (`from_env`): o `.env` da c02 tinha `LVLM_API_KEYS_EXTRA=""` e o pool do primário tinha 1 chave. O `.env` é
+`source`ado pelo bash: com espaços, **entre aspas** (`LVLM_API_KEYS_EXTRA="k2, k3"`); sem aspas, `k2, k3` perde as extras.
+
 **Falha de infraestrutura do VLM (issue #62).** HTTP 5xx (ex.: 503 "high demand"), timeout de rede e
 erro de conexão (`outcome` ∈ `http_5xx`, `timeout`, `url_error`; `vlm_client.eh_desfecho_infra`) não
 dizem nada sobre a chave: a chamada é **retentada na mesma chave** com backoff exponencial
@@ -331,11 +340,17 @@ sucesso=false`, contando como fracasso da condição (viés contra `vlm_only`/`h
   impede o encerramento) e publica `mission_stats` + `error` com
   `erro_tipo="infra_vlm"` (`vlm_client.ERRO_TIPO_INFRA_VLM`), `vlm_tipo` (`http_503`, `timeout`, `url_error`),
   `error` (mensagem sem chaves) e `success=false`. Erros comuns do laço continuam `error` **sem** `erro_tipo`.
+  O esgotamento do pool por **HTTP 429** (`vlm_tipo=http_429`) segue o mesmo caminho (#123); antes escapava como `error` comum
+  e o drone nem recebia `safe_abort`.
 - **Manifest** (`run_manifest.infra_vlm_tipo`): `termino=erro` com `erro_tipo=infra_vlm` → `valida=false`,
   `motivo_invalida="infra: vlm indisponivel (http_503)"` (`MOTIVO_INFRA_VLM` + desfecho). Runs **legadas**
   (sem `erro_tipo`) valem a mesma regra quando terminam em `error` e a **última** tentativa de
-  `vlm_attempts` foi 5xx/timeout/conexão (sem retentativa, foi ela que levantou a exceção). 429/401/400,
-  resposta inválida ou 5xx seguido de tentativa `ok` **não** invalidam. O agregador (`--validar`) imprime o
+  `vlm_attempts` foi 5xx/timeout/conexão **ou `http_429`** (sem retentativa, foi ela que levantou a exceção; se outra
+  chave ou o fallback tivesse respondido a última seria `ok`), ou, sem nenhuma tentativa (tudo em quarentena), quando o
+  `error` traz o texto fixo do cliente: `VLM HTTP 429 ... pool esgotado apos` (`vlm_tipo=http_429`) ou
+  `estao em quarentena` (`vlm_tipo=quarentena`). **Regra legada da #123**, que reclassifica por reconstrução as 23
+  runs da c02 (`termino=erro`, `vlm.erros={'http_429': 2}`, `erro_tipo` ausente, gravadas `valida=true`).
+  401/400, resposta inválida, 429 seguido de tentativa `ok` ou 5xx seguido de `ok` **não** invalidam. O agregador (`--validar`) imprime o
   grupo "re-executar" com as runs cujo motivo contém o prefixo `infra: vlm indisponivel`
   (`agregar_runs.PREFIXO_INFRA_VLM`, espelho de `run_manifest.MOTIVO_INFRA_VLM`, com teste cruzado), mesmo quando
   há outra causa de invalidação junto.
@@ -401,6 +416,21 @@ em `manifest.anterior.json` e `config.reconstrucao` registra script, instante e 
 Uso típico: após mudar uma regra de validade, reaplicá-la às runs já gravadas (ex.: c01 `run_011_3` → `valida=false,
 motivo_invalida="infra: vlm indisponivel (http_503)"`). Teste: `tests/test_reconstruir_manifest.py` com a
 run real em `tests/fixtures/c01_run_011_3/` (copiada para `tmp_path`).
+
+**Reconstrução de runs da c02 (#123).** O `config.projecao_alvo` da run depende do `sim.yaml` **da aquisição**, e o driver o
+edita por seed (`scenario.profile`, `victims.seed`...): o `config/sim.yaml` do repositório já não é o da run. O script
+procura, em `config/sim.yaml` e em `<campanha>/logs/sim_seed<S>.yaml`, o arquivo cujo sha256 (como está, só com LF ou só com
+CRLF: a cópia versionada normaliza para LF e o recorder hasheou o arquivo do Windows) é o `config.sim_yaml_sha256` da run;
+sem ele a projeção fica `indisponivel` e o bloco muda (a pontuação por instância não). Com ele, as runs válidas
+reconstroem iguais (campo a campo) exceto `config.reconstrucao`; as inválidas mudam só `valida`, `motivo_invalida` e o
+sufixo `|run_invalida` de `resultado.criterio`. Fixtures reais: `tests/fixtures/c02_run_016_4` (429, vira inválida),
+`tests/fixtures/c02_run_014_4` (válida) e `tests/fixtures/c02_logs/sim_seed4.yaml`.
+
+**Driver (#123).** `scripts/win/campanha.sh` lê o manifest recém-gravado de cada missão; `--parar-apos-infra N` (padrão 2, 0
+desliga) para o driver (código 3) após N missões **consecutivas** com `infra: vlm indisponivel` (a `varredura_fixa`, que não
+usa o VLM, não soma nem zera), derruba a pilha e escreve a linha em `diario.md` ("Paradas do driver"). Regra pura em
+`scripts/lib/campanha_infra.py` (testes: `tests/test_campanha_infra.py`, com `wsl`/`powershell` falsos). `--retomar` só
+pula (seed, condição) com run `valida=true`: o par com run inválida por infra, ou sem run, é repetido.
 
 ## Relógio de simulação (issue #45)
 

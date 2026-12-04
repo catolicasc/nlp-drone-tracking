@@ -15,6 +15,10 @@ Pool de chaves (issue #38): chaves gratuitas esgotam a cota no meio de uma campa
   sobe ate o agente, que encerra a missao como `erro_tipo=infra_vlm`. O backoff e a espera contam no
   orcamento da missao (base /clock). Cada tentativa fica em `vlm_attempts`; retentativas e trocas viram
   eventos `vlm_failover` (`retentativa`, `chave_trocada`, `backend_trocado`).
+* COTA ESGOTADA (issue #123): o pool inteiro (todas as chaves e o fallback) respondendo HTTP 429, ou todas as chaves
+  em quarentena por 429, tambem e o VLM INDISPONIVEL (`VlmIndisponivelError`, `tipo=http_429`), nao falha da condicao:
+  a missao encerra com `erro_tipo=infra_vlm` (safe_abort + run invalida a re-executar). So 401 (chave invalida) sem
+  nenhum 429 continua erro comum (configuracao).
 * Telemetria por tentativa carrega o INDICE da chave, nunca o valor. Valores de chave nao aparecem
   em `repr`, estatisticas, eventos nem mensagens de erro.
 """
@@ -43,6 +47,9 @@ HTTP_ROTACIONA = (429, 401)
 DESFECHO_TIMEOUT = "timeout"
 DESFECHO_URL_ERROR = "url_error"
 DESFECHOS_INFRA_FIXOS = (DESFECHO_TIMEOUT, DESFECHO_URL_ERROR)
+# Cota esgotada (#123): 429 NAO e infra enquanto outra chave/backend responde (o pool rotaciona); so o esgotamento vira
+# `VlmIndisponivelError`. Como DESFECHO de uma tentativa, `http_429` so e "VLM indisponivel" se foi a ULTIMA da missao.
+DESFECHO_COTA = "http_429"
 # Demais desfechos de `vlm_attempts[].outcome` (documentados em docs/gravacao_runs.md): `ok` so depois de validar a
 # resposta; `http_<codigo>` (4xx/5xx) e dinamico.
 DESFECHO_OK = "ok"
@@ -78,6 +85,12 @@ def eh_desfecho_infra(outcome: str) -> bool:
     """`http_5xx`, `timeout` ou `url_error` (o desfecho gravado em `vlm_attempts[].outcome`)."""
     o = str(outcome)
     return o in DESFECHOS_INFRA_FIXOS or (o.startswith("http_5") and o[5:].isdigit() and len(o) == 8)
+
+
+def eh_desfecho_indisponivel(outcome: str) -> bool:
+    """Desfecho que, sendo o da ULTIMA tentativa de uma missao que terminou em `error`, diz que o VLM nao a atendeu:
+    infra (`eh_desfecho_infra`) ou cota esgotada (`http_429`, #123). Regra legada do manifest (runs sem `erro_tipo`)."""
+    return eh_desfecho_infra(outcome) or str(outcome) == DESFECHO_COTA
 
 
 class VlmClientError(RuntimeError):
@@ -118,9 +131,10 @@ class PrazoMissaoExcedido(VlmEncerraMissao):
 
 
 class VlmIndisponivelError(VlmEncerraMissao):
-    """Provedor fora do ar (5xx/timeout/conexao) mesmo apos retentativas e rotacao de chave/backend.
+    """Provedor fora do ar (5xx/timeout/conexao) ou sem cota (429 em todo o pool) mesmo apos retentativas e rotacao de chave/backend.
 
-    `tipo` e o desfecho da ultima tentativa (`http_503`, `timeout`, `url_error`).
+    `tipo` e o desfecho da ultima tentativa (`http_503`, `timeout`, `url_error`) ou `http_429` quando o pool inteiro
+    esgotou a cota (#123).
     """
 
     def __init__(self, mensagem: str, tipo: str) -> None:
@@ -218,6 +232,7 @@ class VlmClient:
         self._backends: list[VlmBackend] = [primario, *config.fallbacks]
         self._sticky: dict[int, int] = {}  # backend -> indice da chave que funcionou por ultimo
         self._quarentena: dict[tuple[int, int], float] = {}  # (backend, chave) -> libera em (clock)
+        self._quarentena_http: dict[tuple[int, int], int] = {}  # (backend, chave) -> HTTP que a pos em quarentena (#123)
         self._ultimo_backend = 0  # backend que atendeu a ultima chamada (para anunciar trocas)
         curtas = sum(1 for b in self._backends for k in b.api_keys if k and len(k) < CHAVE_MIN_REDACAO)
         if curtas:
@@ -367,8 +382,12 @@ class VlmClient:
     def from_env(cls) -> VlmClient:
         legado = (os.environ.get("OPENAI_API_KEY") or "").strip()
         principal = (os.environ.get("LVLM_API_KEY") or "").strip()
-        chaves = _split_keys(principal or legado) + _split_keys(os.environ.get("LVLM_API_KEYS_EXTRA"))
+        extras_env = os.environ.get("LVLM_API_KEYS_EXTRA")
+        chaves = _split_keys(principal or legado) + _split_keys(extras_env)
         chaves = list(dict.fromkeys(chaves))
+        if extras_env is not None and not _split_keys(extras_env):  # #123: `.env` com `LVLM_API_KEYS_EXTRA=""` deixa o pool com 1 chave
+            log.warning("VLM: LVLM_API_KEYS_EXTRA esta definida mas VAZIA (nenhuma chave extra): o pool do primario tem so %d chave(s); "
+                        "uma cota esgotada nao tem para onde rotacionar", len(chaves))
         if not chaves:
             raise VlmClientError("LVLM_API_KEY ou OPENAI_API_KEY não configurado.")
 
@@ -466,12 +485,19 @@ class VlmClient:
             if ate is not None and ate > agora:
                 continue
             self._quarentena.pop((b_idx, k), None)
+            self._quarentena_http.pop((b_idx, k), None)
             ordem.append(k)
         return ordem
 
     def _quarentena_s(self, retry_after: float | None) -> float:
         base = max(float(self.config.quarantine_s), 0.0)
         return max(base, retry_after) if retry_after else base
+
+    def _motivos_da_quarentena(self) -> set[str]:
+        """`http_<codigo>` que mantem chaves em quarentena agora (so os codigos; nunca chaves)."""
+        agora = self._clock()
+        return {f"http_{self._quarentena_http[par]}" for par, ate in self._quarentena.items()
+                if ate > agora and par in self._quarentena_http}
 
     def chaves_em_quarentena(self) -> dict[str, float]:
         """`backend:indice` -> segundos restantes (so indices)."""
@@ -509,6 +535,7 @@ class VlmClient:
         """
         self._checar_prazo()
         ultimo: _ChaveRejeitada | _FalhaInfra | None = None
+        sem_cota = False  # algum 429 nesta chamada (#123)
         tentativas = 0
         em_quarentena_total = True
         for b_idx, backend in enumerate(self._backends):
@@ -525,7 +552,9 @@ class VlmClient:
                     data = self._tentativa_com_retentativa(backend, k, body, kind)
                 except _ChaveRejeitada as rej:
                     ultimo = rej
+                    sem_cota = sem_cota or rej.status == 429
                     self._quarentena[(b_idx, k)] = self._clock() + self._quarentena_s(rej.retry_after)
+                    self._quarentena_http[(b_idx, k)] = rej.status
                     if pos + 1 < len(ordem):
                         self._emitir("chave_trocada", backend=backend.nome, de=k, para=ordem[pos + 1], http=rej.status)
                     continue
@@ -546,10 +575,11 @@ class VlmClient:
                 return data
         if em_quarentena_total:
             esp = self.chaves_em_quarentena()
-            raise VlmClientError(
-                f"VLM: todas as chaves dos {len(self._backends)} backend(s) estao em quarentena "
-                f"({len(esp)} chave(s); a primeira libera em {min(esp.values(), default=0):.0f}s)"
-            )
+            mensagem = (f"VLM: todas as chaves dos {len(self._backends)} backend(s) estao em quarentena "
+                        f"({len(esp)} chave(s); a primeira libera em {min(esp.values(), default=0):.0f}s)")
+            if DESFECHO_COTA in self._motivos_da_quarentena():  # quarentena de uma missao anterior por cota: continua sem VLM (#123)
+                raise VlmIndisponivelError(mensagem, DESFECHO_COTA)
+            raise VlmClientError(mensagem)
         assert ultimo is not None
         if isinstance(ultimo, _FalhaInfra):
             # a ULTIMA falha (retentativas esgotadas) pode ter cruzado o prazo: a causa e o tempo, nao o provedor (#68)
@@ -559,10 +589,11 @@ class VlmClient:
                 f"(retentativas e rotacao esgotadas apos {tentativas} chave(s)/backend(s) tentado(s))",
                 ultimo.tipo,
             )
-        raise VlmClientError(
-            f"VLM HTTP {ultimo.status}: {self.redigir(ultimo.detail)} "
-            f"(pool esgotado apos {tentativas} tentativa(s); quarentena: {sorted(self.chaves_em_quarentena())})"
-        )
+        mensagem = (f"VLM HTTP {ultimo.status}: {self.redigir(ultimo.detail)} "
+                    f"(pool esgotado apos {tentativas} tentativa(s); quarentena: {sorted(self.chaves_em_quarentena())})")
+        if sem_cota:  # cota esgotada em todo o pool: o VLM esta indisponivel, nao e erro da condicao (#123)
+            raise VlmIndisponivelError(mensagem, DESFECHO_COTA)
+        raise VlmClientError(mensagem)
 
     def _tentativa_com_retentativa(self, backend: VlmBackend, key: int, body: dict[str, Any], kind: str) -> dict[str, Any]:
         """Uma tentativa na chave `key`; em 5xx/timeout/conexao retenta com backoff exponencial na MESMA chave."""

@@ -4,13 +4,18 @@
 #
 # Uso:
 #   scripts/win/campanha.sh <campanha> --seeds "1 2 3" [--condicoes hibrido,yolo_only,vlm_only,varredura_fixa]
-#                           [--task "..."] [--retomar] [--timeout-missao 900] [--dry]
+#                           [--task "..."] [--retomar] [--timeout-missao 900] [--parar-apos-infra 2] [--dry]
 #
 # Por seed: grava victims.seed=people.seed=S no sim.yaml, sobe o Isaac headless (ground
 # truth novo por seed/sessao), PX4 e MAVROS; roda as condicoes em ordem embaralhada
 # (bloco por seed, protocolo c01 §4), cada uma com o recorder certo; espera o drone
 # desarmar entre missoes; derruba tudo no fim da seed. --retomar pula (seed, condicao)
-# que ja tem run VALIDA em runs/<campanha>/. Log: runs/<campanha>/campanha.log.
+# que ja tem run VALIDA em runs/<campanha>/ (run invalida, ex. `infra: vlm indisponivel`, NAO conta: o par e repetido).
+# Log: runs/<campanha>/campanha.log.
+# PARADA POR INFRA DO VLM (#123): apos `--parar-apos-infra N` (padrao 2; 0 desliga) missoes CONSECUTIVAS cujo manifest recem-gravado
+# diz `infra: vlm indisponivel` (quota/chave/rede do VLM fora do ar), o driver derruba a pilha, avisa no log e no `diario.md`
+# (secao "Paradas do driver") e sai com codigo 3, em vez de gastar as seeds seguintes. A varredura fixa (sem VLM) nao conta. Regra
+# pura em scripts/lib/campanha_infra.py.
 # Licao do lote de fumaca (seed 1): o recorder precisa estar 'pronto' + ~8 s de descoberta DDS
 # antes do baseline publicar `started`, senao o evento vira orfao e nao ha run.
 #
@@ -38,7 +43,7 @@ if [ -f "$DIR/ambiente.env" ]; then
   TIMEOUT_MISSAO="${TIMEOUT_MISSAO:-900}"
 fi
 ARGS_RECORDER=""; [ -n "$CONF_MIN" ] && ARGS_RECORDER="-p yolo_conf_min:=$CONF_MIN"
-SEEDS=""; CONDS="hibrido,yolo_only,vlm_only,varredura_fixa"; RETOMAR=0; DRY=0
+SEEDS=""; CONDS="hibrido,yolo_only,vlm_only,varredura_fixa"; RETOMAR=0; DRY=0; PARAR_APOS_INFRA=2
 TASK="Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse."
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,10 +53,12 @@ while [ $# -gt 0 ]; do
     --retomar) RETOMAR=1; shift ;;
     --dry) DRY=1; shift ;;
     --timeout-missao) TIMEOUT_MISSAO="$2"; shift 2 ;;
+    --parar-apos-infra) PARAR_APOS_INFRA="$2"; shift 2 ;;
     *) echo "argumento desconhecido: $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$SEEDS" ] || { echo "--seeds obrigatorio" >&2; exit 2; }
+case "$PARAR_APOS_INFRA" in ''|*[!0-9]*) echo "--parar-apos-infra exige um inteiro >= 0 (0 desliga)" >&2; exit 2 ;; esac
 mkdir -p "$DIR"
 LOG="$DIR/campanha.log"; ISAAC_LOG_DIR="$DIR/logs"; mkdir -p "$ISAAC_LOG_DIR"
 # shellcheck source=../lib/isaac_boot.sh
@@ -115,10 +122,11 @@ rodar_condicao() {  # $1 = seed, $2 = condicao  -> imprime a linha 'run fechado'
   $WSL "grep 'run fechado' /tmp/campanha_rec.log | tail -1 | sed 's/.*run fechado: //'"
 }
 
-log "=== campanha $CAMPANHA | seeds: $SEEDS | condicoes: $CONDS | retomar=$RETOMAR dry=$DRY"
+log "=== campanha $CAMPANHA | seeds: $SEEDS | condicoes: $CONDS | retomar=$RETOMAR dry=$DRY | parar_apos_infra=$PARAR_APOS_INFRA"
 log "ambiente: ${AMB_WSL:-(nenhum; sem $DIR/ambiente.env)} | perfil=${PERFIL:-(do sim.yaml)} | yolo_conf_min=${CONF_MIN:-(padrao do gravador)} | timeout_missao=${TIMEOUT_MISSAO}s"
 trap 'log "interrompida; derrubando a pilha"; derrubar_tudo; exit 130' INT TERM
 trap 'restaurar_sim_yaml' EXIT
+infra_seguidas=0; infra_runs=""   # missoes consecutivas com infra do VLM (persiste entre as seeds)
 for seed in $SEEDS; do
   # ordem embaralhada por bloco de seed (determinada pela seed: reproduzivel)
   ordem=$(python -I -X utf8 -c "import random,sys; c=sys.argv[1].split(','); random.Random(int(sys.argv[2])).shuffle(c); print(' '.join(c))" "$CONDS" "$seed")
@@ -139,6 +147,19 @@ for seed in $SEEDS; do
     esperar_desarme || log "AVISO: drone nao desarmou em 5 min antes de $cond (seed $seed)"
     res=$(rodar_condicao "$seed" "$cond")
     log "seed $seed $cond: ${res:-SEM RUN FECHADO (ver /tmp/campanha_*.log no WSL)}"
+    if [ "$PARAR_APOS_INFRA" -gt 0 ] && [ -n "$res" ]; then   # #123: o manifest recem-gravado diz se o VLM estava fora do ar
+      run_nome="${res%% *}"
+      anterior="$infra_seguidas"
+      novas=$(python -I -X utf8 "$ROOT/scripts/lib/campanha_infra.py" contar "$DIR" "$run_nome" "$cond" "$anterior") || novas="$anterior"
+      if [ "$novas" -gt "$anterior" ]; then infra_runs="$infra_runs $run_nome"; elif [ "$novas" -lt "$anterior" ]; then infra_runs=""; fi
+      infra_seguidas="$novas"
+      if [ "$infra_seguidas" -ge "$PARAR_APOS_INFRA" ]; then
+        log "PARADA: $infra_seguidas missoes consecutivas com infra do VLM (${infra_runs# }); quota/chave/rede do VLM fora do ar. Derrubando a pilha; nada mais sera executado. Corrija a causa e relance com --retomar (repete so os pares invalidos e os ausentes). Registrado em $DIR/diario.md"
+        python -I -X utf8 "$ROOT/scripts/lib/campanha_infra.py" parada "$DIR" "$seed" "$cond" "$PARAR_APOS_INFRA" ${infra_runs} >/dev/null
+        derrubar_tudo
+        exit 3
+      fi
+    fi
   done
   derrubar_tudo
 done

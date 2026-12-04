@@ -43,7 +43,7 @@ from .status_events import (
     MOTIVO_PROJECAO_CALIBRACAO_INDISPONIVEL,
 )
 from .tool_defs import ABORT_CAMPOS_ACEITO, CONFIRMACAO_CAMPO, POSTURA_CONFIRMADORA
-from .vlm_client import eh_desfecho_infra
+from .vlm_client import eh_desfecho_indisponivel
 
 SCHEMA = 1
 TOOLS_DETECCAO = ("search_for_target", "scan_for_people", "detect_person_in_frame")
@@ -450,12 +450,21 @@ def validar_sequencia(eventos: list[dict[str, Any]]) -> list[str]:
     return motivos
 
 
-def infra_vlm_tipo(finished: dict[str, Any], stats: dict[str, Any] | None) -> str:
-    """Desfecho (`http_503`, `timeout`...) se a missao terminou em `error` porque o VLM ficou indisponivel; senao "".
+# Texto do `error` de uma run LEGADA (sem `erro_tipo`, #123) cujo pool de chaves do VLM esgotou a cota: `vlm_client.chat` escreve
+# "... (pool esgotado apos N tentativa(s); quarentena: [...])" e, com tudo em quarentena de missao anterior, "todas as chaves ...
+# estao em quarentena". So o texto fixo do cliente (nunca o do provedor).
+TEXTO_POOL_429 = ("VLM HTTP 429", "pool esgotado apos")   # as DUAS partes: um pool esgotado por 401 e erro de configuracao
+TEXTO_QUARENTENA = "estao em quarentena"
+TIPO_INFRA_QUARENTENA = "quarentena"
 
-    Novo (#62): o agente marca `erro_tipo=infra_vlm` (+ `vlm_tipo`). Legado (runs gravadas antes, ex. c01
-    run_011_3): `error` cuja ULTIMA tentativa ao VLM foi 5xx/timeout/conexao, ou seja, a excecao que encerrou
-    a missao foi essa falha (sem retentativa nao havia mais nada depois dela).
+
+def infra_vlm_tipo(finished: dict[str, Any], stats: dict[str, Any] | None) -> str:
+    """Desfecho (`http_503`, `http_429`, `timeout`...) se a missao terminou em `error` porque o VLM ficou indisponivel; senao "".
+
+    Novo (#62, #123): o agente marca `erro_tipo=infra_vlm` (+ `vlm_tipo`), inclusive no esgotamento do pool por 429. Legado
+    (runs gravadas antes, ex. c01 run_011_3 e c02 run_016_4...): `error` cuja ULTIMA tentativa ao VLM foi 5xx/timeout/conexao
+    ou `http_429` (a excecao que encerrou a missao foi essa falha: se outra chave/backend tivesse respondido, a ultima
+    tentativa seria `ok`), ou `error` com o texto de cota esgotada do cliente quando nem houve tentativa (tudo em quarentena).
     """
     if finished.get("event") != "error":
         return ""
@@ -463,7 +472,12 @@ def infra_vlm_tipo(finished: dict[str, Any], stats: dict[str, Any] | None) -> st
     ultimo = str(tentativas[-1].get("outcome", "")) if isinstance(tentativas, list) and tentativas and isinstance(tentativas[-1], dict) else ""
     if finished.get("erro_tipo") == ERRO_TIPO_INFRA_VLM:
         return str(finished.get("vlm_tipo") or ultimo or "indeterminado")
-    return ultimo if eh_desfecho_infra(ultimo) else ""
+    if eh_desfecho_indisponivel(ultimo):
+        return ultimo
+    texto = str(finished.get("error") or "")
+    if all(t in texto for t in TEXTO_POOL_429):
+        return "http_429"
+    return TIPO_INFRA_QUARENTENA if TEXTO_QUARENTENA in texto else ""
 
 
 def _abort_aceito(resultados: list[dict[str, Any]]) -> bool:

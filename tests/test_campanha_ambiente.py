@@ -293,6 +293,23 @@ def test_dotenv_com_fallback_em_json_hostil_nao_cria_fallback_nem_troca_o_primar
     assert [(b["nome"], b["model"]) for b in c.describe()] == [("primary", VLM_PRIMARIO)]   # LVLM_FALLBACKS vazio vence o JSON do .env
 
 
+@pytest.mark.parametrize("linha_extra,esperado", [
+    ("LVLM_API_KEYS_EXTRA=chave-sintetica-b,chave-sintetica-c\n", 3),            # o formato documentado: separadas por virgula
+    ('LVLM_API_KEYS_EXTRA="chave-sintetica-b,chave-sintetica-c"\n', 3),          # entre aspas (o shell as tira ao carregar)
+    ('LVLM_API_KEYS_EXTRA="chave-sintetica-b, chave-sintetica-c ,,chave-sintetica-a"\n', 3),   # ENTRE ASPAS (o .env e `source`ado: sem aspas, `k2, k3` perderia as extras); espacos, vazios e a duplicata da principal
+    ("LVLM_API_KEYS_EXTRA=chave-sintetica-b\r\nOPENAI_API_KEY=x\r\n", 2),     # .env com CRLF (Windows)
+    ('LVLM_API_KEYS_EXTRA=""\n', 1),                                             # o `.env` da c02: definida mas VAZIA = pool de 1 chave
+    ("", 1),                                                                     # ausente
+])
+@pytest.mark.parametrize("com_ambiente_env", [True, False])
+def test_dotenv_com_chaves_extras_forma_o_pool_do_primario_pelo_caminho_do_driver_123(tmp_path, monkeypatch, linha_extra, esperado, com_ambiente_env):
+    """#123: o pool do primario tem 1 chave + as de `LVLM_API_KEYS_EXTRA`; a cadeia `ambiente.env` + `v2_load_dotenv` + `from_env` do driver
+    nao perde as extras (a causa dos 'chaves: 1' dos manifests da c02 foi o `.env` com a variavel vazia, nao o repasse)."""
+    c = _vlm_do_ambiente(tmp_path, monkeypatch, "LVLM_API_KEY=chave-sintetica-a\n" + linha_extra, com_ambiente_env=com_ambiente_env)
+    assert c.describe()[0]["nome"] == "primary" and c.describe()[0]["chaves"] == esperado
+    assert c._backends[0].api_keys[0] == "chave-sintetica-a"
+
+
 def test_sem_o_ambiente_env_o_dotenv_hostil_vale_contraprova(tmp_path, monkeypatch):
     """Sem o arquivo congelado (c01, uso interativo) o `.env` escolhe o modelo: e exatamente o furo da #121."""
     c = _vlm_do_ambiente(tmp_path, monkeypatch, DOTENV_VLM_HOSTIL, com_ambiente_env=False)

@@ -230,6 +230,43 @@ def test_vlm_indisponivel_encerra_mesmo_se_o_safe_abort_falhar():
     assert json.loads(abort["result"])["ok"] is False
 
 
+def test_pool_esgotado_por_429_com_o_cliente_real_segue_o_caminho_infra_vlm_123():
+    """#123 (c02, run_016_4): primario e fallback em 429 -> `event=error` SEM `erro_tipo` e sem safe_abort (o drone ficava no ar) e a
+    run saia valida. Aqui o cliente REAL (pool primario + fallback, HTTP local) e o agente: 1 passo ok, depois 429 em tudo."""
+    from test_vlm_client import FakeServer, OK_BODY
+    from v2_vlm_drone.vlm_client import VlmBackend, VlmClient, VlmConfig
+
+    ok = {"choices": [{"message": chamada("takeoff", z=3)}]}
+    chamadas: list[str] = []
+
+    def regra(tok, corpo):
+        chamadas.append(tok)
+        return (200, ok, 0) if len(chamadas) == 1 else (429, {"error": {"message": "quota exceeded"}}, 0)
+
+    primario, reserva = FakeServer(regra=regra), FakeServer(regra=lambda tok, b: (429, {"error": {"message": "insufficient_quota"}}, 0))
+    try:
+        fb = VlmBackend(nome="fallback_0", api_base=reserva.url, api_keys=("OPENAI-KEY",), model="gpt-5-mini", timeout_sec=5.0)
+        vlm = VlmClient(VlmConfig(api_base=primario.url, api_key="KEY-A", model="gemini", timeout_sec=5.0, fallbacks=(fb,)),
+                        sleep=lambda s: None)
+        tools = ToolsFalsas()
+        node = _no(vlm, tools)
+        node._run_task("procure pessoas")
+    finally:
+        primario.close()
+        reserva.close()
+    ev = node.eventos
+    erro = ev[-1]
+    assert erro["event"] == "error" and erro["erro_tipo"] == ERRO_TIPO_INFRA_VLM and erro["vlm_tipo"] == "http_429"
+    assert "pool esgotado apos 2 tentativa(s)" in erro["error"]
+    assert [n for n, _ in tools.chamadas if n == "safe_abort"] == ["safe_abort"]       # o drone pousa, nao fica no ar
+    assert "http_429" in dict(tools.chamadas)["safe_abort"]["reason"]
+    m = _manifest(ev)
+    assert m["valida"] is False and m["motivo_invalida"] == "infra: vlm indisponivel (http_429)"
+    assert m["resultado"]["sucesso"] is False and m["resultado"]["termino"] == "erro" and m["vlm"]["erros"] == {"http_429": 2}
+    assert "KEY-A" not in json.dumps(ev) and "OPENAI-KEY" not in json.dumps(ev)
+    assert node._busy is False
+
+
 def test_erro_comum_do_laco_nao_vira_infra_vlm():
     node = _no(VlmFalso([RuntimeError("bug")]), ToolsFalsas())
     node._run_task("procure pessoas")

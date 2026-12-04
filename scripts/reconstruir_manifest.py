@@ -28,6 +28,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import sys
@@ -55,10 +56,38 @@ from v2_vlm_drone.run_recorder_core import (  # noqa: E402  (o formato da run te
 BACKUP = "manifest.anterior.json"
 
 
-@lru_cache(maxsize=8)
-def _projecao(raiz: Path, terreno: str, yaml_sha: str):
+@lru_cache(maxsize=16)
+def _projecao(raiz: Path, terreno: str, yaml_sha: str, yaml_bytes: bytes | None = None):
     """Camera (sim.yaml) + heightmap do terreno da run, relativos a `raiz` (#96); so a confirmacao estruturada os usa."""
-    return contexto_do_repositorio(raiz, terreno, sim_yaml_sha256_da_run=yaml_sha)
+    return contexto_do_repositorio(raiz, terreno, sim_yaml_sha256_da_run=yaml_sha, sim_yaml_bytes=yaml_bytes)
+
+
+CRLF, LF = bytes([13, 10]), bytes([10])
+
+
+def _variantes_eol(bruto: bytes) -> list[bytes]:
+    """O yaml como esta, so com LF e so com CRLF: o driver edita o `config/sim.yaml` do Windows (CRLF) e a copia versionada
+    em `logs/` normaliza para LF (`eol=lf`), mas o sha256 gravado na run e o do arquivo que o recorder leu."""
+    lf = bruto.replace(CRLF, LF)
+    return [bruto, lf, lf.replace(LF, CRLF)]
+
+
+def yaml_da_aquisicao(run_dir: Path, yaml_sha: str, raiz: Path = _RAIZ) -> bytes | None:
+    """Bytes do sim.yaml com que a run foi gravada, se o repositorio os guarda: `config/sim.yaml` ou a copia por seed do driver
+    (`<campanha>/logs/sim_seed<S>.yaml`, #51/#116). So um arquivo cujo sha256 (em alguma das variantes de fim de linha) e o
+    `config.sim_yaml_sha256` da run serve; `None` = nao ha (o contexto de projecao fica indisponivel, como antes) (#123)."""
+    if not yaml_sha:
+        return None
+    candidatos = [Path(raiz) / "config" / "sim.yaml", *sorted((Path(run_dir).resolve().parent / "logs").glob("sim_seed*.yaml"))]
+    for arq in candidatos:
+        try:
+            bruto = arq.read_bytes()
+        except OSError:
+            continue
+        for variante in _variantes_eol(bruto):
+            if hashlib.sha256(variante).hexdigest() == yaml_sha:
+                return variante
+    return None
 
 
 class ReconstrucaoErro(RuntimeError):
@@ -232,7 +261,8 @@ def reconstruir(
         gt_frames=_lendo(ler_gt_frames, run_dir / GT_FRAMES_ARQUIVO),
         gt_reinicios=gt_reinicios,
         recuo_clock=recuo_clock,
-        projecao=_projecao(Path(raiz), str(config.get("terrain") or ""), str(config.get("sim_yaml_sha256") or "")),
+        projecao=_projecao(Path(raiz), str(config.get("terrain") or ""), str(config.get("sim_yaml_sha256") or ""),
+                           yaml_da_aquisicao(run_dir, str(config.get("sim_yaml_sha256") or ""))),
         **t,
     )
 

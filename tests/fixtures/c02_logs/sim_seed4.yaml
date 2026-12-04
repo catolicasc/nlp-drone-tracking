@@ -1,0 +1,284 @@
+world:
+  isaac_asset_rel_path: ""
+  # Terreno gerado no Blender (apps/isaac_app/standalone/assets/terrains/<nome>/).
+  # Opcoes: terreno_campo_ondulado | terreno_colinas_rochosas | terreno_campo_seco
+  #         | terreno_deslizamento (encosta deslizada, Meshy; fica a +X do drone)
+  #         | cenario_deslizamento (cenario completo 160x120 m: encosta + bloco
+  #           Meshy + casa colapsada, pickup, entulho e mata; ver docs/terrenos.md §4.2)
+  # Vazio = chao plano (ira_ground.usda). Ver docs/terrenos.md.
+  terrain: "cenario_deslizamento"
+  # Área menor (±20 m) para as pessoas ficarem visíveis da posição do drone
+  # (era 80 m — pessoas viravam pontinhos). Ajustar conforme o experimento.
+  spawn_area_half_extent_m: 20.0
+  # Frequencia da FISICA (PhysX) e do IMU enviado ao PX4. 250 Hz = padrao do Pegasus/PX4.
+  physics_hz: 250
+  # (125 Hz validado em voo: hover e perna de 8 m iguais aos de 250 Hz, taxa 0,93x contra 0,65x; ver
+  # docs/setup-windows-wsl.md "Taxa simulacao/parede". 250 segue o padrao por ser o do PX4 SITL/Pegasus.)
+  # Taxa de quadros renderizados, em tempo de SIMULACAO. O padrao do Isaac avanca 1/60 s por
+  # quadro e cada quadro custa ~20 ms de parede (RTX, pedestres, ponte ROS) -> ~0,3x do tempo
+  # real. Com 30, o app roda 8 passos de fisica (a 250 Hz) por quadro = 1/31,25 s por quadro
+  # e a taxa dobra (issue #44; ver apps/isaac_app/standalone/sim_timing.py). O PhysX nao executa
+  # mais que ~1/30 s de fisica por quadro, entao menos que ~30 nao adianta. A camera publica a
+  # cada quadro. 0 = padrao do Isaac (1/60).
+  render_hz: 30
+  render_hz_gui: 20
+  # Diretório do ground_truth_<seed>.json (posições reais das pessoas, lido
+  # pelo v2_run_recorder). Vazio = runs/ground_truth; env V2_GROUND_TRUTH_DIR
+  # tem precedência.
+  ground_truth_dir: ""
+  # Enquadramento inicial do viewport da GUI (m, frame do mundo); o drone
+  # nasce na origem. Vazio/ausente = câmera padrão do Isaac.
+  viewport:
+    eye: [1.4, -1.1, 0.7]
+    target: [0.1, 0.0, 0.0]
+  spawn_area_center_xy: [0.0, 0.0]
+  spawn_area_from_default_prim: false
+
+drones:
+  - name: drone_1
+    model: iris
+    namespace: /drone_1
+    position: [0.0, 0.0, 1.0]
+    # z é substituído pela altura do terreno + spawn_clearance_m (heightmap);
+    # false = usa o z acima e o drone cai até o chão no boot do PX4.
+    spawn_on_terrain: true
+    spawn_clearance_m: 0.12
+    # Visual opcional (so aparencia) no lugar do Iris; vazio = Iris original.
+    # Disponivel: apps/isaac_app/standalone/assets/drones/sar_quad/sar_quad.usd
+    visual_usd: ""
+    hide_stock_visual: true
+    # Fisica do drone (custo do passo; issue #44). collision: simple = corpo em convexHull e helices
+    # sem colisao (o Iris original usa convexDecomposition de 39 mil faces); original = nao mexe.
+    # solver_position_iterations: o padrao do schema para articulacao e 32; medido em voo (hover 3 m, 25 s):
+    # 32 -> 0,58x | 16 -> 0,65x (hover igual ao original) | 8 -> 0,70x (desvio xy 4 cm) | 4 -> 0,73x (xy 10 cm).
+    physics:
+      collision: simple
+      solver_position_iterations: 16
+      solver_velocity_iterations: 1
+      self_collisions: false
+
+ros2:
+  enabled: true
+  domain_id: 0
+  # Publica o tempo de simulacao (timeline) em /clock (clock.py, grafo ROS2PublishClock).
+  # ATENCAO: recorder, agente e baseline passam a medir duracao/TTD/orcamento em tempo de
+  # SIMULACAO (600 s simulados, `config.relogio: sim`, `config.sim_rate`); sem /clock caem
+  # para tempo de parede (`relogio: parede`). Os pilotos c00 de 2026-12-03 foram em parede.
+  # Ver docs/gravacao_runs.md, secao "Relogio de simulacao"; scripts/v2_flight_check.sh exige.
+  publish_clock: true
+  # Trajetoria dos pedestres IRA em /people/poses (std_msgs/String JSON, tempo de simulacao; issue #93),
+  # lida do agente de comportamento (o IRA move os personagens no Fabric, nao no USD). O v2_run_recorder
+  # grava pedestres.csv. Desligado = nada e publicado (c01).
+  people_poses:
+    enabled: false
+    hz: 2.0
+
+px4:
+  enabled: true
+  # autolaunch: true  -> o app do Isaac lança o PX4 SITL localmente (Linux nativo;
+  #                      exige PX4_PATH no .env).
+  # autolaunch: false -> PX4 roda fora do processo (ex.: WSL2 com Isaac no Windows)
+  #                      e conecta no Pegasus via MAVLink TCP: ./scripts/v2_start_px4.sh
+  autolaunch: false
+  connection_type: tcpin
+  # 0.0.0.0 aceita a conexão vinda do WSL; use localhost se o PX4 for local.
+  connection_ip: 0.0.0.0
+  connection_baseport: 4560
+  lockstep: true
+  # update_rate do backend segue world.physics_hz (250); defina aqui so para forcar outro valor.
+  # Taxas (Hz) opcionais dos sensores do Pegasus (sensor_rates: {mag, baro, gps}); o IMU segue
+  # world.physics_hz. NAO usar: o padrao do Pegasus (250 Hz cada) e o validado. Medido: mag/baro a 50 Hz
+  # sao inofensivos mas nao ganham nada; GPS a 10 Hz piora o hover (desvio xy 0,33 m, inclinacao 4,5 graus
+  # contra 1,5 graus do mesmo voo com GPS a 250 Hz).
+  # airframe: gazebo-classic_iris   # só usado no autolaunch (ou PX4_AIRFRAME no .env)
+
+sensors:
+  camera:
+    enabled: true
+    namespace: drone/camera
+    topic: image_raw
+    info_topic: camera_info
+    frame_id: drone_camera
+    width: 960
+    height: 540
+    frequency: 15
+    # Perfil limpo V2: câmera frontal no nariz, levemente acima do centro,
+    # apontando para frente do drone e inclinada para baixo.
+    # Gimbal (gimbal_cam.usd) no nariz do Iris, centro da lente; corpo do
+    # Iris vai de x -0,14 a 0,16 e z -0,07 a 0,05.
+    position: [0.18, 0.0, -0.01]
+    orientation_mode: forward_down
+    pitch_down_deg: 25.0
+    focal_length_mm: 18.0
+    horizontal_aperture_mm: 20.955
+    vertical_aperture_mm: 11.785
+    clipping_range_m: [0.05, 200.0]
+    focus_distance_m: 10.0
+    visualize: true
+    # Modelo 3D da camera no lugar do cubo vermelho; vazio = cubo.
+    # Padrão: Intel RealSense D455 do catálogo do Isaac Sim (124 x 26 x 29 mm,
+    # malha real do fabricante; só o sub-prim Visual, sem as Camera do asset).
+    # No sub-prim Visual a lente aponta para -X e o topo para +Z (o pai
+    # RSD455 do asset tem 180° em Z, que não entra na referência) ->
+    # rotateXYZ [0, -90, -90] leva ao frame da câmera USD (-Z lente, +Y cima);
+    # o offset centra a lente RGB (11,5 mm fora do eixo) no prim da câmera.
+    # Alternativa gerada no Meshy (gimbal 8,5 cm, já no frame da câmera):
+    #   visual_usd: apps/isaac_app/standalone/assets/drones/gimbal_cam/gimbal_cam.usd
+    #   visual_prim: ""   visual_rotate_xyz_deg: [0, 0, 0]   visual_offset: [0, 0, 0]
+    visual_usd: /Isaac/Sensors/RealSense/D455/rsd455.usd
+    visual_prim: /Root/RSD455/Visual
+    visual_rotate_xyz_deg: [0, -90, -90]
+    visual_offset: [-0.0115, 0.0, 0.0]
+    # Profundidade alinhada ao RGB (32FC1, metros) em /drone/camera/depth:
+    # usada pelo desvio de obstáculos e pela distância até a pessoa.
+    publish_depth: true
+    depth_topic: depth
+    depth_type: depth
+    publish_realsense_compat: false
+    realsense_namespace: camera
+    # Anotador de instancias (issue #93): bounding_box_2d_tight do Replicator no render product da propria
+    # camera (sem 2o render), publicado em /drone/camera/instances (vision_msgs/Detection2DArray, mesmo
+    # carimbo/frame_id do image_raw): uma deteccao por vitima/pedestre VISIVEL (id = prim, classe, bbox em
+    # pixels, score = visibilidade). hz <= frequency; desligado = o anotador nem e criado. Custo medido em
+    # docs/gravacao_runs.md ("GT por instancia"). hz > 0 decima por tempo de simulacao (frames sem par ficam sem GT).
+    instances:
+      enabled: false
+      topic: instances
+      hz: 0          # 0 = todo quadro da camera (padrao: o gravador pareia instancias e imagem pela chave do carimbo)
+
+  # LiDAR 3D (RTX OmniLidar) para desvio de obstáculos: Ouster OS1 32 canais,
+  # 10 Hz, 512 pontos/volta (±22,5° vertical, ~90 m). Publica PointCloud2 em
+  # /drone/lidar/points e LaserScan (plano horizontal) em /drone/lidar/scan.
+  # Outras opções: OS0 (±45° vertical, 128 ch), OS2 (longo alcance), Velodyne VLS128.
+  lidar:
+    enabled: false
+    config: OS1
+    variant: OS1_REV6_32ch10hz512res
+    position: [0.0, 0.0, 0.08]
+    namespace: drone/lidar
+    topic: points
+    scan_topic: scan
+    frame_id: drone_lidar
+    # Malha do Ouster OS1 do catálogo do Isaac (puck 87 mm x 73,5 mm, base em
+    # z = 0): visual apenas; a base fica 3 cm abaixo do centro óptico.
+    visual_usd: /Isaac/Sensors/Ouster/meshes/os1_mesh.usd
+    visual_offset: [0.0, 0.0, -0.03]
+
+  # Range finder para baixo (raio único): altura real acima do solo (AGL),
+  # sensor_msgs/Range em /drone/range_down. O PX4 só conhece a altitude
+  # relativa à origem; no relevo a diferença chega a 20 m.
+  range_down:
+    enabled: true
+    position: [0.0, 0.0, -0.05]
+    min_range_m: 0.1
+    max_range_m: 40.0
+    rate_hz: 20
+    topic: /drone/range_down
+    frame_id: drone_range_down
+    realsense_color_frame_id: camera_color_optical_frame
+    realsense_depth_frame_id: camera_depth_optical_frame
+    realsense_color_topic: color/image_raw
+    realsense_color_info_topic: color/camera_info
+    realsense_depth_topic: depth/image_rect_raw
+    realsense_depth_info_topic: depth/camera_info
+
+people:
+  count: 10
+  # Seed das pessoas estáticas (cenário plano; animated=false). Ausente = aleatório.
+  # No cenário de deslizamento a seed que identifica a execução é victims.seed.
+  seed: 4
+  # Evita pessoas nascendo sobrepostas dentro da área de ±20 m
+  min_distance_m: 2.0
+  # true: pessoas ANDANDO via IRA (isaacsim.replicator.agent, rotina wander;
+  # ignoram spawn_area/min_distance — posicionamento e NavMesh são do IRA).
+  # false: pessoas estáticas via person_spawner (usa spawn_area_half_extent_m).
+  animated: true
+  # Zonas (caixas x/y, m) onde os pedestres IRA nascem — sobre a NavMesh (clareira,
+  # estrada, borda da mata). z vem do heightmap; o IRA encaixa no ponto mais proximo
+  # da NavMesh. Sem isso, se a consulta aleatoria falhar, todos nascem na origem.
+  spawn_zones:
+    - {name: clareira, x: [-12.0, 3.0], y: [-12.0, 12.0]}
+    - {name: estrada, x: [-40.0, -8.0], y: [-40.0, -36.0]}
+    - {name: borda_da_mata, x: [-40.0, 0.0], y: [-47.0, -43.0]}
+  # Assets que o IRA NÃO sorteia para pedestres, por NOME EXATO (<pasta>/<arquivo>.usd
+  # relativo a Isaac/People/Characters/; issue #47): os de roupa branca/terno ficam
+  # reservados às vítimas, para que a aparência distinga alvo de pedestre. Substring
+  # solta ("Medical") é erro de configuração: excluiria qualquer URL que a contenha.
+  # Ausente = os assets de people.victims.assets + os rigs de demonstração do IRA.
+  asset_exclude:
+    - F_Medical_01/F_Medical_01.usd
+    - M_Medical_01/M_Medical_01.usd
+    - F_Business_02/F_Business_02.usd
+    - original_female_adult_medical_01/female_adult_medical_01.usd
+    - original_male_adult_medical_01/male_adult_medical_01.usd
+    - biped_demo_meters.usd
+    - Biped_Setup.usd
+  # Template de config do IRA (num e environment são sobrepostos pelo app)
+  ira_config: config/ira_people.yaml
+  z: 0.0
+  # Vítimas estáticas (independem do modo animado): ficam paradas nas zonas
+  # da catástrofe, com z do heightmap.json do terreno (gerado pelo
+  # scripts/blender/gen_cenario.py). Zonas em metros, eixo X para a encosta.
+  victims:
+    count: 4
+    seed: 4
+    min_distance_m: 4.0
+    min_z_m: -1.0       # descarta buracos (interior do bloco Meshy)
+    max_z_m: 9.0        # descarta pontos mais altos (topo do bloco/props)
+    # Pose: deitada (90 graus em X + yaw aleatorio) = vitima imovel no barranco.
+    pose: deitada
+    # Assets distintos dos pedestres (uniformes): roupa branca (medical) e terno.
+    assets:
+      - People/Characters/F_Medical_01/F_Medical_01.usd
+      - People/Characters/M_Medical_01/M_Medical_01.usd
+      - People/Characters/F_Business_02/F_Business_02.usd
+      - People/Characters/original_female_adult_medical_01/female_adult_medical_01.usd
+      - People/Characters/original_male_adult_medical_01/male_adult_medical_01.usd
+    # Todas as zonas DENTRO do envelope de voo do agente (max_radius_m 15 a partir
+    # da origem, onde o drone nasce): vitima fora do raio e inalcancavel por
+    # construcao e viraria falso negativo do protocolo, nao do sistema.
+    # Zonas largas do cenario (estrada y~-38, borda da mata y~-45, casa colapsada)
+    # ficam para quando o envelope for ampliado (decisao do protocolo, issue #11).
+    zones:
+      # pe da encosta (barranco): declive 12-31 graus, z 1-3 m, x 10-14 m
+      - {name: encosta, x: [10.0, 14.0], y: [-9.0, 9.0]}
+      - {name: leque_de_lama, x: [3.0, 10.0], y: [-13.0, -4.0]}
+      - {name: leque_de_lama_norte, x: [3.0, 10.0], y: [4.0, 13.0]}
+      - {name: clareira_sul, x: [-8.0, 2.0], y: [-13.0, -8.0]}
+
+# Perfil do cenario (issue #93). `profile` escolhe `profiles.<nome>` (mesclado por cima deste arquivo; listas e
+# escalares SUBSTITUEM) para o Isaac, o recorder e os scripts (v2_vlm_drone.ground_truth.aplicar_perfil; CLI
+# scripts/lib/simcfg.py). `c01` = este arquivo como esta (protocolo congelado). Troque com
+# `python scripts/lib/yamlset.py scenario.profile=c02` (e volte a c01 do mesmo jeito). `flight_radius_m` = raio de
+# voo do agente (`max_radius_m` do v2_agent.sh/v2_baseline.sh); `victim_ring_m` = [min, max] da distancia horizontal
+# vitima-decolagem que o plano de vitimas confere (aviso por vitima fora do anel; ausente = sem conferencia).
+scenario:
+  profile: c02
+  flight_radius_m: 15.0
+
+profiles:
+  # c02: vitimas a 18-35 m da decolagem (fora do raio de 15 m do c01), raio de voo 40 m, GT por instancia
+  # (anotador de instancias) e trajetoria dos pedestres. Todas as zonas ficam no anel [18, 35] m (conferido por
+  # tests/test_scenario_people.py contra o heightmap) e longe dos props do cenario (casa, pickup, entulhos).
+  c02:
+    scenario:
+      flight_radius_m: 40.0
+      victim_ring_m: [18.0, 35.0]
+    sensors:
+      camera:
+        instances:
+          enabled: true
+          hz: 0      # 0 = TODA mensagem do image_raw tem a sua de instancias (o agente pareia por carimbo)
+    ros2:
+      people_poses:
+        enabled: true
+        hz: 2.0
+    people:
+      victims:
+        count: 5
+        zones:
+          - {name: leque_norte, x: [8.0, 18.0], y: [21.0, 26.0]}         # pe da encosta ao norte, z 1-6 m
+          - {name: campo_oeste, x: [-33.0, -20.0], y: [-6.0, 6.0]}       # campo plano a oeste
+          - {name: oeste_da_casa, x: [0.0, 7.0], y: [-30.0, -24.0]}      # ao lado da casa colapsada
+          - {name: encosta_norte, x: [-8.0, 2.0], y: [30.0, 34.0]}       # colina suave ao norte
+          - {name: margem_estrada, x: [-6.0, 6.0], y: [-34.0, -30.0]}    # margem da estrada de terra
