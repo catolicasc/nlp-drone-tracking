@@ -229,7 +229,7 @@ def validar_extra_body(extra: Any, origem: str) -> dict[str, Any] | None:
 
 def corpo_fixo(backend: VlmBackend) -> dict[str, Any]:
     """Parte do corpo da requisicao que NAO depende da chamada (sem `messages`, `tools` e `temperature`): `model`, `max_tokens`
-    e o `extra_body`. E o que `describe()` fotografa para o manifest (modelo efetivo e hash), na MESMA montagem de `_corpo`."""
+    e o `extra_body`. E o que `describe()` fotografa para o manifest (metadados do corpo e hash da parte fixa), na MESMA montagem de `_corpo`."""
     body: dict[str, Any] = {CAMPO_MODELO: backend.model}
     if backend.max_tokens:
         body["max_tokens"] = backend.max_tokens
@@ -352,20 +352,23 @@ class VlmClient:
         valor string no CAMINHO exato (tupla de chaves a partir de `valor`; listas nao entram no caminho), nunca pelo
         nome da chave: `CAMINHOS_DETECTOR_LOCAL` (#117). `caminhos_digest` (#122, rodada 3) e a excecao ESTREITA do digest local:
         no caminho exato o valor so sai intacto se for um digest valido (`digest_local_valido`: 64 hexadecimais) E nao for uma
-        credencial configurada; qualquer outra coisa nesse campo (string fora do formato, credencial igual, contida no digest ou que o contenha, nao string)
-        vira `[chave]`."""
+        credencial configurada; qualquer outra coisa nesse campo (string fora do formato, credencial igual, contida no digest ou que o contenha)
+        vira `[chave]`, e TODO valor que nao seja string (objeto, lista, numero, None, bool) tambem, sem passar pelo redator generico
+        (rodada 5)."""
 
-        def _digest(x: Any, atual: tuple[str, ...]) -> Any:
-            if isinstance(x, str):
-                return x if digest_local_valido(x) and not self.credencial_configurada(x) else SEGREDO_REDIGIDO
-            return _copia(x, atual)      # dict/lista/escalar no campo do digest: so a redacao comum dos strings internos
+        def _digest(x: Any) -> Any:
+            # Sem delegar ao redator generico (#122, rodada 5): so uma STRING aprovada pela guarda do digest passa; objeto, lista, numero,
+            # None, bool e string fora do formato ou credencial viram `[chave]`, nunca o valor (nem os strings internos) redigido.
+            if isinstance(x, str) and digest_local_valido(x) and not self.credencial_configurada(x):
+                return x
+            return SEGREDO_REDIGIDO
 
         def _copia(v: Any, atual: tuple[str, ...]) -> Any:
             if isinstance(v, str):
                 return self.redigir(v)
             if isinstance(v, dict):
                 return {
-                    k: (_digest(x, (*atual, str(k))) if (*atual, k) in caminhos_digest else
+                    k: (_digest(x) if (*atual, k) in caminhos_digest else
                         x if isinstance(x, str) and (k in preservar or (*atual, k) in caminhos_preservados) else _copia(x, (*atual, str(k))))
                     for k, x in v.items()
                 }

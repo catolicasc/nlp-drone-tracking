@@ -315,7 +315,7 @@ def test_from_env_monta_o_pool_com_extras_sem_vazios_nem_duplicatas(env):
     assert c._backends[0].api_keys == ("k1", "k2", "k3") and c.config.quarantine_s == 120.0
     d = c.describe()
     assert d == [{"nome": "primary", "api_base": "https://gen.example/v1", "model": "gemini-2.5-flash", "chaves": 3,
-                  "model_corpo": "gemini-2.5-flash", "extra_body_chaves": [], "corpo_sha256": d[0]["corpo_sha256"]}]  # campos do corpo efetivo (#122)
+                  "model_corpo": "gemini-2.5-flash", "extra_body_chaves": [], "corpo_sha256": d[0]["corpo_sha256"]}]  # metadados do corpo e hash da parte fixa (#122)
     assert c.model == "gemini-2.5-flash" and len(c._backends) == 1  # sem fallback configurado
 
 
@@ -937,8 +937,41 @@ def test_redigir_valores_caminhos_digest_so_preserva_digest_valido_que_nao_e_cre
         assert contida.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": "[chave]"}}, tam
     # e uma chave que NAO tem relacao de contencao com o digest nao o redige
     assert VlmClient(VlmConfig(api_base="http://x/v1", api_key="zk-sem-relacao", model="m")).credencial_configurada(digest) is False
-    # nao string no campo: so a redacao comum dos strings internos
-    assert c.redigir_valores({"pool": {"corpo_sha256": {"x": digest}}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": {"x": "[chave]"}}}
+    # nao string no campo: `[chave]` (rodada 5; a rodada 3 so redigia os strings internos e a chave vazava por ai)
+    assert c.redigir_valores({"pool": {"corpo_sha256": {"x": digest}}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": "[chave]"}}
+
+
+_CHAVE_SINTETICA = "chave-sintetica-do-teste-r5-7788"
+
+
+@pytest.mark.parametrize("nome, montar", [
+    ("objeto_com_chave", lambda k: {"perception_mode": k}),
+    ("lista_com_o_objeto", lambda k: [{"perception_mode": k}]),
+    ("lista_de_strings", lambda k: [k, "texto"]),
+    ("lista_vazia", lambda k: []),
+    ("objeto_vazio", lambda k: {}),
+    ("inteiro_igual_a_chave_numerica", lambda k: 123456789012345),
+    ("inteiro_qualquer", lambda k: 7),
+    ("float", lambda k: 1.5),
+    ("none", lambda k: None),
+    ("bool_true", lambda k: True),
+    ("bool_false", lambda k: False),
+    ("dict_aninhado_em_profundidade", lambda k: {"a": {"b": {"c": [{"d": {"e": k}}]}}}),
+    ("dict_aninhado_com_digest_valido_dentro", lambda k: {"corpo_sha256": "0123456789abcdef" * 4}),
+    ("tupla", lambda k: (k,)),
+])
+def test_redigir_valores_campo_do_digest_com_valor_nao_string_vira_chave_sem_delegar_ao_redator_generico(nome, montar):
+    """#122 (rodada 5): no campo do digest, TODO valor que nao seja string (objeto, lista, numero, None, bool) vira `[chave]`: o valor nunca e
+    copiado nem passa pelo redator generico (o Codex publicou uma chave por objeto, por lista e por inteiro)."""
+    caminhos = frozenset({("pool", "corpo_sha256")})
+    c = VlmClient(VlmConfig(api_base="http://x/v1", api_key=_CHAVE_SINTETICA, model="m", api_keys_extra=("123456789012345",)))
+    saida = c.redigir_valores({"pool": {"corpo_sha256": montar(_CHAVE_SINTETICA), "nome": "primary"}}, frozenset(), frozenset(), caminhos)
+    assert saida == {"pool": {"corpo_sha256": "[chave]", "nome": "primary"}}, nome
+    assert _CHAVE_SINTETICA not in json.dumps(saida) and "123456789012345" not in json.dumps(saida)
+    # na lista de pools, como `describe()` a entrega ao `started`: o caminho nao inclui indice de lista
+    em_lista = c.redigir_valores({"pool": [{"corpo_sha256": montar(_CHAVE_SINTETICA)}, {"corpo_sha256": montar(_CHAVE_SINTETICA)}]},
+                                 frozenset(), frozenset(), frozenset({("pool", "corpo_sha256")}))
+    assert em_lista == {"pool": [{"corpo_sha256": "[chave]"}, {"corpo_sha256": "[chave]"}]}, nome
 
 
 # ---------------------------------------------------------------- LVLM_EXTRA_BODY nao sobrescreve o modelo (#122)

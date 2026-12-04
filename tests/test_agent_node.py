@@ -792,6 +792,71 @@ def test_credencial_contida_no_digest_inserido_direto_no_campo_tambem_sai_chave(
     assert inicio["vlm_pool"][0]["corpo_sha256"] == inicio["amostragem"]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
 
 
+# ------------------------------------------------ #122 (rodada 5): valor de TIPO INESPERADO no campo do digest sai `[chave]`, nunca o valor
+_CHAVE_R5 = "chave-sintetica-do-teste-r5-7788"
+_CHAVE_NUMERICA_R5 = 123456789012345
+
+CASOS_DIGEST_INESPERADO = {
+    "objeto_com_chave": lambda: {"perception_mode": _CHAVE_R5},
+    "lista_contendo_o_objeto": lambda: [{"perception_mode": _CHAVE_R5}],
+    "inteiro_igual_a_chave_numerica": lambda: _CHAVE_NUMERICA_R5,
+    "none": lambda: None,
+    "bool_true": lambda: True,
+    "bool_false": lambda: False,
+    "float": lambda: 1.5,
+    "dict_aninhado_em_profundidade": lambda: {"a": {"b": {"c": [{"d": {"e": _CHAVE_R5}}]}}},
+    "lista_vazia": lambda: [],
+    "objeto_vazio": lambda: {},
+}
+
+
+class _VlmComDigestInesperado(VlmFalsoComChaves):
+    """Cliente cujo `describe()` entrega `corpo_sha256` de um TIPO que `describe()` real nunca produz (string 64 hex), nos dois backends: prova que o
+    caminho de publicacao do digest nao delega nada ao redator generico. As credenciais configuradas sao a chave sintetica e a numerica."""
+
+    def __init__(self, valor_do_digest, roteiro):
+        super().__init__([_CHAVE_R5, str(_CHAVE_NUMERICA_R5)], roteiro)
+        self._valor = valor_do_digest
+
+    def describe(self):
+        return [{"nome": n, "api_base": "http://x/v1", "model": "m", "chaves": 1, "model_corpo": "m", "extra_body_chaves": [],
+                 "corpo_sha256": self._valor()} for n in ("primary", "fallback_0")]
+
+
+@pytest.mark.parametrize("caso", sorted(CASOS_DIGEST_INESPERADO))
+def test_digest_de_tipo_inesperado_sai_chave_no_topico_no_log_e_nos_dois_pools_do_manifest(caso):
+    vlm = _VlmComDigestInesperado(CASOS_DIGEST_INESPERADO[caso], [chamada("complete_task", summary="ok", success=True)])
+    node = _no(vlm, ToolsFalsas())
+    linhas = _logs(node)
+    node._run_task("procure pessoas")
+    started = node.eventos[0]
+    assert started["event"] == "started"
+    m = _manifest(node.eventos)
+    for onde, pool in (("topico started.vlm_pool", started["vlm_pool"]), ("topico started.amostragem.vlm_pool", started["amostragem"]["vlm_pool"]),
+                       ("manifest config.vlm_pool", m["config"]["vlm_pool"]),
+                       ("manifest config.amostragem.vlm_pool", m["config"]["amostragem"]["vlm_pool"])):
+        assert [b["corpo_sha256"] for b in pool] == ["[chave]", "[chave]"], (caso, onde)
+    publicado, log, manifest = json.dumps(node.eventos), chr(10).join(linhas), json.dumps(m)
+    for onde, texto in (("topico", publicado), ("log", log), ("manifest", manifest)):
+        assert _CHAVE_R5 not in texto and str(_CHAVE_NUMERICA_R5) not in texto, (caso, onde)
+    assert "perception_mode\": \"chave" not in publicado        # o objeto inteiro nao foi copiado para o topico
+
+
+def test_digest_de_tipo_inesperado_inserido_direto_em_started_tambem_sai_chave_inclusive_o_valido_dentro_de_objeto():
+    """Sem `describe()`: o evento `started` com o campo em cada forma inesperada. Um digest VALIDO dentro de objeto ou lista tambem sai `[chave]`:
+    so uma STRING aprovada pela guarda do digest passa."""
+    node = _no(VlmFalsoComChaves([_CHAVE_R5, str(_CHAVE_NUMERICA_R5)], []), ToolsFalsas())
+    valido = "0123456789abcdef" * 4
+    casos = [{"x": valido}, [valido], (valido,), {"corpo_sha256": valido}, 0, 0.0, "", None]
+    for entrada in casos + [f() for f in CASOS_DIGEST_INESPERADO.values()]:
+        node.eventos.clear()
+        node._publish_status({"event": "started", "vlm_pool": [{"nome": "primary", "corpo_sha256": entrada}],
+                              "amostragem": {"vlm_pool": [{"nome": "primary", "corpo_sha256": entrada}]}})
+        inicio = node.eventos[0]
+        assert inicio["vlm_pool"][0]["corpo_sha256"] == inicio["amostragem"]["vlm_pool"][0]["corpo_sha256"] == "[chave]", repr(entrada)
+        assert _CHAVE_R5 not in json.dumps(node.eventos) and str(_CHAVE_NUMERICA_R5) not in json.dumps(node.eventos), repr(entrada)
+
+
 def test_api_base_model_model_corpo_e_extra_body_chaves_seguem_redigidos_e_o_digest_so_passa_em_ready_e_started():
     """Nao regride a rodada 2: nada alem do digest ganhou excecao, e `finished`/`mission_stats`/`tool_result` redigem o digest."""
     digest = "0123456789abcdef" * 4
