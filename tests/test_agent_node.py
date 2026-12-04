@@ -621,3 +621,55 @@ def test_mission_id_do_agente_vai_para_as_tools_e_para_a_evidencia():
     node._run_task("procure pessoas")
     assert tools.mission_id == node._mission_id and node._mission_id
     assert {e["mission_id"] for e in node.eventos if "mission_id" in e} == {node._mission_id}
+
+
+# ------------------------------------------------------------ #122 (rodada 2): `corpo_sha256` sobrevive ao redator ate o manifest
+class _VlmRealComPool(VlmFalsoComChaves):
+    """Cliente REAL no `describe()` (pool primario + fallback, com `extra_body` e `max_tokens`) e no redator: o digest que o manifest
+    recebe e o que `describe()` calcula depois de passar por `_publish_status` (o teste da rodada 1 injetava o digest direto no gravador)."""
+
+    def __init__(self, chaves, roteiro):
+        super().__init__(chaves, roteiro)
+        from v2_vlm_drone.vlm_client import VlmBackend, VlmClient, VlmConfig
+        fallback = VlmBackend(nome="fallback_0", api_base="http://z/v1", api_keys=("zk-fallback-1",), model="glm-4.6v",
+                              max_tokens=512, extra_body={"chat_template_kwargs": {"x": 1}})
+        self._real = VlmClient(VlmConfig(api_base="http://x/v1", api_key=chaves[0], model="gemini-2.5-flash",
+                                         api_keys_extra=tuple(chaves[1:]), fallbacks=(fallback,)))
+
+    def describe(self):
+        return self._real.describe()
+
+
+def test_corpo_sha256_chega_ao_manifest_com_64_hex_nos_dois_pools_depois_do_redator_real():
+    vlm = _VlmRealComPool(["chave-primaria-do-teste-001"], [chamada("complete_task", summary="ok", success=True)])
+    esperado = {b["nome"]: b["corpo_sha256"] for b in vlm.describe()}
+    assert all(len(h) == 64 and set(h) <= set("0123456789abcdef") for h in esperado.values()) and len(set(esperado.values())) == 2
+    node = _no(vlm, ToolsFalsas())
+    node._run_task("procure pessoas")
+    started = node.eventos[0]
+    assert started["event"] == "started"
+    m = _manifest(node.eventos)
+    for onde, pool in (("config.vlm_pool", m["config"]["vlm_pool"]), ("config.amostragem.vlm_pool", m["config"]["amostragem"]["vlm_pool"])):
+        assert {b["nome"]: b["corpo_sha256"] for b in pool} == esperado, onde
+        assert [b["model_corpo"] for b in pool] == ["gemini-2.5-flash", "glm-4.6v"], onde
+        assert pool[1]["extra_body_chaves"] == ["chat_template_kwargs"], onde            # so os NOMES do extra_body; nunca valores
+
+
+def test_corpo_sha256_so_e_preservado_em_ready_e_started_e_so_neste_campo():
+    """Mesma regra do detector (#117): a excecao e por CAMINHO. A chave configurada igual ao digest segue `[chave]` em qualquer outro lugar, e os
+    demais campos do pool (`api_base`, `model`, `extra_body_chaves`) nao ganham excecao nenhuma."""
+    digest = "0123456789abcdef" * 4
+    vlm = VlmFalsoComChaves([digest, "api-base-secreta-0123456789abcdefghij"], [])
+    node = _no(vlm, ToolsFalsas())
+    pool = [{"nome": "primary", "api_base": "api-base-secreta-0123456789abcdefghij", "model": "m", "chaves": 1, "model_corpo": "m",
+             "extra_body_chaves": [digest], "corpo_sha256": digest}]
+    node._publish_status({"event": "started", "vlm_pool": pool, "amostragem": {"vlm_pool": pool}})
+    node._publish_status({"event": "finished", "vlm_pool": pool, "corpo_sha256": digest, "amostragem": {"vlm_pool": pool}})
+    node._publish_status({"event": "tool_result", "tool": "hover", "result": json.dumps({"vlm_pool": pool, "corpo_sha256": digest})})
+    inicio, fim, res = node.eventos
+    for pool_pub in (inicio["vlm_pool"], inicio["amostragem"]["vlm_pool"]):
+        assert pool_pub[0]["corpo_sha256"] == digest
+        assert pool_pub[0]["api_base"] == "[chave]" and pool_pub[0]["extra_body_chaves"] == ["[chave]"]   # nada alem do digest foi aberto
+    assert fim["vlm_pool"][0]["corpo_sha256"] == fim["corpo_sha256"] == fim["amostragem"]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
+    r = json.loads(res["result"])
+    assert r["vlm_pool"][0]["corpo_sha256"] == r["corpo_sha256"] == "[chave]"

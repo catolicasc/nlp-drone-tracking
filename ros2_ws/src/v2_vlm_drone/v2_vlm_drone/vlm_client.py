@@ -25,6 +25,7 @@ Pool de chaves (issue #38): chaves gratuitas esgotam a cota no meio de uma campa
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import http.client
 import json
@@ -35,7 +36,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol
 
 log = logging.getLogger(__name__)
@@ -266,9 +267,12 @@ class VlmClient:
             model=config.model, timeout_sec=config.timeout_sec, max_tokens=config.max_tokens,
             extra_body=config.extra_body,
         )
-        self._backends: list[VlmBackend] = [primario, *config.fallbacks]
-        for b in self._backends:  # #122: vale tambem para quem monta VlmConfig/VlmBackend sem passar por from_env
-            validar_extra_body(b.extra_body, f"extra_body do backend {b.nome!r}")
+        # #122: vale tambem para quem monta VlmConfig/VlmBackend sem passar por from_env. O `extra_body` e COPIADO: um dicionario mutado por quem
+        # o entregou depois da construcao nao altera o corpo (nem o que `describe()` registra); `_corpo` ainda confere a chave `model` a cada requisicao
+        self._backends: list[VlmBackend] = [
+            replace(b, extra_body=copy.deepcopy(validar_extra_body(b.extra_body, f"extra_body do backend {b.nome!r}")))
+            for b in (primario, *config.fallbacks)
+        ]
         self._sticky: dict[int, int] = {}  # backend -> indice da chave que funcionou por ultimo
         self._quarentena: dict[tuple[int, int], float] = {}  # (backend, chave) -> libera em (clock)
         self._quarentena_http: dict[tuple[int, int], int] = {}  # (backend, chave) -> HTTP que a pos em quarentena (#123)
@@ -496,9 +500,8 @@ class VlmClient:
                     api_keys=tuple(chaves), model=str(item.get("model") or "gpt-4o-mini"),
                     timeout_sec=float(item.get("timeout_s") or timeout),
                     max_tokens=int(item["max_tokens"]) if item.get("max_tokens") else None,
-                    extra_body=validar_extra_body(
-                        item.get("extra_body") if isinstance(item.get("extra_body"), dict) else None,
-                        f"LVLM_FALLBACKS[{i}].extra_body"),
+                    # valor BRUTO: uma lista/texto/numero era descartado em silencio; agora `validar_extra_body` falha explicitamente
+                    extra_body=validar_extra_body(item.get("extra_body"), f"LVLM_FALLBACKS[{i}].extra_body"),
                 ))
         # OPENAI_*: so e um fallback quando o principal e outro (LVLM_API_KEY definida); senao seria ele mesmo
         openai_keys = _split_keys(os.environ.get("OPENAI_API_KEY"))
@@ -567,8 +570,11 @@ class VlmClient:
         if backend.max_tokens:
             body["max_tokens"] = backend.max_tokens
         if backend.extra_body:
+            # defesa em profundidade (#122): validado e copiado na construcao, e conferido DE NOVO na montagem de cada requisicao (a chave, nao so
+            # o valor: um `model` igual ao configurado tambem e recusado, porque o manifest nao o registraria como parte do `extra_body`)
+            validar_extra_body(backend.extra_body, f"extra_body do backend {backend.nome!r}")
             body.update(backend.extra_body)
-        if body[CAMPO_MODELO] != backend.model:  # defesa em profundidade (#122): o `extra_body` ja e validado na construcao
+        if body[CAMPO_MODELO] != backend.model:
             raise VlmClientError(f"corpo da requisicao com model={body[CAMPO_MODELO]!r} diferente do backend {backend.nome!r} ({backend.model!r})")
         return body
 

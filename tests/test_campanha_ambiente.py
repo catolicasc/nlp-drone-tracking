@@ -73,6 +73,40 @@ def test_ambiente_invalido_e_recusado(tmp_path, linha):
     assert r.returncode == 1 and r.stdout == "" and "ambiente_campanha" in r.stderr
 
 
+def test_lvlm_extra_body_so_e_aceito_vazio_e_a_recusa_nao_reproduz_o_valor(tmp_path):
+    """Rodada 2 da #122: o parser exportava qualquer valor simples de `LVLM_EXTRA_BODY`; agora so o vazio (o protocolo proibe campo extra no
+    corpo). Nenhuma mensagem de erro reproduz o valor (JSON com `model`, segredo colado por engano), nem na linha invalida por aspas/chaves."""
+    ok = _exports(_ambiente(tmp_path, "LVLM_EXTRA_BODY=\n"))
+    assert ok.returncode == 0 and ok.stdout == "export LVLM_EXTRA_BODY=''; ", ok.stderr
+    segredo = "SEGREDO-SINTETICO-0123456789abcdef"
+    for linha in (f"LVLM_EXTRA_BODY={segredo}", "LVLM_EXTRA_BODY=gpt-4o", f"LVLM_EXTRA_BODY='{{\"model\": \"{segredo}\"}}'",
+                  f'LVLM_EXTRA_BODY={{"model":"{segredo}"}}', f"LVLM_EXTRA_BODY= {segredo}", f"LVLM_EXTRA_BODY={segredo} # c"):
+        r = _exports(_ambiente(tmp_path, linha + "\n"))
+        assert r.returncode == 1 and r.stdout == "" and "ambiente_campanha" in r.stderr, linha
+        assert segredo not in r.stderr and "gpt-4o" not in r.stderr, r.stderr
+        assert "LVLM_EXTRA_BODY" in r.stderr and "omitido" in r.stderr, r.stderr
+    # qualquer linha invalida (chave desconhecida com aspas/valor) tambem nao imprime o valor
+    r = _exports(_ambiente(tmp_path, f"OUTRA='{segredo}'\n"))
+    assert r.returncode == 1 and segredo not in r.stderr and "omitido" in r.stderr, r.stderr
+    r = _exports(_ambiente(tmp_path, f"sem igual {segredo}\n"))
+    assert r.returncode == 1 and segredo not in r.stderr, r.stderr
+
+
+def test_log_do_driver_nunca_imprime_o_corpo_extra(tmp_path):
+    """Segunda barreira: `campanha.sh` registra o ambiente exportado inteiro; um `export LVLM_EXTRA_BODY='...'` nao vazio sai `[omitido]`."""
+    segredo = "SEGREDO-SINTETICO-0123456789abcdef"
+    arq = tmp_path / "exports.txt"
+    arq.write_text(f"export YOLO_MODEL='a.pt'; export LVLM_EXTRA_BODY='{{\"k\":\"{segredo}\"}}'; export YOLO_CONF='0.5'; ", encoding="utf-8")
+    r = _bash(f'source "{LIB.as_posix()}"; ambiente_campanha_log_seguro "$(cat "{arq.as_posix()}")"')
+    assert r.returncode == 0 and segredo not in r.stdout and "export LVLM_EXTRA_BODY='[omitido]'; " in r.stdout, r.stdout
+    assert "export YOLO_MODEL='a.pt'; " in r.stdout and "export YOLO_CONF='0.5'; " in r.stdout        # o resto do log intacto
+    arq.write_text("export LVLM_EXTRA_BODY=''; ", encoding="utf-8")
+    vazio = _bash(f'source "{LIB.as_posix()}"; ambiente_campanha_log_seguro "$(cat "{arq.as_posix()}")"')
+    assert vazio.stdout == "export LVLM_EXTRA_BODY=''; "
+    texto = (RAIZ / "scripts" / "win" / "campanha.sh").read_text(encoding="utf-8")
+    assert 'ambiente_campanha_log_seguro "${AMB_WSL' in texto and 'log "ambiente: ${AMB_WSL' not in texto, "o log do driver tem de passar pela barreira"
+
+
 def test_arquivo_inexistente_e_erro(tmp_path):
     r = _exports(tmp_path / "nao_existe.env")
     assert r.returncode == 1 and "inexistente" in r.stderr
@@ -277,7 +311,10 @@ def test_ambiente_da_c02_fixa_so_modelos_e_urls_do_vlm_sem_segredo():
     allow = _bash(f'source "{LIB.as_posix()}"; echo "$AMBIENTE_CAMPANHA_CHAVES_WSL"').stdout.split()
     assert "LVLM_EXTRA_BODY" in allow, "sem a chave na allowlist o export vazio nao chegaria ao WSL"
     ativas = [linha for linha in texto.splitlines() if linha and not linha.startswith("#")]
-    assert not [linha for linha in ativas if re.match(r"^\w*(KEY|KEYS|TOKEN|SECRET)\w*=", linha)], "chave de API em arquivo versionado"
+    # guarda de segredos (rodada 2 da #122): `EXTRA` volta ao padrao (LVLM_API_KEYS_EXTRA, LVLM_EXTRA_BODY...) e a UNICA excecao e a linha EXATA
+    # `LVLM_EXTRA_BODY=` (vazia); qualquer valor, aspas ou espaco depois do `=` reprova
+    ativas = [linha for linha in ativas if linha != "LVLM_EXTRA_BODY="]
+    assert not [linha for linha in ativas if re.match(r"^\w*(KEY|KEYS|EXTRA|TOKEN|SECRET)\w*=", linha)], "chave de API em arquivo versionado"
 
 
 # `.env` que tenta trocar o modelo do CORPO por LVLM_EXTRA_BODY (errata 7, #122). Chave SINTETICA.

@@ -467,7 +467,9 @@ def test_manifest_marca_backend_trocado_e_nao_vaza_chaves():
 
 def test_manifest_registra_o_modelo_efetivo_do_corpo_e_o_hash_do_corpo_por_backend_122():
     """#122: `config.vlm_pool` (do `started`) carrega `model_corpo`, `extra_body_chaves` e `corpo_sha256`, e `vlm.modelos_usados` e o modelo
-    enviado no corpo: a conformidade com o protocolo se verifica pelo artefato, nao pela configuracao."""
+    enviado no corpo: a conformidade com o protocolo se verifica pelo artefato, nao pela configuracao.
+    ATENCAO: este teste cobre so o GRAVADOR (o digest e injetado no `started` ja publicado). O trecho que o destruia, o redator de segredos do
+    agente, e coberto de ponta a ponta em `test_agent_node.py` (`started` -> redator real -> manifest, 64 hex nos dois pools)."""
     ev = eventos_sucesso()
     pool = [{"nome": "primary", "api_base": "https://g/v1", "model": "gemini-2.5-flash", "chaves": 1,
              "model_corpo": "gemini-2.5-flash", "extra_body_chaves": [], "corpo_sha256": "a" * 64},

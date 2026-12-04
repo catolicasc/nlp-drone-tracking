@@ -20,7 +20,7 @@ from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import SCAN_STEP_DEG_PADRAO, SETTLE_SEC_PADRAO, json_tool_protocol_prompt, system_prompt, tool_schemas
 from .status_events import (
-    CAMINHOS_DETECTOR_LOCAL, CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, EVENTOS_COM_DETECTOR, TOOL_DESCONHECIDA,
+    CAMINHOS_LOCAIS_PRESERVADOS, CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, EVENTOS_COM_DETECTOR, TOOL_DESCONHECIDA,
     json_sem_campos_so_gravador,
 )
 from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmClientError, VlmEncerraMissao, VlmIndisponivelError, VlmRequisicaoError
@@ -120,8 +120,9 @@ class V2VlmAgentNode(Node):
         """Copia do evento com a redacao so em VALORES string: nomes de campo e `CAMPOS_IDENTIFICACAO` (event, tool,
         mission_id, step...) intactos; `tool_result.result` e lido como estrutura antes de serializar de novo (#77)."""
         saida: dict[str, Any] = {}
-        # o bloco `detector` (sha256, commit, nome longo...) so e preservado em `ready`/`started`, por caminho (#117)
-        caminhos = CAMINHOS_DETECTOR_LOCAL if payload.get("event") in EVENTOS_COM_DETECTOR else frozenset()
+        # o bloco `detector` (sha256, commit, nome longo...) e o `corpo_sha256` do pool do VLM so sao preservados em `ready`/`started`,
+        # por caminho (#117, #122)
+        caminhos = CAMINHOS_LOCAIS_PRESERVADOS if payload.get("event") in EVENTOS_COM_DETECTOR else frozenset()
         for campo, valor in payload.items():
             if campo in CAMPOS_IDENTIFICACAO:
                 saida[campo] = valor

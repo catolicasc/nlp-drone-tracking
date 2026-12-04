@@ -123,7 +123,7 @@ rodar_condicao() {  # $1 = seed, $2 = condicao  -> imprime a linha 'run fechado'
 }
 
 log "=== campanha $CAMPANHA | seeds: $SEEDS | condicoes: $CONDS | retomar=$RETOMAR dry=$DRY | parar_apos_infra=$PARAR_APOS_INFRA"
-log "ambiente: ${AMB_WSL:-(nenhum; sem $DIR/ambiente.env)} | perfil=${PERFIL:-(do sim.yaml)} | yolo_conf_min=${CONF_MIN:-(padrao do gravador)} | timeout_missao=${TIMEOUT_MISSAO}s"
+log "ambiente: $(ambiente_campanha_log_seguro "${AMB_WSL:-(nenhum; sem $DIR/ambiente.env)}") | perfil=${PERFIL:-(do sim.yaml)} | yolo_conf_min=${CONF_MIN:-(padrao do gravador)} | timeout_missao=${TIMEOUT_MISSAO}s"
 trap 'log "interrompida; derrubando a pilha"; derrubar_tudo; exit 130' INT TERM
 trap 'restaurar_sim_yaml' EXIT
 infra_seguidas=0; infra_runs=""   # missoes consecutivas com infra do VLM (persiste entre as seeds)

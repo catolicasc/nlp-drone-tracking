@@ -999,3 +999,52 @@ def test_describe_nao_vaza_chave_e_cobre_o_pool_todo():
     d = c.describe()
     assert [(x["nome"], x["model"], x["model_corpo"]) for x in d] == [("primary", "m", "m"), ("fallback_0", "glm-4.6v", "glm-4.6v")]
     assert "segredo" not in json.dumps(d)
+
+
+# ---------------------------------------------------------------- #122 (rodada 2): bordas da recusa de `model` no extra_body
+@pytest.mark.parametrize("extra", [[], ["model"], [{"model": "x"}], "model", 42, True])
+def test_fallback_json_com_extra_body_que_nao_e_objeto_falha_em_vez_de_ser_descartado(env, extra):
+    """Antes: `extra_body` do fallback JSON que nao era dict virava `None` em silencio (o operador acreditava que o corpo extra valia)."""
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_FALLBACKS", json.dumps([{"api_base": "https://o/v1", "model": "glm-4.6v", "api_key": "k2", "extra_body": extra}]))
+    with pytest.raises(VlmClientError, match=r"LVLM_FALLBACKS\[0\]\.extra_body deve ser um objeto JSON"):
+        VlmClient.from_env()
+
+
+def test_fallback_json_com_extra_body_nulo_ou_ausente_e_objeto_legitimo_seguem_aceitos(env):
+    env.setenv("LVLM_API_KEY", "k1")
+    for item in ({"extra_body": None}, {}, {"extra_body": {"chat_template_kwargs": {"x": 1}}}):
+        env.setenv("LVLM_FALLBACKS", json.dumps([{"api_base": "https://o/v1", "model": "glm-4.6v", "api_key": "k2", **item}]))
+        c = VlmClient.from_env()
+        assert c._backends[1].extra_body == item.get("extra_body")
+
+
+def test_extra_body_mutado_depois_da_construcao_nao_chega_ao_corpo_nem_ao_manifest(fake):
+    """O cliente COPIA o `extra_body`: o dicionario que o chamador ainda segura nao altera o corpo (nem ganha `model`)."""
+    s = fake([])
+    extra = {"chat_template_kwargs": {"reasoning_effort": "low"}}
+    fb_extra = {"a": 1}
+    fb = VlmBackend(nome="fallback_0", api_base=s.url, api_keys=("k2",), model="glm-4.6v", extra_body=fb_extra)
+    c = VlmClient(VlmConfig(api_base=s.url, api_key="k", model="gemini-2.5-flash", infra_retentativas=0, extra_body=extra, fallbacks=(fb,)))
+    antes = c.describe()
+    extra["model"] = "gpt-4o"
+    extra["chat_template_kwargs"]["reasoning_effort"] = "high"
+    fb_extra["model"] = "gpt-4o"
+    assert c.describe() == antes
+    c.chat(MSG)
+    corpo = s.requisicoes[0]["body"]
+    assert corpo["model"] == "gemini-2.5-flash" and corpo["chat_template_kwargs"] == {"reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize("valor", ["gpt-4o", "gemini-2.5-flash"])        # mesmo o `model` igual ao configurado e recusado
+def test_model_injetado_no_extra_body_do_backend_apos_a_construcao_e_recusado_na_montagem_da_requisicao(fake, valor):
+    """Mutacao pela via que sobra (o proprio backend do cliente): a chave `model` e conferida a CADA requisicao, nao so o valor."""
+    s = fake([])
+    c = VlmClient(VlmConfig(api_base=s.url, api_key="k", model="gemini-2.5-flash", infra_retentativas=0,
+                            extra_body={"chat_template_kwargs": {"x": 1}}))
+    c._backends[0].extra_body["model"] = valor
+    with pytest.raises(VlmClientError, match="nao pode conter a chave 'model'"):
+        c.chat(MSG)
+    with pytest.raises(VlmClientError, match="nao pode conter a chave 'model'"):
+        c.describe()
+    assert s.requisicoes == []                                           # nada foi ao endpoint

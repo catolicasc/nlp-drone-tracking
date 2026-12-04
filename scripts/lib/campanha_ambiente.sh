@@ -31,10 +31,17 @@ ambiente_campanha_pares() {
     linha="${linha%$'\r'}"
     case "$linha" in ''|'#'*) continue ;; esac
     if [[ ! "$linha" =~ ^([A-Z_0-9]+)=([A-Za-z0-9_./:@+-]*)$ ]]; then
-      echo "ambiente_campanha: $arq:$n: linha invalida (esperado CHAVE=valor simples): $linha" >&2; return 1
+      # NUNCA reproduz o valor (pode ser um JSON de LVLM_EXTRA_BODY ou um segredo colado por engano): so o nome da chave, quando ha um
+      chave="${linha%%=*}"; [[ "$chave" =~ ^[A-Z_0-9]+$ && "$linha" == *=* ]] || chave="(sem nome de chave valido)"
+      echo "ambiente_campanha: $arq:$n: linha invalida para $chave (esperado CHAVE=valor simples; valor omitido)" >&2; return 1
     fi
     chave="${BASH_REMATCH[1]}"; valor="${BASH_REMATCH[2]}"
     case "$permitidas" in *" $chave "*) ;; *) echo "ambiente_campanha: $arq:$n: chave nao permitida: $chave" >&2; return 1 ;; esac
+    # errata 7 (#122): `LVLM_EXTRA_BODY` so existe aqui para ser exportado VAZIO (o protocolo proibe campo extra no corpo da requisicao);
+    # valor nao vazio e recusado sem reproduzi-lo na mensagem
+    if [ "$chave" = "LVLM_EXTRA_BODY" ] && [ -n "$valor" ]; then
+      echo "ambiente_campanha: $arq:$n: LVLM_EXTRA_BODY so pode ser vazio (errata 7 do protocolo: nenhum campo extra no corpo da requisicao); valor omitido" >&2; return 1
+    fi
     case "$vistas" in *" $chave "*) echo "ambiente_campanha: $arq:$n: chave repetida: $chave" >&2; return 1 ;; esac
     vistas="$vistas$chave "
     printf '%s=%s\n' "$chave" "$valor"
@@ -51,6 +58,12 @@ ambiente_campanha_exports() {
     case " $AMBIENTE_CAMPANHA_CHAVES_WSL " in *" $chave "*) out="${out}export ${chave}='${par#*=}'; " ;; esac
   done <<< "$pares"
   printf '%s' "$out"
+}
+
+# ambiente_campanha_log_seguro <string de exports>: a mesma string, com o valor NAO vazio de LVLM_EXTRA_BODY trocado por `[omitido]`. O parser
+# ja recusa valor nao vazio (#122); isto e a segunda barreira para o log do driver (`campanha.sh` registra o ambiente inteiro) nunca imprimir o corpo extra.
+ambiente_campanha_log_seguro() {
+  printf '%s' "$1" | sed -E "s/(export LVLM_EXTRA_BODY=)'[^']+'/\1'[omitido]'/g"
 }
 
 # ambiente_campanha_valor <arquivo> <CHAVE>: imprime o valor (vazio e saida 0 se a chave nao esta no arquivo; saida 1 se o arquivo e invalido).
