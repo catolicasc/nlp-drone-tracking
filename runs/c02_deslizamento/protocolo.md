@@ -1,7 +1,7 @@
 <!-- campanha c02_deslizamento; criado 2026-12-03; congelado 2026-12-04 (#116); depois disso so erratas datadas (§8) -->
 # Protocolo — campanha c02 "busca de pessoa deitada com alvo por instância" (deslizamento)
 
-**Status: CONGELADO em 2026-12-04 no commit `@@COMMIT@@` do tracking** (issue #116, épico #91; aprovação do pesquisador na §0, #94).
+**Status: CONGELADO em 2026-12-04 no commit `e7515c6` do tracking** (issue #116, épico #91; aprovação do pesquisador na §0, #94).
 A partir deste commit o protocolo é imutável: mudança = **errata datada** na §8 (com a razão, o commit e o efeito nas runs já gravadas) ou nova campanha.
 O ambiente de execução (`ambiente.env`), o driver (`lancar.sh`, `scripts/win/campanha.sh`) e as 12 seeds (`seeds.txt`) estão sob o mesmo congelamento.
 Motivação: a c01 (`runs/c01_deslizamento/protocolo.md`) saturou o critério espacial (SR 100 %

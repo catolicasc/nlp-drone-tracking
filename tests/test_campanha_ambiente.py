@@ -149,6 +149,7 @@ def test_protocolo_congelado_cita_o_mesmo_detector_e_o_mesmo_ambiente():
         assert esperado in texto, esperado
     assert re.search(r"imgsz\s*(=|\*\*)?\s*960", texto) or "960" in texto
     assert "YOLOv8n conf" not in texto, "o §2 ainda descreve o detector da c01"
+    assert re.search(r"CONGELADO em 2026-12-04 no commit `[0-9a-f]{7,40}`", texto), "cabecalho sem data e commit do congelamento"
 
 
 def test_seeds_da_c02_sao_1_a_12():
