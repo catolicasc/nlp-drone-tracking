@@ -67,3 +67,23 @@ def test_roteiro_dataset_cobre_6_a_35_m_e_3_a_9_m_dentro_do_raio():
         for x, y, _z, yaw, _t in bloco:
             assert abs((yaw - math.degrees(math.atan2(vy - y, vx - x)) + 180) % 360 - 180) < 1e-6
     assert [w[:3] for w in vg.roteiro_dataset([])] == [(0.0, 0.0, 5.0)] * 4
+
+
+def test_roteiro_dataset_sobe_sobre_o_terreno_e_descarta_buraco_do_mapa():
+    """Seed 104 da #113: o ponto lateral caiu no interior do bloco de encosta (buraco do heightmap) e o drone bateu."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("mavros_msgs")
+    import v2_voo_gt as vg
+
+    vit = [(0.0, 30.0, 0.0)]                                    # na reta origem->vitima (x = 0): pontos em y = 0, 10, 18, 23; lateral em (10, 30)
+
+    def terreno(x, y):
+        if x > 7.0:                                              # buraco: a vizinhanca do ponto lateral inteira
+            return None
+        return 6.0 if 20.0 <= y <= 26.0 else 0.0                # colina de 6 m perto da vitima
+
+    sem = vg.roteiro_dataset(vit)
+    com = vg.roteiro_dataset(vit, terreno=terreno)
+    assert len(sem) == 4 + 5 and len(com) == 4 + 4               # o lateral foi descartado
+    assert all(w[2] >= 6.0 + vg.FOLGA_TERRENO_M for w in com if 17.0 <= w[1] <= 27.0)   # sobre a colina, com folga
+    assert min(w[2] for w in com if w[1] < 5.0) == 5.0           # no plano, a altura nominal (o giro a 5 m e o ponto a 9 m)

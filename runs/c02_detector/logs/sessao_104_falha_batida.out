@@ -1,0 +1,6 @@
+ISAAC PRONTO (/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/c02_detector/logs/seed104_isaac.log)
+MAVROS_HEARTBEAT_OK
+[dataset] gravando em runs/c02_detector/dados/treino (seed 104, treino, 5 vitimas no GT ground_truth_cenario_deslizamento_104.json)
+[dataset] gravando em runs/c02_detector/dados/treino (seed 104, treino, 5 vitimas no GT ground_truth_cenario_deslizamento_104.json)
+[dataset] quadros gravados: {'sem_imagem': 2459, 'vazio': 270, 'sem_pose': 1, 'com_alvo': 25, 'com_vitima': 23}
+1

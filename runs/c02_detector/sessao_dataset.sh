@@ -16,6 +16,6 @@ bash $D/subir_px4_mavros.sh true "det${SEED}" || { bash $D/derrubar_tudo.sh; exi
 GT="runs/ground_truth/ground_truth_cenario_deslizamento_${SEED}.json"
 [ -f "$GT" ] || { echo "SEM GT $GT"; bash $D/derrubar_tudo.sh; exit 1; }
 $W "cd $WSL_ROOT && nohup setsid ./scripts/gravar_dataset_detector.sh --saida $D/dados/$CONJ --seed $SEED --conjunto $CONJ --gt-json $GT > /tmp/det${SEED}_grav.log 2>&1 < /dev/null & disown; for i in \$(seq 1 30); do grep -q 'gravando em' /tmp/det${SEED}_grav.log 2>/dev/null && break; sleep 2; done; sleep 8; cat /tmp/det${SEED}_grav.log"
-$W "cd $WSL_ROOT && timeout $TMO ./scripts/v2_voo_gt.sh --preset dataset --gt-json $GT > /tmp/det${SEED}_voo.log 2>&1; echo voo_rc=\$?; tail -5 /tmp/det${SEED}_voo.log"
+$W "cd $WSL_ROOT && timeout $TMO ./scripts/v2_voo_gt.sh --preset dataset --tempo-max-s 60 --gt-json $GT > /tmp/det${SEED}_voo.log 2>&1; echo voo_rc=\$?; tail -5 /tmp/det${SEED}_voo.log"
 $W "pkill -INT -f 'gravar_dataset_detecto[r]'; sleep 4; cat /tmp/det${SEED}_grav.log; cp /tmp/det${SEED}_voo.log $WSL_ROOT/$D/logs/seed${SEED}_voo.log; cp /tmp/det${SEED}_grav.log $WSL_ROOT/$D/logs/seed${SEED}_grav.log"
 bash $D/derrubar_tudo.sh

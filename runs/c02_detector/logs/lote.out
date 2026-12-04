@@ -1,0 +1,12 @@
+seed 112 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 82, 'vazio': 39, 'sem_pose': 1, 'com_alvo': 261, 'com_vitima': 229}
+seed 101 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 59, 'vazio': 38, 'sem_pose': 1, 'com_alvo': 244, 'com_vitima': 214}
+seed 102 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 100, 'vazio': 38, 'sem_pose': 1, 'com_alvo': 256, 'com_vitima': 243}
+seed 103 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 74, 'vazio': 37, 'sem_pose': 1, 'com_alvo': 250, 'com_vitima': 209}
+seed 104 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 2459, 'vazio': 270, 'sem_pose': 1, 'com_alvo': 25, 'com_vitima': 23}
+seed 105 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 99, 'vazio': 31, 'sem_pose': 1, 'com_alvo': 234, 'com_vitima': 217}
+seed 106 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 93, 'vazio': 37, 'sem_pose': 1, 'com_alvo': 241, 'com_vitima': 224}
+seed 107 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 45, 'vazio': 35, 'sem_pose': 1, 'com_alvo': 243, 'com_vitima': 212}
+seed 108 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 68, 'vazio': 35, 'sem_pose': 1, 'com_alvo': 256, 'com_vitima': 238}
+seed 109 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 43, 'vazio': 31, 'sem_pose': 1, 'com_alvo': 246, 'com_vitima': 222}
+seed 110 ok (tentativa 1): [dataset] quadros gravados: {'sem_imagem': 89, 'vazio': 33, 'sem_pose': 1, 'com_alvo': 237, 'com_vitima': 220}
+LOTE_FIM

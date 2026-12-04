@@ -1,0 +1,12 @@
+ISAAC PRONTO (/c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/c02_detector/logs/seed106_isaac.log)
+MAVROS_HEARTBEAT_OK
+[dataset] gravando em runs/c02_detector/dados/treino (seed 106, treino, 5 vitimas no GT ground_truth_cenario_deslizamento_106.json)
+voo_rc=0
+[voo-gt]   range_down no wp: 52 leituras, mediana 4.63 m (z local mediano 4.99 m; z - range = +0.36 m)
+[voo-gt] wp 27/27 (-13.7, -28.9, 5.0) yaw -7: chegou em 2.6 s sim, espera 3 s; t_sim=170.5
+[voo-gt] range_down: 4137 leituras no voo, min 0.10 m, max 12.46 m, nao finitas 0; nos ultimos 13 s de pouso: min 0.10 m, ultima 1.06 m (z local 0.00 m)
+[voo-gt] range_down no pouso (t desde AUTO.LAND s: range m / z local m): 0.0: 0.10/5.00 0.4: 5.07/4.95 0.9: 4.92/4.84 1.4: 4.86/4.67 1.8: 4.74/4.51 2.2: 4.54/4.30 2.7: 4.32/4.06 3.1: 4.00/3.77 3.5: 3.81/3.58 3.8: 3.50/3.36 4.3: 3.14/3.08 4.7: 2.86/2.81 5.2: 2.57/2.48 5.7: 2.23/2.17 6.1: 1.93/1.86 6.6: 1.62/1.56 7.1: 1.31/1.26 7.6: 1.01/0.95 8.1: 0.65/0.60 8.5: 0.32/0.25 9.0: 1.06/-0.04 9.5: 1.06/0.01 10.0: 1.06/0.02 10.4: 1.06/0.02 10.8: 1.06/0.02 11.4: 1.06/0.02 11.8: 1.06/0.01 12.3: 1.06/0.01 12.8: 1.06/0.01
+[voo-gt] pouso: desarmou em 13.0 s sim; voo 161.0 s sim / 332.5 s parede = 0.48x
+[dataset] gravando em runs/c02_detector/dados/treino (seed 106, treino, 5 vitimas no GT ground_truth_cenario_deslizamento_106.json)
+[dataset] quadros gravados: {'sem_imagem': 93, 'vazio': 37, 'sem_pose': 1, 'com_alvo': 241, 'com_vitima': 224}
+1

@@ -61,10 +61,31 @@ def roteiro_postura(vitimas: list[tuple[float, float, float]], distancias_m=(10.
     return out
 
 
-def roteiro_dataset(vitimas: list[tuple[float, float, float]], espera_s: float = 3.0, raio_voo_m: float = 38.0) -> list[Waypoint]:
+FOLGA_TERRENO_M = 3.0          # altura minima do drone sobre o ponto mais alto do terreno ao redor do waypoint (preset dataset)
+RAIO_TERRENO_M = 3.0           # vizinhanca em que se procura o ponto mais alto (e buracos do heightmap)
+MARGEM_PONTO_M = 0.5
+
+
+def _altura_segura(terreno, x: float, y: float, z0: float, z_nominal: float) -> float | None:
+    """Altura local (z do PX4, 0 = chao da decolagem) do waypoint: o nominal ou `FOLGA_TERRENO_M` sobre o terreno mais alto na
+    vizinhanca, o que for maior. `None` se algum ponto da vizinhanca nao tem terreno no heightmap (buraco = interior do bloco
+    de encosta, fora da grade): o drone bateu ali na seed 104 (#113); o waypoint e descartado."""
+    pico = None
+    for dx in (-RAIO_TERRENO_M, 0.0, RAIO_TERRENO_M):
+        for dy in (-RAIO_TERRENO_M, 0.0, RAIO_TERRENO_M):
+            h = terreno(x + dx, y + dy)
+            if h is None:
+                return None
+            pico = h if pico is None else max(pico, h)
+    return max(z_nominal, pico - z0 + FOLGA_TERRENO_M + MARGEM_PONTO_M)
+
+
+def roteiro_dataset(vitimas: list[tuple[float, float, float]], espera_s: float = 3.0, raio_voo_m: float = 38.0,
+                    terreno=None) -> list[Waypoint]:
     """Preset `dataset` (#113): giro de 4 passos a 5 m na origem e, por vitima (ordem do GT), aproximacao de longe para perto
     (30/20/12/7 m dela, a 9/7/5/3 m de altura) e um ponto lateral a 10 m (5 m de altura). Yaw para a vitima; pontos limitados ao
-    raio de voo. Sem vitimas, so o giro (o chamador recusa roteiro sem vitima)."""
+    raio de voo. `terreno(x, y) -> z | None` (heightmap, mundo): sobe o waypoint ate `FOLGA_TERRENO_M` sobre o solo mais alto ao
+    redor e DESCARTA o que cai num buraco do mapa. Sem vitimas, so o giro (o chamador recusa roteiro sem vitima)."""
     out: list[Waypoint] = [(0.0, 0.0, 5.0, float(yaw), espera_s) for yaw in range(0, 360, 90)]
     for vx, vy, _vz in vitimas:
         d0 = math.hypot(vx, vy)
@@ -77,8 +98,22 @@ def roteiro_dataset(vitimas: list[tuple[float, float, float]], espera_s: float =
             r = math.hypot(px, py)
             if r > raio_voo_m:
                 px, py = px * raio_voo_m / r, py * raio_voo_m / r
+            if terreno is not None:
+                pz = _altura_segura(terreno, px, py, terreno(0.0, 0.0) or 0.0, pz)
+                if pz is None:
+                    continue
             out.append((px, py, pz, math.degrees(math.atan2(vy - py, vx - px)), espera_s))
     return out
+
+
+def _terreno_do_sim(raiz: Path):
+    """`terreno(x, y)` do heightmap do cenario do sim.yaml, ou None se o cenario nao tem heightmap."""
+    sys.path.insert(0, str(raiz / "ros2_ws" / "src" / "v2_vlm_drone"))          # `scenario_people` importa `v2_vlm_drone.ground_truth`
+    sys.path.insert(0, str(raiz / "apps" / "isaac_app" / "standalone"))
+    import scenario_people as sp  # noqa: PLC0415  (modulo puro do app Isaac)
+
+    hm = sp.load_heightmap(raiz / "apps" / "isaac_app" / "standalone" / "assets" / "terrains" / "cenario_deslizamento" / "heightmap.json")
+    return None if hm is None else (lambda x, y: sp.terrain_z(hm, x, y, None))
 
 
 def _quat_yaw(yaw_deg: float) -> tuple[float, float]:
@@ -107,7 +142,7 @@ def main() -> int:
         gt = Path(a.gt_json) if a.gt_json else sorted((Path(__file__).resolve().parents[1] / "runs" / "ground_truth").glob(
             "ground_truth_cenario_*.json"), key=lambda p: p.stat().st_mtime)[-1]
         vit = _vitimas(gt)
-        rota = roteiro_postura(vit) if a.preset == "postura" else (roteiro_dataset(vit, a.espera_s) if vit else [])
+        rota = roteiro_postura(vit) if a.preset == "postura" else (roteiro_dataset(vit, a.espera_s, terreno=_terreno_do_sim(Path(__file__).resolve().parents[1])) if vit else [])
     if not rota:
         print("FALHA: roteiro vazio (sem vitimas no ground truth)")
         return 1
@@ -143,7 +178,7 @@ def main() -> int:
                   f"(z local mediano {zs[len(zs) // 2]:.2f} m; z - range = {zs[len(zs) // 2] - rs[len(rs) // 2]:+.2f} m)", flush=True)
         print(f"[voo-gt] wp {k + 1}/{len(rota)} ({x:.1f}, {y:.1f}, {z:.1f}) yaw {yaw:.0f}: "
               f"{'chegou' if atingido else 'NAO CHEGOU'} em {t1 - t0:.1f} s sim, espera {espera:g} s; t_sim={clk['t']:.1f}", flush=True)
-        if not chegou:
+        if not chegou or (a.preset == "dataset" and not atingido):      # dataset: nao chegou = batida/travado; nao acumula quadros parados
             break
     sp.pose.position.x, sp.pose.position.y, sp.pose.position.z = 0.0, 0.0, max(rota[0][2], 3.0)
     fc.spin(lambda: math.hypot(samples[-1][1], samples[-1][2]) <= 3.0, 600.0, True)
