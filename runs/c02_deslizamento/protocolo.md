@@ -1,14 +1,15 @@
-<!-- campanha c02_deslizamento; criado 2026-12-03; imutavel apos aprovacao -->
+<!-- campanha c02_deslizamento; criado 2026-12-03; congelado 2026-12-04 (#116); depois disso so erratas datadas (§8) -->
 # Protocolo — campanha c02 "busca de pessoa deitada com alvo por instância" (deslizamento)
 
-**Status: RASCUNHO PRÉ-REGISTRADO, AGUARDANDO APROVAÇÃO DO PESQUISADOR (issue #94, épico #91).**
-Depois de aprovado (☐ assinatura na §0), este arquivo é imutável; mudança = nova campanha.
+**Status: CONGELADO em 2026-12-04 no commit `@@COMMIT@@` do tracking** (issue #116, épico #91; aprovação do pesquisador na §0, #94).
+A partir deste commit o protocolo é imutável: mudança = **errata datada** na §8 (com a razão, o commit e o efeito nas runs já gravadas) ou nova campanha.
+O ambiente de execução (`ambiente.env`), o driver (`lancar.sh`, `scripts/win/campanha.sh`) e as 12 seeds (`seeds.txt`) estão sob o mesmo congelamento.
 Motivação: a c01 (`runs/c01_deslizamento/protocolo.md`) saturou o critério espacial (SR 100 %
 em todas as condições) e a re-pontuação por projeção mostrou que nenhuma caixa pontuável
 cobria a vítima deitada (#46, #84). A c02 corrige o desenho, não o sistema.
 
-## 0. Decisões (aprovadas pelo pesquisador em 2026-12-03; #94, #106, #93 — congela após o lote de fumaça)
-| Item | Decisão proposta | Aprovação |
+## 0. Decisões (aprovadas pelo pesquisador em 2026-12-03/04; #94, #106, #93, #111, #113 — congeladas em 2026-12-04 após o lote de fumaça da #105)
+| Item | Decisão | Aprovação |
 | --- | --- | --- |
 | Alvo | **instância**: a confirmação do agente devolve `{found, posture ∈ {lying, standing, unknown}, box (uma instância), box_origem, abstain}`; só `posture = lying` confirma; semântica igual nas 4 condições; `perception_mode` decide só a fonte da caixa (#92) | ☑ 2026-12-03 |
 | Cenário | `cenario_deslizamento`, 10 pedestres IRA com trajetória gravada a 2 Hz, **5 vítimas** deitadas em 5 zonas a **18–35 m** da decolagem (perfil `scenario.profile=c02`, #93) (nenhuma vítima a < 15 m), raio de voo **40 m**, altitude 0,5–10 m (#93) | ☑ 2026-12-03 |
@@ -18,12 +19,13 @@ cobria a vítima deitada (#46, #84). A c02 corrige o desenho, não o sistema.
 | Abstenção | `abstain = true` não é confirmação; a missão continua; conta em `abstencoes` | ☑ 2026-12-03 |
 | TTD | tempo de simulação até a primeira confirmação **verdadeira** | ☑ 2026-12-03 |
 | Modelo VLM | `gemini-2.5-flash` (pool; fallback declarado `gpt-5-mini`, analisado à parte), versão/data registrada por run; `temperature` registrada | ☑ 2026-12-03 |
-| Seeds / N | 12 seeds (1–12) × 4 condições = 48 missões válidas; um boot por seed; ordem embaralhada por seed | ☑ 2026-12-03 |
-| Baseline | varredura fixa com a MESMA função de postura dos braços YOLO e o mesmo critério | ☑ 2026-12-03 |
-| **Postura nos braços sem VLM** (achado 4 do Codex em #92: a razão largura/altura classificou 0/49 caixas da c01 como deitada) | **(a)** confirmam "qualquer pessoa" com diferença semântica declarada; **(b)** classificador de postura validado com o GT por instância do Isaac (recomendado; fallback (a) se acurácia < 90 %); **(c)** VLM só para a postura da caixa escolhida | ☐ a ☑ **b** ☐ c (2026-12-03; fallback (a) se acurácia < 90 %). **Medição (#111, `docs/validacao_postura.md`):** conjunto c01 = 49 caixas YOLO, todas de pedestres (a projeção rotulou 4 como vítima; a inspeção visual mostrou pedestres, com a vítima fora da caixa); acurácia 91,8 % (45/49, 4 `unknown`), mas **0 amostras `lying`**: o YOLOv8n enquadrou 1 de 25 vítimas deitadas no campo de visão. Validação **inconclusiva**; **opção efetiva: (a) provisória** (`por_yolo` confirma a caixa de maior confiança, `motivo=postura_nao_avaliada`; contrastes descritos como estratégias completas de percepção, não isolam a fonte da caixa) até validar (b) com frames do Isaac (≥ 30 caixas por classe, acurácia e recall por classe ≥ 90 %); trocar = uma constante (`POLITICA_POSTURA_SEM_VLM`) + `validar_postura.py` |
+| Seeds / N | 12 seeds (1–12) × 4 condições = 48 missões válidas; um boot por seed; ordem embaralhada por seed (`random.Random(seed).shuffle`, no driver) | ☑ 2026-12-03 |
+| Baseline | varredura fixa com a MESMA função de postura dos braços YOLO (política (a), linha abaixo) e o mesmo critério | ☑ 2026-12-03 |
+| **Detector** (#113, #114) | **YOLOv8s fine-tune**, classe única `person`, nas 3 condições que usam o YOLO (`hibrido`, `yolo_only`, `varredura_fixa`; `vlm_only` não roda detector). Pesos `models/c02_yolov8s_person.pt` (no git), **sha256 `2331d7a25b6ec377e4ac014110a3bdd00bae91a307af19a556cfd20eaf1f0a5b`** (registrado por run em `config.detector.sha256`); base: `yolov8s.pt` oficial (COCO, AGPL-3.0). `imgsz` **960**, `conf` = **0,5** (`YOLO_CONF`; é também o piso `yolo_conf_min` do gravador: run com limiar efetivo menor é inválida), NMS `iou` 0,7, **sem tiling**, `YOLO_DEVICE=cpu`. **Treino:** quadros do anotador do Isaac, seeds **101–108** (treino) e **109–110** (validação do treino), mais o dado público **HERIDAL** (Božić-Štulić et al., IJCV 2019; cópia Pascal VOC no Zenodo **5662351**, **CC BY 3.0**; 330 imagens, recortes 960×540). As seeds da campanha (1–12) e as de avaliação (111–112) nunca entram no treino. **Avaliação** (seeds 111–112, 578 instâncias de vítima deitada, IoU ≥ 0,5 contra o anotador): recall **91,5 %** [IC 95 % Wilson 89,0; 93,5], precisão 99,1 %, 0,019 falso positivo por quadro, contra **1,2 %** do YOLOv8n (640, conf 0,5) da c01 (`docs/detector_historico.md`). **Limitações declaradas:** (i) viés sim→sim: treino e avaliação vêm do mesmo simulador e do mesmo terreno, então o recall não se transfere a imagens reais; (ii) a avaliação tem só **10 vítimas distintas** (5 por seed) em quadros consecutivos, logo o IC é otimista; (iii) `imgsz` 960 e `conf` 0,5 foram **escolhidos na própria avaliação** (a 0,25 o recall é 92,6 %), seleção otimista; (iv) o fine-tune perde mais a vítima de perto (82,5 % a 0–12 m). Variável `YOLO_*` de cada run: `config.detector` (#114) | ☑ 2026-12-04 (#113) |
+| **Postura nos braços sem VLM** (achado 4 do Codex em #92: a razão largura/altura classificou 0/49 caixas da c01 como deitada) | **(a)** `yolo_only` e `varredura_fixa` confirmam **"qualquer pessoa"** (`POLITICA_POSTURA_SEM_VLM = qualquer_pessoa`; `por_yolo` confirma a caixa de maior confiança, `motivo=postura_nao_avaliada`; gravado em `config.amostragem.politica_postura_sem_vlm`). A diferença semântica é **declarada**: os contrastes são entre estratégias completas de percepção e **não isolam a fonte da caixa**. (b) era a opção aprovada em 2026-12-03, liberada só se a leitura **por classe** (≥ 30 amostras e ≥ 90 % de recall em `lying` **e** em `standing`, frames do Isaac do smoke) passasse; **reprovou**. **Medição (#111, smoke #105, seed 1, `runs/c02_smoke_gt/validacao_postura_c02.md`):** 651 caixas com pose associada (275 `lying`, 376 `standing`; 400 do anotador, 251 do YOLO): acurácia 69,6 %, recall `lying` **55,3 %** e `standing` 80,1 % — o classificador quase não troca de classe (1 em 651) e perde por **abstenção** (`unknown` em 45 % das vítimas e 20 % dos pedestres, 30,3 % no total). (O conjunto da c01 já tinha sido inconclusivo: 49 caixas, todas de pedestres, 0 amostras `lying`.) **(b′)** "confirma `lying` OU `unknown` e rejeita só `standing`" (0/275 vítimas perdidas; 80,1 % dos pedestres descartados; 5 vítimas e 10 pedestres de uma seed) fica como **análise secundária/futura**, fora do protocolo. (c) VLM só para a postura da caixa escolhida: descartada | ☑ **a** (2026-12-03, #94/#111; (b) reprovou, (b′) só secundária) |
 | Falha do VLM | híbrido → abstenção; vlm_only → erro de infraestrutura (retentativa/rotação como na c01); declarado por braço (#96) | ☑ 2026-12-03 |
 | Pontuação | `run_manifest` por instância (IoU) com registro do IoU, da classe da instância e do fallback; projeção como análise secundária; nenhum manifest editado à mão | ☑ 2026-12-03 |
-| Base de tempo da pose (#106) | `use_sim_time:=true` só no MAVROS, medido no lote de fumaça (Δt pose↔imagem, estabilidade); se instável → c02 pontua só por IoU e o fallback por projeção fica declarado indisponível | ☑ 2026-12-03 |
+| **Base de tempo da pose** (#106) | **`MAVROS_USE_SIM_TIME=true`**: `use_sim_time:=true` só no MAVROS (launch próprio `config/mavros_px4.launch`; o `px4.launch` do pacote ignora o argumento em silêncio); agente, gravador e baseline seguem em `use_sim_time:=false` e leem o `/clock` explicitamente. **Medição (smoke #105):** `associacao=origem` em **99,89 %** (2634/2637) dos quadros contra 0 % em tempo de parede; Δt pose–imagem mediana 0,000 s, máx. 0,096 s; 7 ciclos armar→decolar→pousar→desarmar sem timeout nem failsafe. Limites: n pequeno e `connected` leva ≈ 45 s depois do `HEARTBEAT`. O fallback "c02 só por IoU" **não** foi acionado | ☑ 2026-12-03 (viável, #106); `true` em 2026-12-04 |
 
 ## 1. Pergunta e hipóteses (pré-registradas)
 **Pergunta:** com alvo semântico por instância e vítimas fora do raio inicial, a percepção
@@ -35,27 +37,32 @@ varredura fixa?
 Hipótese nula explícita para cada uma; testes pareados por seed (Wilcoxon; Fisher para SR),
 família declarada com Holm; IC bootstrap das diferenças; análise descritiva de cobertura e
 abstenções. Sem equivalência: H1 é não inferioridade na margem de 10 p.p.
+Com a política (a), `yolo_only` e `varredura_fixa` confirmam qualquer pessoa: H2 e H3 comparam estratégias completas de percepção, não a fonte da caixa.
 
 ## 2. Condições (fator "percepção", 4 níveis)
 | Condição | Fonte da caixa | Veredito de postura |
 | --- | --- | --- |
 | `hibrido` | YOLO (caixas numeradas no frame) | VLM escolhe UMA caixa (`box_id`) e a postura, ou abstém; inspeção só-YOLO é candidata, nunca confirmação (#96) |
 | `vlm_only` | VLM devolve caixa normalizada da instância deitada | VLM |
-| `yolo_only` | YOLO | função pura de postura (razão da caixa + regra declarada) |
-| `varredura_fixa` | YOLO, grade fixa (24 pontos, 3 alturas) | mesma função pura |
-Fixos: instrução única (pessoa deitada, roupas claras, área do deslizamento); YOLOv8n conf ≥ 0,5;
-`max_steps 25`; 600 s de simulação; câmera 960×540 a 15 Hz, pitch 25°; `/clock` ligado.
+| `yolo_only` | YOLO | política (a): qualquer pessoa (caixa de maior confiança), sem classificar postura |
+| `varredura_fixa` | YOLO, grade fixa (24 pontos, 3 alturas) | mesma política (a) |
+Fixos: instrução única (pessoa deitada, roupas claras, área do deslizamento); detector = linha **Detector** da §0 (YOLOv8s fine-tune, `imgsz` 960,
+conf ≥ 0,5, sem tiling); `max_steps 25`; 600 s de simulação; câmera 960×540 a 15 Hz, pitch 25°; `/clock` ligado; `MAVROS_USE_SIM_TIME=true`.
 
 ## 3. Cenário
 Como a c01, com as zonas de vítimas deslocadas para 18–35 m (encosta alta, leque de lama
 distante, clareira norte), pedestres nas zonas atuais; `people.seed = victims.seed = S`;
 `cena_hash` cobre zonas, seeds e heightmap. Lote de fumaça obrigatório (4/4 válidas) antes das
-12 seeds, com anotador ativo e taxa sim/parede ≥ 0,5×.
+12 seeds, com anotador ativo; a **taxa sim/parede** de cada run fica em `config.sim_rate` e é **informativa**: o limiar "≥ 0,5×" do
+rascunho foi medido como inatingível com PX4 + MAVROS + agente + gravador (0,40–0,45× na #105, 600 s de simulação ≈ 22–25 min de parede) e não é critério de validade
+(declarado no congelamento, §8).
 
 ## 4. Desenho e validade
 48 missões; inválida só por infraestrutura (Isaac/PX4/MAVROS/VLM 5xx) — reexecutada com a
 mesma seed/condição; abstenção e timeout são resultados, não invalidam. Registro por run: pose
-6-DoF, instâncias por frame confirmado, calibração, versão do VLM, `config.amostragem`.
+6-DoF, instâncias por frame confirmado, calibração, versão do VLM, detector (`config.detector`), `config.amostragem`.
+O lote de fumaça (seed 1 × 4 condições) é gravado em `runs/c02_deslizamento/` com o protocolo congelado; se as 4 runs forem válidas e conferirem (§7), elas **são** o bloco da seed 1
+da campanha (o driver com `--retomar` não as repete).
 
 ## 5. Métricas
 SR por instância (IC Wilson), FP por missão, abstenções, TTD (sim), passos, tempo de missão,
@@ -67,7 +74,17 @@ anotador. Não coletadas: GPU/VRAM (a menos que #5 esteja pronto), distância a 
 `--projecao` como secundária; figuras SR/FP/TTD; tabela única por condição.
 
 ## 7. Pré-requisitos (antes da primeira missão)
-- [ ] #92 (agente: confirmação por instância) mergeado e conferido pelo Codex.
-- [ ] #93 (Isaac: anotador, trajetória dos pedestres, cenário c02) mergeado e conferido.
-- [ ] Este protocolo aprovado (§0) e imutável.
-- [ ] Lote de fumaça 4/4 com `agregar_runs.py --validar` OK e IoU registrado.
+- [x] #92 (agente: confirmação por instância) mergeado e conferido pelo Codex (fechada).
+- [x] #93 (Isaac: anotador, trajetória dos pedestres, cenário c02) mergeado e conferido (fechada).
+- [x] Este protocolo aprovado (§0) e congelado (cabeçalho; #116).
+- [ ] Lote de fumaça 4/4 com `agregar_runs.py --validar` OK, IoU registrado e conferência dos manifests (#116): `config.detector.sha256` = pesos da §0, `imgsz` 960,
+  `config.yolo_conf` 0,5, `politica_postura_sem_vlm = qualquer_pessoa`, `associacao = origem` nas confirmações com caixa, `gt_por_frame` casados, `reinicios = 0`.
+
+## 8. Congelamento e erratas
+**Congelado em 2026-12-04** (commit no cabeçalho). Alterações feitas **no ato** do congelamento em relação ao rascunho de 2026-12-03 (todas já decididas pelo pesquisador ou
+declaradas aqui antes de qualquer missão da campanha): linha **Detector** (nova; #113, decisão de 2026-12-04); linha **Postura** = (a) com a medição que reprovou (b) (#111, decisão de 2026-12-03);
+linha **Base de tempo** = `MAVROS_USE_SIM_TIME=true` com a medição do smoke (#106); §2 (detector e veredito de postura de `yolo_only`/`varredura_fixa` reescritos conforme a política (a)); §3
+(a taxa sim/parede deixa de ser limiar de validade: **ajuste do executor, a confirmar pelo pesquisador**); §4 (o lote de fumaça conta como o bloco da seed 1); §7 (pré-requisitos marcados).
+
+| data | commit | errata | efeito nas runs |
+| --- | --- | --- | --- |

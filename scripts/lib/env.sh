@@ -15,13 +15,23 @@ if [ -z "${PROJECT_ROOT:-}" ]; then
 fi
 
 # Carrega .env tolerando CRLF (arquivo pode ter sido editado no Windows).
+# Variaveis do DETECTOR que o chamador exporta ANTES (driver de campanha, #116) e que prevalecem sobre o .env: sem isso o
+# `YOLO_MODEL=yolov8n.pt` do .env sobrescreveria os pesos da campanha em silencio. So estas: o resto do .env segue valendo.
+V2_ENV_DO_CHAMADOR_PREVALECE="YOLO_MODEL YOLO_IMGSZ YOLO_CONF YOLO_DEVICE YOLO_TILING"
+
 v2_load_dotenv() {
-  local f="$PROJECT_ROOT/.env"
+  local f="$PROJECT_ROOT/.env" n
   [ -f "$f" ] || return 0
+  local -a salvos=()
+  for n in $V2_ENV_DO_CHAMADOR_PREVALECE; do
+    if [ -n "${!n+x}" ]; then salvos+=("$n=${!n}"); fi
+  done
   set -a
   # shellcheck source=/dev/null
   source <(sed 's/\r$//' "$f")
   set +a
+  for n in "${salvos[@]}"; do export "$n"; done
+  return 0
 }
 
 v2_is_wsl() {
