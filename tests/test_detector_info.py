@@ -145,6 +145,14 @@ def test_reconstrucao_preserva_o_detector_do_manifest_anterior_e_o_started_vence
     assert _build_com_config(eventos_sucesso(detector=novo), {"detector": anterior})["config"]["detector"] == novo
 
 
+def test_started_com_detector_null_explicito_nao_herda_o_detector_do_manifest_anterior():
+    """#117 (achado 7 do Codex): so a chave AUSENTE de `started` cai no manifest anterior; `null` explicito prevalece como `null`."""
+    anterior = detector_exemplo(SHA_OUTRO)
+    assert _build_com_config(eventos_sucesso("vlm_only", detector=None), {"detector": anterior})["config"]["detector"] is None
+    assert _build_com_config(eventos_sucesso(), {"detector": anterior})["config"]["detector"] == anterior     # ausente: herda
+    assert _build_com_config(eventos_sucesso(detector="yolov8n"), {"detector": anterior})["config"]["detector"] is None   # presente e torto
+
+
 def _build_com_config(eventos, config: dict) -> dict:
     from v2_vlm_drone import run_manifest as rm
     from test_run_manifest import CLOCK_SIM_OK, GT, POSES, RANGES, T0
@@ -264,11 +272,41 @@ def test_predict_recebe_imgsz_e_iou_que_a_descricao_registra(monkeypatch):
     monkeypatch.setattr(yd, "image_msg_to_bgr_numpy", lambda _m: object())
     det = yd.YoloPersonDetector.__new__(yd.YoloPersonDetector)
     det._model, det._conf, det._imgsz, det._iou_nms, det._device, det._model_name = _Modelo(), 0.4, 1280, 0.6, None, "yolov8n.pt"
+    det._pesos = ROOT / "yolov8n.pt"
     det._tiling = None
     det.detect(object())
     assert chamadas == [{"conf": 0.4, "imgsz": 1280, "iou": 0.6, "verbose": False}]
     d = det.descricao()
     assert (d["imgsz"], d["iou_nms"], d["conf"]) == (1280, 0.6, 0.4)
+
+
+def test_hash_e_carga_dos_pesos_usam_o_mesmo_arquivo_com_cwd_diferente_da_raiz(tmp_path, monkeypatch):
+    """#117 (achado 2 do Codex): dois `models/yolov8n.pt` homonimos, um na raiz do projeto e outro no cwd. O `YOLO(...)` recebe o
+    caminho RESOLVIDO contra `V2_PROJECT_ROOT` e o `sha256` de `config.detector` e o desse mesmo arquivo; `pesos` segue relativo."""
+    import types
+
+    yd = _yd()
+    raiz, cwd = tmp_path / "raiz", tmp_path / "cwd"
+    for pasta, conteudo in ((raiz, b"pesos-da-raiz"), (cwd, b"pesos-do-cwd")):
+        (pasta / "models").mkdir(parents=True)
+        (pasta / "models" / "yolov8n.pt").write_bytes(conteudo)
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("V2_PROJECT_ROOT", str(raiz))
+    monkeypatch.setenv("YOLO_DEVICE", "cpu")
+    abertos: list[str] = []
+
+    class _Yolo:
+        def __init__(self, caminho):
+            abertos.append(hashlib.sha256(Path(caminho).read_bytes()).hexdigest())     # o double abre o argumento recebido
+
+    modulo = types.ModuleType("ultralytics")
+    modulo.YOLO = _Yolo
+    monkeypatch.setitem(sys.modules, "ultralytics", modulo)
+    det = yd.YoloPersonDetector("models/yolov8n.pt", conf=0.5)
+    d = det.descricao()
+    da_raiz = hashlib.sha256(b"pesos-da-raiz").hexdigest()
+    assert abertos == [da_raiz] and d["sha256"] == da_raiz != hashlib.sha256(b"pesos-do-cwd").hexdigest()
+    assert d["pesos"] == "models/yolov8n.pt" and di.validar_config_detector(d) == []
 
 
 # ---------------------------------------------------------------- tools (agente e baseline publicam o mesmo dict)
@@ -324,22 +362,24 @@ def test_tools_descrevem_o_imgsz_e_o_tiling_que_o_detector_recebe(monkeypatch):
 def test_redator_de_segredos_preserva_o_sha256_e_a_proveniencia_do_detector():
     """O redator troca por `[chave]` toda sequencia de >= 32 caracteres sem separador: sem preserva-los, o `sha256` (64 hex) e o `commit`
     do treino sairiam como `[chave]` em `/v2/status` e o manifest perderia a identidade do detector (achado desta issue)."""
-    from v2_vlm_drone.status_events import CAMPOS_VOCABULARIO_LOCAL
+    from v2_vlm_drone.status_events import CAMINHOS_DETECTOR_LOCAL, CAMPOS_VOCABULARIO_LOCAL
     from v2_vlm_drone.vlm_client import VlmClient, redigir_segredos
 
     class _Redator:
         redigir = staticmethod(redigir_segredos)
 
-        def redigir_valores(self, valor, preservar=frozenset()):
-            return VlmClient.redigir_valores(self, valor, preservar)
+        def redigir_valores(self, valor, preservar=frozenset(), caminhos_preservados=frozenset()):
+            return VlmClient.redigir_valores(self, valor, preservar, caminhos_preservados)
 
     longo = "yolov8s_sar_heridal_ft_seed101_v2_final"
     det = detector_exemplo("a" * 64, modelo=longo, pesos=f"models/{longo}.pt",
                            treino={"dataset": "SARD_HERIDAL_v1_CC_BY_4_0_mais_quadros_do_anotador", "seeds": [101],
                                    "commit": "0123456789abcdef0123456789abcdef01234567"})
-    assert VlmClient.redigir_valores(_Redator(), {"detector": det}, CAMPOS_VOCABULARIO_LOCAL) == {"detector": det}
+    assert VlmClient.redigir_valores(_Redator(), {"detector": det}, CAMPOS_VOCABULARIO_LOCAL, CAMINHOS_DETECTOR_LOCAL) == {"detector": det}
     suspeito = {"detector": {**det, "device": "k" * 40}}      # texto fora do vocabulario local segue redigido
-    assert VlmClient.redigir_valores(_Redator(), suspeito, CAMPOS_VOCABULARIO_LOCAL)["detector"]["device"] == "[chave]"
+    assert VlmClient.redigir_valores(_Redator(), suspeito, CAMPOS_VOCABULARIO_LOCAL, CAMINHOS_DETECTOR_LOCAL)["detector"]["device"] == "[chave]"
+    # sem os caminhos (qualquer outro evento/campo) o mesmo bloco e redigido: a excecao nao e por nome de chave (#117)
+    assert VlmClient.redigir_valores(_Redator(), {"detector": det}, CAMPOS_VOCABULARIO_LOCAL)["detector"]["sha256"] == "[chave]"
 
 
 def test_pesos_do_fine_tune_c02_tem_sidecar_valido_e_sha_que_confere(monkeypatch):

@@ -15,6 +15,7 @@ Uso: treinar_detector.py --conjunto-sintetico runs/c02_detector/dados/treino --s
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import random
@@ -30,6 +31,17 @@ import heridal_recortes as hr  # noqa: E402
 
 SEEDS_AVALIACAO = (111, 112)
 JANELA = (960, 540)
+
+
+def preparar_workdir(destino: Path) -> Path:
+    """Diretorio onde o dataset sera MONTADO: so um destino novo (ou vazio). Nunca apaga nada (#117, achado 3 do Codex): o CLI
+    apagava o `--workdir` preexistente, que podia ser o proprio conjunto de origem. Destino ocupado = recusa com a instrucao."""
+    destino = Path(destino)
+    if destino.exists() and (not destino.is_dir() or any(destino.iterdir())):
+        raise SystemExit(f"RECUSADO: --workdir {destino} ja existe e nao esta vazio; nada foi apagado. Informe um destino novo "
+                         f"(sugestao: {destino}_{datetime.datetime.now():%Y%m%d_%H%M%S}) ou remova o diretorio voce mesmo.")
+    destino.mkdir(parents=True, exist_ok=True)
+    return destino
 
 
 def _checar_seeds(seeds: list[int]) -> None:
@@ -95,7 +107,8 @@ def main() -> int:
     ap.add_argument("--heridal", default="", help="pasta do subconjunto do HERIDAL (JPEGImages, Annotations, escolhidas*.txt)")
     ap.add_argument("--heridal-janelas", type=int, default=2, help="janelas com pessoa por imagem do HERIDAL")
     ap.add_argument("--base", default="yolov8s.pt")
-    ap.add_argument("--workdir", default=str(Path.home() / "dados_detector" / "ds_c02"), help="dataset montado (sistema de arquivos do WSL)")
+    ap.add_argument("--workdir", default=str(Path.home() / "dados_detector" / f"ds_c02_{datetime.datetime.now():%Y%m%d_%H%M%S}"),
+                    help="dataset montado (sistema de arquivos do WSL); deve ser NOVO ou vazio, nunca e apagado (padrao: ds_c02_<data_hora>)")
     ap.add_argument("--saida-pesos", required=True)
     ap.add_argument("--epocas", type=int, default=60)
     ap.add_argument("--imgsz", type=int, default=960)
@@ -107,10 +120,8 @@ def main() -> int:
     if set(a.seeds_treino) & set(a.seeds_val):
         raise SystemExit("seeds de treino e validacao se sobrepoem")
 
-    ds = Path(a.workdir)
-    if ds.exists():
-        shutil.rmtree(ds)
     origem = Path(a.conjunto_sintetico)
+    ds = preparar_workdir(Path(a.workdir))
     n_tr = _copiar_sintetico(origem, a.seeds_treino, ds, "train")
     n_va = _copiar_sintetico(origem, a.seeds_val, ds, "val")
     n_her = _recortes_heridal(Path(a.heridal).expanduser(), ds, a.heridal_janelas, a.seed_treino) if a.heridal else None

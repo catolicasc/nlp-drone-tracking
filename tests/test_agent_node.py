@@ -64,9 +64,9 @@ class VlmFalso:
     assistant_message = staticmethod(lambda r: r["choices"][0]["message"])
     redigir = staticmethod(redigir_segredos)
 
-    def redigir_valores(self, valor, preservar=frozenset()):
+    def redigir_valores(self, valor, preservar=frozenset(), caminhos_preservados=frozenset()):
         from v2_vlm_drone.vlm_client import VlmClient
-        return VlmClient.redigir_valores(self, valor, preservar)
+        return VlmClient.redigir_valores(self, valor, preservar, caminhos_preservados)
 
     def stats(self):
         return {"vlm_calls": self.calls, "vlm_latencies_ms": list(self.latencies_ms), "vlm_calls_planning": self.calls,
@@ -412,6 +412,67 @@ def test_identificadores_do_protocolo_nunca_passam_pelo_redator():
     node._mission_id = "m-1"
     node._publish_status({"event": "tool_result", "tool": "takeoff", "step": 3, "result": "{}"})
     assert node.eventos[0]["event"] == "tool_result" and node.eventos[0]["tool"] == "takeoff" and node.eventos[0]["mission_id"] == "m-1"
+
+
+# ------------------------------------------------------------ #117 (achado 1 do Codex): excecao do detector SO no caminho dele
+SHA_SINTETICO = "0123456789abcdef" * 4
+COMMIT_SINTETICO = "abcdef0123456789abcdef0123456789abcdef01"
+DATASET_SINTETICO = "DATASET-FICTICIO-SEGREDO-0001"
+
+
+def _detector_sintetico():
+    return detector_exemplo(SHA_SINTETICO, treino={"dataset": DATASET_SINTETICO, "seeds": [101], "commit": COMMIT_SINTETICO})
+
+
+def _no_com_chaves_do_detector():
+    # o redator real conhece como CHAVES os mesmos valores que o bloco do detector carrega: a unica diferenca e o caminho
+    return _no(VlmFalsoComChaves([SHA_SINTETICO, COMMIT_SINTETICO, DATASET_SINTETICO], []), ToolsFalsas())
+
+
+@pytest.mark.parametrize("evento", ["ready", "started"])
+def test_bloco_detector_de_ready_e_started_chega_integro_mesmo_com_a_chave_igual_ao_sha(evento):
+    node = _no_com_chaves_do_detector()
+    det = _detector_sintetico()
+    node._publish_status({"event": evento, "detector": det})
+    publicado = node.eventos[0]["detector"]
+    assert publicado == det and publicado["sha256"] == SHA_SINTETICO
+    assert publicado["treino"]["commit"] == COMMIT_SINTETICO and publicado["treino"]["dataset"] == DATASET_SINTETICO
+
+
+def test_dataset_commit_e_sha256_fora_do_caminho_do_detector_sao_redigidos():
+    """A mesma chave sintetica configurada em `tool_result.result` (qualquer campo/profundidade) e em outros eventos sai `[chave]`."""
+    node = _no_com_chaves_do_detector()
+    resultado = {"ok": True, "dataset": DATASET_SINTETICO, "x": {"commit": COMMIT_SINTETICO, "sha256": SHA_SINTETICO,
+                                                              "y": [{"dataset": DATASET_SINTETICO, "pesos": SHA_SINTETICO}]},
+                 "detector": _detector_sintetico()}
+    node._publish_status({"event": "tool_result", "tool": "hover", "result": json.dumps(resultado)})
+    res = json.loads(node.eventos[0]["result"])
+    assert res["dataset"] == res["x"]["commit"] == res["x"]["sha256"] == res["x"]["y"][0]["dataset"] == res["x"]["y"][0]["pesos"] == "[chave]"
+    assert res["detector"]["sha256"] == res["detector"]["treino"]["commit"] == res["detector"]["treino"]["dataset"] == "[chave]"
+    # campo solto do evento e bloco `detector` em evento que nao e ready/started
+    node._publish_status({"event": "finished", "detector": _detector_sintetico(), "dataset": DATASET_SINTETICO, "commit": COMMIT_SINTETICO})
+    fim = node.eventos[1]
+    assert fim["dataset"] == fim["commit"] == "[chave]" and fim["detector"]["sha256"] == "[chave]"
+    for chave in (SHA_SINTETICO, COMMIT_SINTETICO, DATASET_SINTETICO):
+        assert chave not in json.dumps(node.eventos)
+
+
+def test_started_da_missao_real_preserva_o_detector_e_a_chave_nao_vaza_em_tool_result():
+    class ToolVaza(ToolsFalsas):
+        descricao_detector = staticmethod(_detector_sintetico)
+
+        def execute(self, name, args):
+            if name == "land":
+                return json.dumps({"ok": True, "dataset": DATASET_SINTETICO, "aninhado": {"commit": COMMIT_SINTETICO}})
+            return super().execute(name, args)
+
+    vlm = VlmFalsoComChaves([SHA_SINTETICO, COMMIT_SINTETICO, DATASET_SINTETICO], [chamada("land"), chamada("complete_task", summary="ok", success=True)])
+    node = _no(vlm, ToolVaza())
+    node._run_task("procure pessoas")
+    assert node.eventos[0]["event"] == "started" and node.eventos[0]["detector"] == _detector_sintetico()
+    res = next(e for e in node.eventos if e["event"] == "tool_result" and e["tool"] == "land")
+    assert json.loads(res["result"]) == {"ok": True, "dataset": "[chave]", "aninhado": {"commit": "[chave]"}}
+    assert _manifest(node.eventos)["config"]["detector"] == _detector_sintetico()
 
 
 # ------------------------------------------------------------ #78: vocabulario local preservado; nome de tool validado

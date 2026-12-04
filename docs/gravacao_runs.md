@@ -312,9 +312,11 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   `tiling` (`null` = quadro inteiro; `{linhas, colunas, sobreposicao}` quando `YOLO_TILING=LxC[@sobreposicao]` liga o tiling da #113: um `predict` por recorte, `imgsz` vale por recorte, caixas fundidas com NMS global em `deteccao_tiling.py`; `YOLO_IMGSZ` muda o `imgsz`; os padrões continuam 640 e sem tiling), `device`
   (`cpu`, `0`, ... ou `auto`), `ultralytics_version`, `torch_version` e `treino` = `{dataset, seeds, commit}` (do sidecar
   `<pesos>.treino.json` ao lado dos pesos; sem sidecar os três são `null`; `yolov8n.pt.treino.json` declara COCO). **`null` em `vlm_only`**
-  (nenhum detector roda) e em manifest anterior à #114 (aceito; a reconstrução preserva o `config.detector` anterior se o `started`
-  não o traz). O `sha256` e o `commit` passam pelo redator de segredos de `/v2/status` como campos de vocabulário local
-  (`status_events.CAMPOS_DETECTOR_LOCAL`); sem isso viravam `[chave]` (64 hex tem cara de chave). O agregador (`--validar`) valida os
+  (nenhum detector roda) e em manifest anterior à #114 (aceito; a reconstrução preserva o `config.detector` anterior só se a chave
+  `detector` está **ausente** do `started`; `started.detector = null` explícito prevalece como `null`, #117). O `sha256`, o `commit`, o `dataset`, o
+  `modelo` e os `pesos` só escapam do redator de segredos de `/v2/status` **por caminho** (`status_events.CAMINHOS_DETECTOR_LOCAL`:
+  `ready.detector.*` e `started.detector.*`); sem isso viravam `[chave]` (64 hex tem cara de chave). Os mesmos nomes em `tool_result.result`, na
+  memória, no log ou em qualquer outro evento seguem redigidos (a exceção não é por nome de chave, #117). O agregador (`--validar`) valida os
   tipos, avisa FORTE se as runs válidas da campanha que usam detector têm `sha256` diferentes (ou umas com e outras sem
   `config.detector`) e põe a coluna `detector` (`<modelo>@<8 primeiros hex>`) no `resumo.csv`. Histórico antes × depois:
   `docs/detector_historico.md`.

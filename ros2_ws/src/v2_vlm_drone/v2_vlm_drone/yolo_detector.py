@@ -144,8 +144,11 @@ class YoloPersonDetector:
             raise DetectorIndisponivel(
                 f"ultralytics indisponivel ({type(exc).__name__}: {exc}). Rode: ./scripts/install_yolo_deps.sh"
             ) from exc
+        # UM caminho resolvido (relativo contra `V2_PROJECT_ROOT`, como `config.detector`) para carregar, hashear e descrever os pesos:
+        # com cwd != raiz e dois arquivos homonimos, o hash nunca pode ser de um arquivo e a carga de outro (#117, achado 2)
+        self._pesos = caminho_dos_pesos(model_name, _raiz_do_projeto())
         try:
-            self._model = YOLO(model_name)
+            self._model = YOLO(str(self._pesos))
         except Exception as exc:  # noqa: BLE001
             raise DetectorIndisponivel(f"falha ao carregar o modelo YOLO {model_name!r}: {exc}") from exc
         self._conf = float(conf)
@@ -157,7 +160,7 @@ class YoloPersonDetector:
 
     def descricao(self) -> dict[str, Any]:
         """`config.detector` DESTA instancia (os parametros que o `predict` realmente usa)."""
-        return descricao_detector(self._model_name, self._conf, imgsz=self._imgsz, iou_nms=self._iou_nms, tiling=self._tiling,
+        return descricao_detector(self._pesos, self._conf, imgsz=self._imgsz, iou_nms=self._iou_nms, tiling=self._tiling,
                                   device=self._device)
 
     def _predict(self, entrada: Any) -> Any:

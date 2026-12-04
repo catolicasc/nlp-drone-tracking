@@ -136,14 +136,21 @@ CAMPOS_IDENTIFICACAO = frozenset({
 # QUALQUER profundidade (dict/list, ex. `vlm_attempts[].outcome` em `mission_stats`), porque uma chave configurada
 # igual a `yolo` ou `ok` nao pode reescrever `yolo_only` nem `ok` e invalidar o manifest (#78). Nunca carregam texto
 # do provedor.
-# `config.detector` (#114): `sha256` dos pesos (64 hex) e `commit` do treino (hex) tem a aparencia de chave que o redator
-# troca por `[chave]`, e `modelo`/`pesos`/`dataset` podem passar de 32 caracteres sem separador; todos vem do arquivo de pesos e do
-# sidecar locais (`detector_info`), nunca do provedor.
-CAMPOS_DETECTOR_LOCAL = frozenset({"modelo", "pesos", "sha256", "dataset", "commit"})
 CAMPOS_VOCABULARIO_LOCAL = frozenset({
     "perception_mode", "outcome", "backend", "erro_percepcao", "termino", "base", "classe", "modo", "mode", "kind",
     "timeout",
-}) | CAMPOS_DETECTOR_LOCAL
+})
+
+# `config.detector` (#114/#117): `sha256` dos pesos (64 hex) e `commit` do treino (hex) tem a aparencia de chave que o redator
+# troca por `[chave]`, e `modelo`/`pesos`/`dataset` podem passar de 32 caracteres sem separador; todos vem do arquivo de pesos e do
+# sidecar locais (`detector_info`), nunca do provedor. A excecao vale por CAMINHO (tupla de chaves a partir do campo do evento), nao
+# por NOME de chave: um `dataset`/`commit`/`sha256` em `tool_result.result`, na memoria ou no log e texto de origem externa e segue
+# redigido (#117, achado 1 do Codex). So `ready`/`started` (agente, baseline) carregam o bloco `detector`.
+EVENTOS_COM_DETECTOR = frozenset({"ready", "started"})
+CAMINHOS_DETECTOR_LOCAL = frozenset({
+    ("detector", "modelo"), ("detector", "pesos"), ("detector", "sha256"),
+    ("detector", "treino", "dataset"), ("detector", "treino", "commit"),
+})
 
 # Valor publicado em `tool_result.tool` quando o VLM devolve um nome fora do vocabulario de `tool_defs`: o nome
 # original (texto do provedor, pode embutir uma chave) so existe na memoria local redigida (#78).

@@ -139,7 +139,7 @@ class _Resultado:
 def _detector(yd, modelo, tiling, imgsz=1280):
     det = yd.YoloPersonDetector.__new__(yd.YoloPersonDetector)
     det._model, det._conf, det._imgsz, det._iou_nms, det._device = modelo, 0.25, imgsz, 0.7, None
-    det._tiling, det._model_name = tiling, "yolov8n.pt"
+    det._tiling, det._model_name, det._pesos = tiling, "yolov8n.pt", ROOT / "yolov8n.pt"
     return det
 
 

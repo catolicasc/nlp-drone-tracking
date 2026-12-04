@@ -780,3 +780,15 @@ def test_redigir_valores_preserva_o_vocabulario_local_em_qualquer_profundidade_e
     assert c.redigir_valores(payload, CAMPOS_VOCABULARIO_LOCAL) == {
         "perception_mode": "ok", "summary": "[chave]", "vlm_attempts": [{"outcome": "ok", "x": "[chave]"}], "n": {"backend": "ok"}}
     assert c.redigir_valores({"outcome": "ok"}) == {"outcome": "[chave]"}   # sem `preservar` o comportamento antigo vale
+
+
+def test_redigir_valores_preserva_por_caminho_e_nao_por_nome_de_chave():
+    """#117: `caminhos_preservados` vale so no caminho exato (listas nao entram no caminho); a mesma chave noutro lugar e redigida."""
+    c = VlmClient(VlmConfig(api_base="http://x/v1", api_key="segredo-igual-x1", model="m"))
+    v = "segredo-igual-x1"
+    entrada = {"a": {"b": v, "c": v}, "b": v, "lista": [{"a": {"b": v}}], "a2": {"b": {"b": v}}}
+    na_lista = {"a": [{"b": v}, {"b": v}]}
+    saida = c.redigir_valores(entrada, frozenset(), frozenset({("a", "b")}))
+    assert saida == {"a": {"b": v, "c": "[chave]"}, "b": "[chave]", "lista": [{"a": {"b": "[chave]"}}], "a2": {"b": {"b": "[chave]"}}}
+    assert c.redigir_valores(na_lista, frozenset(), frozenset({("a", "b")})) == {"a": [{"b": v}, {"b": v}]}      # lista nao entra no caminho
+    assert c.redigir_valores(entrada)["a"]["b"] == "[chave]"      # sem caminhos o comportamento anterior vale

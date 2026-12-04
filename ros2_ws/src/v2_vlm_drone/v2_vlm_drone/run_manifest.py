@@ -528,12 +528,11 @@ def _campo_amostragem(config: dict[str, Any], started: dict[str, Any]) -> dict[s
 
 def _campo_detector(config: dict[str, Any], started: dict[str, Any]) -> dict[str, Any]:
     """`config.detector` (ADITIVO, #114): o detector que a run usou (`detector_info.DETECTOR_CAMPOS`: pesos, `sha256`, imgsz, conf,
-    NMS, tiling, dispositivo, versoes, treino). O evento `started` do agente/baseline vence; sem ele vale o `config.detector` de um
-    manifest anterior (a reconstrucao preserva); sem nenhum dos dois (run anterior a #114, ou `vlm_only`, que nao usa detector)
-    o campo e `null`. O builder so repassa: a validade dos campos e do agregador (`--validar`)."""
-    d = started.get("detector")
-    if d is None:
-        d = config.get("detector")
+    NMS, tiling, dispositivo, versoes, treino). O evento `started` do agente/baseline vence, INCLUSIVE com `detector: null`
+    (`vlm_only`: o agente diz que nao ha detector, e um detector antigo nao o substitui; #117). So com a chave `detector`
+    AUSENTE de `started` (log truncado, run anterior a #114) vale o `config.detector` de um manifest anterior (a reconstrucao
+    preserva); sem nenhum dos dois o campo e `null`. O builder so repassa: a validade dos campos e do agregador (`--validar`)."""
+    d = started["detector"] if "detector" in started else config.get("detector")
     return {"detector": d if isinstance(d, dict) else None}
 
 

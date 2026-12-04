@@ -87,3 +87,36 @@ def test_roteiro_dataset_sobe_sobre_o_terreno_e_descarta_buraco_do_mapa():
     assert len(sem) == 4 + 5 and len(com) == 4 + 4               # o lateral foi descartado
     assert all(w[2] >= 6.0 + vg.FOLGA_TERRENO_M for w in com if 17.0 <= w[1] <= 27.0)   # sobre a colina, com folga
     assert min(w[2] for w in com if w[1] < 5.0) == 5.0           # no plano, a altura nominal (o giro a 5 m e o ponto a 9 m)
+
+
+# ---------------------------------------------------------------- treinar_detector: nunca apaga o --workdir (#117, achado 3 do Codex)
+def test_preparar_workdir_recusa_destino_ocupado_sem_apagar_e_aceita_novo_ou_vazio(tmp_path):
+    import treinar_detector as td
+
+    ocupado = tmp_path / "ocupado"
+    (ocupado / "images").mkdir(parents=True)
+    (ocupado / "indice.jsonl").write_text("conjunto de origem", encoding="utf-8")
+    with pytest.raises(SystemExit, match="RECUSADO.*nada foi apagado"):
+        td.preparar_workdir(ocupado)
+    assert (ocupado / "indice.jsonl").read_text(encoding="utf-8") == "conjunto de origem" and (ocupado / "images").is_dir()
+    arquivo = tmp_path / "arquivo"
+    arquivo.write_text("x", encoding="utf-8")
+    with pytest.raises(SystemExit, match="RECUSADO"):
+        td.preparar_workdir(arquivo)
+    vazio = tmp_path / "vazio"
+    vazio.mkdir()
+    assert td.preparar_workdir(vazio) == vazio
+    assert td.preparar_workdir(tmp_path / "novo" / "ds") == tmp_path / "novo" / "ds" and (tmp_path / "novo" / "ds").is_dir()
+
+
+def test_cli_do_treino_com_workdir_igual_ao_conjunto_de_origem_recusa_antes_de_tocar_em_nada(tmp_path, monkeypatch):
+    import treinar_detector as td
+
+    origem = tmp_path / "origem"
+    origem.mkdir()
+    (origem / "indice.jsonl").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["treinar_detector.py", "--conjunto-sintetico", str(origem), "--seeds-treino", "101",
+                                      "--seeds-val", "109", "--saida-pesos", "models/x.pt", "--workdir", str(origem)])
+    with pytest.raises(SystemExit, match="RECUSADO"):
+        td.main()
+    assert (origem / "indice.jsonl").read_text(encoding="utf-8") == "{}\n"

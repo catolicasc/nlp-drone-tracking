@@ -269,20 +269,27 @@ class VlmClient:
 
         return redigir_segredos(_TOKEN.sub(_por_prefixo, texto))
 
-    def redigir_valores(self, valor: Any, preservar: frozenset[str] = frozenset()) -> Any:
+    def redigir_valores(self, valor: Any, preservar: frozenset[str] = frozenset(),
+                        caminhos_preservados: frozenset[tuple[str, ...]] = frozenset()) -> Any:
         """Copia de `valor` (dict/list aninhados) com `redigir` so nos VALORES string; chaves (e portanto
         `event` e nomes de campo) ficam intactas, e o valor string de um campo em `preservar` (vocabulario fechado
-        local, `CAMPOS_VOCABULARIO_LOCAL`) tambem, em qualquer profundidade (#78)."""
-        if isinstance(valor, str):
-            return self.redigir(valor)
-        if isinstance(valor, dict):
-            return {
-                k: v if k in preservar and isinstance(v, str) else self.redigir_valores(v, preservar)
-                for k, v in valor.items()
-            }
-        if isinstance(valor, (list, tuple)):
-            return [self.redigir_valores(v, preservar) for v in valor]
-        return valor
+        local, `CAMPOS_VOCABULARIO_LOCAL`) tambem, em qualquer profundidade (#78). `caminhos_preservados` preserva so o
+        valor string no CAMINHO exato (tupla de chaves a partir de `valor`; listas nao entram no caminho), nunca pelo
+        nome da chave: `CAMINHOS_DETECTOR_LOCAL` (#117)."""
+
+        def _copia(v: Any, atual: tuple[str, ...]) -> Any:
+            if isinstance(v, str):
+                return self.redigir(v)
+            if isinstance(v, dict):
+                return {
+                    k: x if isinstance(x, str) and (k in preservar or (*atual, k) in caminhos_preservados) else _copia(x, (*atual, str(k)))
+                    for k, x in v.items()
+                }
+            if isinstance(v, (list, tuple)):
+                return [_copia(x, atual) for x in v]
+            return v
+
+        return _copia(valor, ())
 
     def ligar_prazo(self, prazo: PrazoMissao | None) -> None:
         """Liga (ou, com None, desliga) o prazo da missao que limita backoff e timeout das requisicoes."""
