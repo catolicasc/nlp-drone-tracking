@@ -64,9 +64,12 @@ class VlmFalso:
     assistant_message = staticmethod(lambda r: r["choices"][0]["message"])
     redigir = staticmethod(redigir_segredos)
 
-    def redigir_valores(self, valor, preservar=frozenset(), caminhos_preservados=frozenset()):
+    def redigir_valores(self, valor, preservar=frozenset(), caminhos_preservados=frozenset(), caminhos_digest=frozenset()):
         from v2_vlm_drone.vlm_client import VlmClient
-        return VlmClient.redigir_valores(self, valor, preservar, caminhos_preservados)
+        return VlmClient.redigir_valores(self, valor, preservar, caminhos_preservados, caminhos_digest)
+
+    def credencial_configurada(self, valor):
+        return False
 
     def stats(self):
         return {"vlm_calls": self.calls, "vlm_latencies_ms": list(self.latencies_ms), "vlm_calls_planning": self.calls,
@@ -405,6 +408,9 @@ class VlmFalsoComChaves(VlmFalso):
     def redigir(self, texto):
         return self._real.redigir(texto)
 
+    def credencial_configurada(self, valor):
+        return self._real.credencial_configurada(valor)
+
 
 def test_chave_igual_ao_nome_de_evento_nao_reescreve_event_e_o_manifest_continua_valido():
     vlm = VlmFalsoComChaves(["finished-demo"], [chamada("takeoff", z=3), chamada("complete_task", summary="ok finished-demo", success=True)])
@@ -659,7 +665,7 @@ def test_corpo_sha256_so_e_preservado_em_ready_e_started_e_so_neste_campo():
     """Mesma regra do detector (#117): a excecao e por CAMINHO. A chave configurada igual ao digest segue `[chave]` em qualquer outro lugar, e os
     demais campos do pool (`api_base`, `model`, `extra_body_chaves`) nao ganham excecao nenhuma."""
     digest = "0123456789abcdef" * 4
-    vlm = VlmFalsoComChaves([digest, "api-base-secreta-0123456789abcdefghij"], [])
+    vlm = VlmFalsoComChaves(["qx7-sem-relacao-com-o-digest-001", "api-base-secreta-0123456789abcdefghij"], [])   # o digest NAO e credencial (rodada 3)
     node = _no(vlm, ToolsFalsas())
     pool = [{"nome": "primary", "api_base": "api-base-secreta-0123456789abcdefghij", "model": "m", "chaves": 1, "model_corpo": "m",
              "extra_body_chaves": [digest], "corpo_sha256": digest}]
@@ -673,3 +679,98 @@ def test_corpo_sha256_so_e_preservado_em_ready_e_started_e_so_neste_campo():
     assert fim["vlm_pool"][0]["corpo_sha256"] == fim["corpo_sha256"] == fim["amostragem"]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
     r = json.loads(res["result"])
     assert r["vlm_pool"][0]["corpo_sha256"] == r["corpo_sha256"] == "[chave]"
+
+
+# ------------------------------------------------------------ #122 (rodada 3): a excecao do digest preserva SO um digest local valido
+class _VlmComCredencialIgualAoDigest(_VlmRealComPool):
+    """Cliente REAL cuja credencial (do primario) e IGUAL ao `corpo_sha256` que o proprio `describe()` calcula: o digest nao depende das
+    chaves (`corpo_fixo` so tem modelo, max_tokens e extra_body), entao o calculo previo vale para o cliente final."""
+
+    def __init__(self, roteiro):
+        digest_primario = _VlmRealComPool(["chave-provisoria-do-teste-001"], []).describe()[0]["corpo_sha256"]
+        super().__init__([digest_primario], roteiro)
+        self.digest_primario = digest_primario
+
+
+def test_credencial_igual_ao_digest_calculado_sai_chave_no_topico_no_log_e_no_manifest_e_o_outro_pool_segue_com_o_digest():
+    vlm = _VlmComCredencialIgualAoDigest([chamada("complete_task", summary="ok", success=True)])
+    descritos = {b["nome"]: b["corpo_sha256"] for b in vlm.describe()}
+    assert vlm.digest_primario == descritos["primary"] and descritos["primary"] != descritos["fallback_0"]   # a colisao e REAL, nao sintetica
+    node = _no(vlm, ToolsFalsas())
+    linhas = _logs(node)
+    node._run_task("procure pessoas")
+    started = node.eventos[0]
+    assert started["event"] == "started"
+    m = _manifest(node.eventos)
+    for onde, pool in (("topico started.vlm_pool", started["vlm_pool"]), ("topico started.amostragem.vlm_pool", started["amostragem"]["vlm_pool"]),
+                       ("manifest config.vlm_pool", m["config"]["vlm_pool"]),
+                       ("manifest config.amostragem.vlm_pool", m["config"]["amostragem"]["vlm_pool"])):
+        assert {b["nome"]: b["corpo_sha256"] for b in pool} == {"primary": "[chave]", "fallback_0": descritos["fallback_0"]}, onde
+    assert vlm.digest_primario not in json.dumps(node.eventos) and vlm.digest_primario not in "\n".join(linhas)
+    assert descritos["fallback_0"] in "\n".join(linhas)                          # o digest legitimo do outro backend segue no log
+
+
+def test_sem_colisao_o_digest_valido_continua_chegando_ao_topico_e_ao_log():
+    vlm = _VlmRealComPool(["chave-primaria-do-teste-001"], [chamada("complete_task", summary="ok", success=True)])
+    esperado = {b["nome"]: b["corpo_sha256"] for b in vlm.describe()}
+    node = _no(vlm, ToolsFalsas())
+    linhas = _logs(node)
+    node._run_task("procure pessoas")
+    assert {b["nome"]: b["corpo_sha256"] for b in node.eventos[0]["vlm_pool"]} == esperado
+    assert all(h in "\n".join(linhas) for h in esperado.values())
+
+
+def test_valor_que_nao_e_digest_local_valido_no_campo_corpo_sha256_sai_chave():
+    """Inserido DIRETO no campo (o que o Codex fez): so 64 hexadecimais minusculos passam; o resto vira `[chave]`, mesmo texto inofensivo."""
+    node = _no(VlmFalsoComChaves(["qx7-sem-relacao-001"], []), ToolsFalsas())
+    valido = "0123456789abcdef" * 4
+    casos = {"valido": (valido, valido), "63": (valido[:-1], "[chave]"), "65": (valido + "0", "[chave]"), "maiusculo": (valido.upper(), "[chave]"),
+             "nao_hex": ("g" * 64, "[chave]"), "texto_inofensivo": ("sem segredo aqui", "[chave]"), "vazio": ("", "[chave]"),
+             "com_espaco": (valido[:32] + " " + valido[33:], "[chave]"), "quebra_de_linha": (valido + "\n", "[chave]")}
+    for nome, (entrada, esperado) in casos.items():
+        node.eventos.clear()
+        node._publish_status({"event": "started", "vlm_pool": [{"nome": "primary", "corpo_sha256": entrada}],
+                              "amostragem": {"vlm_pool": [{"nome": "primary", "corpo_sha256": entrada}]}})
+        inicio = node.eventos[0]
+        assert inicio["vlm_pool"][0]["corpo_sha256"] == inicio["amostragem"]["vlm_pool"][0]["corpo_sha256"] == esperado, nome
+
+
+def test_credencial_configurada_que_contem_o_digest_tambem_sai_chave():
+    digest = "0123456789abcdef" * 4
+    node = _no(VlmFalsoComChaves(["prefixo-" + digest + "-sufixo"], []), ToolsFalsas())
+    node._publish_status({"event": "started", "vlm_pool": [{"nome": "primary", "corpo_sha256": digest}]})
+    assert node.eventos[0]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
+
+
+def test_api_base_model_model_corpo_e_extra_body_chaves_seguem_redigidos_e_o_digest_so_passa_em_ready_e_started():
+    """Nao regride a rodada 2: nada alem do digest ganhou excecao, e `finished`/`mission_stats`/`tool_result` redigem o digest."""
+    digest = "0123456789abcdef" * 4
+    seg = "segredo-longo-0123456789abcdefghijklmnop"
+    node = _no(VlmFalsoComChaves(["qx7-sem-relacao-001"], []), ToolsFalsas())
+    pool = [{"nome": "primary", "api_base": seg, "model": seg, "chaves": 1, "model_corpo": seg, "extra_body_chaves": [seg], "corpo_sha256": digest}]
+    for evento in ("ready", "started"):
+        node.eventos.clear()
+        node._publish_status({"event": evento, "vlm_pool": pool, "amostragem": {"vlm_pool": pool}})
+        for p in (node.eventos[0]["vlm_pool"], node.eventos[0]["amostragem"]["vlm_pool"]):
+            assert p[0]["corpo_sha256"] == digest, evento
+            assert (p[0]["api_base"], p[0]["model"], p[0]["model_corpo"], p[0]["extra_body_chaves"]) == ("[chave]", "[chave]", "[chave]", ["[chave]"]), evento
+    node.eventos.clear()
+    node._publish_status({"event": "finished", "vlm_pool": pool, "corpo_sha256": digest})
+    node._publish_status({"event": "mission_stats", "vlm_pool": pool, "corpo_sha256": digest})
+    node._publish_status({"event": "tool_result", "tool": "hover", "result": json.dumps({"vlm_pool": pool, "corpo_sha256": digest})})
+    fim, stats, res = node.eventos
+    assert fim["vlm_pool"][0]["corpo_sha256"] == fim["corpo_sha256"] == stats["vlm_pool"][0]["corpo_sha256"] == stats["corpo_sha256"] == "[chave]"
+    r = json.loads(res["result"])
+    assert r["vlm_pool"][0]["corpo_sha256"] == r["corpo_sha256"] == "[chave]"
+
+
+def test_remover_a_excecao_do_digest_faz_o_manifest_perder_o_corpo_sha256(monkeypatch):
+    """Controle do teste de ponta a ponta: sem `CAMINHOS_DIGEST_LOCAL` o digest sai `[chave]` (o teste da rodada 2 detecta a remocao)."""
+    from v2_vlm_drone import v2_vlm_agent_node as modulo
+    monkeypatch.setattr(modulo, "CAMINHOS_DIGEST_LOCAL", frozenset())
+    vlm = _VlmRealComPool(["chave-primaria-do-teste-001"], [chamada("complete_task", summary="ok", success=True)])
+    node = _no(vlm, ToolsFalsas())
+    node._run_task("procure pessoas")
+    m = _manifest(node.eventos)
+    assert {b["corpo_sha256"] for b in m["config"]["vlm_pool"]} == {"[chave]"}
+

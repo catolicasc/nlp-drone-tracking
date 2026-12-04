@@ -151,16 +151,17 @@ CAMINHOS_DETECTOR_LOCAL = frozenset({
     ("detector", "modelo"), ("detector", "pesos"), ("detector", "sha256"),
     ("detector", "treino", "dataset"), ("detector", "treino", "commit"),
 })
-# `corpo_sha256` de cada backend do pool do VLM (#122, rodada 2): sha256 (64 hex) do corpo fixo da requisicao, calculado localmente por
+# `corpo_sha256` de cada backend do pool do VLM (#122, rodadas 2 e 3): sha256 (64 hex) do corpo fixo da requisicao, calculado localmente por
 # `VlmClient.describe()` a partir de modelo, max_tokens e extra_body; um hash nao e segredo, mas tem a aparencia de chave e o redator o
 # trocava por `[chave]` (o manifest recebia `corpo_sha256="[chave]"`). Mesma regra do detector: por CAMINHO, so em `ready`/`started`, so este
 # campo. NAO abre `extra_body_chaves` (nomes de chave do extra_body) nem `api_base`/`model`/`model_corpo` (seguem redigidos). O pool aparece em
 # `started.vlm_pool` (-> `config.vlm_pool`) e em `started.amostragem.vlm_pool` (-> `config.amostragem.vlm_pool`); listas nao entram no caminho.
-CAMINHOS_VLM_POOL_LOCAL = frozenset({
+# DIFERENTE do detector, a excecao e CONDICIONAL ao VALOR (rodada 3): `VlmClient.redigir_valores(caminhos_digest=...)` so preserva um digest
+# local valido (exatamente 64 hexadecimais, `digest_local_valido`) que NAO seja uma credencial configurada; qualquer outro valor nesse campo
+# (string fora do formato, credencial igual ao digest) sai `[chave]`.
+CAMINHOS_DIGEST_LOCAL = frozenset({
     ("vlm_pool", "corpo_sha256"), ("amostragem", "vlm_pool", "corpo_sha256"),
 })
-# Todos os caminhos preservados em `EVENTOS_COM_DETECTOR` (o nome do conjunto de eventos vem da #117; vale para o pool tambem).
-CAMINHOS_LOCAIS_PRESERVADOS = CAMINHOS_DETECTOR_LOCAL | CAMINHOS_VLM_POOL_LOCAL
 
 # Valor publicado em `tool_result.tool` quando o VLM devolve um nome fora do vocabulario de `tool_defs`: o nome
 # original (texto do provedor, pode embutir uma chave) so existe na memoria local redigida (#78).

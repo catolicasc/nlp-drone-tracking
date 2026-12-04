@@ -368,8 +368,8 @@ def test_redator_de_segredos_preserva_o_sha256_e_a_proveniencia_do_detector():
     class _Redator:
         redigir = staticmethod(redigir_segredos)
 
-        def redigir_valores(self, valor, preservar=frozenset(), caminhos_preservados=frozenset()):
-            return VlmClient.redigir_valores(self, valor, preservar, caminhos_preservados)
+        def redigir_valores(self, valor, preservar=frozenset(), caminhos_preservados=frozenset(), caminhos_digest=frozenset()):
+            return VlmClient.redigir_valores(self, valor, preservar, caminhos_preservados, caminhos_digest)
 
     longo = "yolov8s_sar_heridal_ft_seed101_v2_final"
     det = detector_exemplo("a" * 64, modelo=longo, pesos=f"models/{longo}.pt",

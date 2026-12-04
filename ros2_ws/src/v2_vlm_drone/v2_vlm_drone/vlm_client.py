@@ -238,6 +238,14 @@ def corpo_fixo(backend: VlmBackend) -> dict[str, Any]:
     return body
 
 
+_DIGEST_LOCAL = re.compile(r"[0-9a-f]{64}", re.ASCII)
+
+
+def digest_local_valido(valor: str) -> bool:
+    """Formato do digest que `hash_corpo_fixo` produz: EXATAMENTE 64 caracteres hexadecimais minusculos (sha256)."""
+    return _DIGEST_LOCAL.fullmatch(valor) is not None
+
+
 def hash_corpo_fixo(backend: VlmBackend) -> str:
     """sha256 do JSON canonico (chaves ordenadas, sem espacos) de `corpo_fixo`: muda se modelo, max_tokens ou extra_body mudarem."""
     canonico = json.dumps(corpo_fixo(backend), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -328,20 +336,35 @@ class VlmClient:
 
         return redigir_segredos(_TOKEN.sub(_por_prefixo, texto))
 
+    def credencial_configurada(self, valor: str) -> bool:
+        """`valor` e (ou contem inteira) uma chave de API configurada em algum backend do pool? Comparacao exata/por contido, sem
+        heuristica de aparencia: e o que impede um digest local de ser, na verdade, uma credencial (#122, rodada 3)."""
+        return any(k and (valor == k or valor in k) for b in self._backends for k in b.api_keys)
+
     def redigir_valores(self, valor: Any, preservar: frozenset[str] = frozenset(),
-                        caminhos_preservados: frozenset[tuple[str, ...]] = frozenset()) -> Any:
+                        caminhos_preservados: frozenset[tuple[str, ...]] = frozenset(),
+                        caminhos_digest: frozenset[tuple[str, ...]] = frozenset()) -> Any:
         """Copia de `valor` (dict/list aninhados) com `redigir` so nos VALORES string; chaves (e portanto
         `event` e nomes de campo) ficam intactas, e o valor string de um campo em `preservar` (vocabulario fechado
         local, `CAMPOS_VOCABULARIO_LOCAL`) tambem, em qualquer profundidade (#78). `caminhos_preservados` preserva so o
         valor string no CAMINHO exato (tupla de chaves a partir de `valor`; listas nao entram no caminho), nunca pelo
-        nome da chave: `CAMINHOS_DETECTOR_LOCAL` (#117)."""
+        nome da chave: `CAMINHOS_DETECTOR_LOCAL` (#117). `caminhos_digest` (#122, rodada 3) e a excecao ESTREITA do digest local:
+        no caminho exato o valor so sai intacto se for um digest valido (`digest_local_valido`: 64 hexadecimais) E nao for uma
+        credencial configurada; qualquer outra coisa nesse campo (string fora do formato, credencial igual ao digest, nao string)
+        vira `[chave]`."""
+
+        def _digest(x: Any, atual: tuple[str, ...]) -> Any:
+            if isinstance(x, str):
+                return x if digest_local_valido(x) and not self.credencial_configurada(x) else SEGREDO_REDIGIDO
+            return _copia(x, atual)      # dict/lista/escalar no campo do digest: so a redacao comum dos strings internos
 
         def _copia(v: Any, atual: tuple[str, ...]) -> Any:
             if isinstance(v, str):
                 return self.redigir(v)
             if isinstance(v, dict):
                 return {
-                    k: x if isinstance(x, str) and (k in preservar or (*atual, k) in caminhos_preservados) else _copia(x, (*atual, str(k)))
+                    k: (_digest(x, (*atual, str(k))) if (*atual, k) in caminhos_digest else
+                        x if isinstance(x, str) and (k in preservar or (*atual, k) in caminhos_preservados) else _copia(x, (*atual, str(k))))
                     for k, x in v.items()
                 }
             if isinstance(v, (list, tuple)):

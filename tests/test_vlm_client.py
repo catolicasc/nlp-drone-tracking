@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM  # noqa: E402
 from v2_vlm_drone.vlm_client import (  # noqa: E402
     DESFECHO_TIMEOUT, DESFECHO_URL_ERROR, PrazoMissaoExcedido, VlmRequisicaoError, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
-    DESFECHO_COTA, eh_desfecho_indisponivel, eh_desfecho_infra, redigir_segredos, corpo_fixo, hash_corpo_fixo, validar_extra_body,
+    DESFECHO_COTA, eh_desfecho_indisponivel, eh_desfecho_infra, redigir_segredos, corpo_fixo, hash_corpo_fixo, digest_local_valido, validar_extra_body,
 )
 
 OK_BODY = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
@@ -911,6 +911,27 @@ def test_redigir_valores_preserva_por_caminho_e_nao_por_nome_de_chave():
     assert saida == {"a": {"b": v, "c": "[chave]"}, "b": "[chave]", "lista": [{"a": {"b": "[chave]"}}], "a2": {"b": {"b": "[chave]"}}}
     assert c.redigir_valores(na_lista, frozenset(), frozenset({("a", "b")})) == {"a": [{"b": v}, {"b": v}]}      # lista nao entra no caminho
     assert c.redigir_valores(entrada)["a"]["b"] == "[chave]"      # sem caminhos o comportamento anterior vale
+
+
+def test_redigir_valores_caminhos_digest_so_preserva_digest_valido_que_nao_e_credencial():
+    """#122 (rodada 3): a excecao do digest e CONDICIONAL ao valor: 64 hex minusculos E nao credencial configurada; o resto e `[chave]`."""
+    digest = hash_corpo_fixo(VlmBackend(nome="primary", api_base="http://x/v1", api_keys=("k",), model="m"))
+    assert len(digest) == 64 and digest_local_valido(digest)
+    caminhos = frozenset({("pool", "corpo_sha256")})
+    c = VlmClient(VlmConfig(api_base="http://x/v1", api_key="chave-qualquer-0001", model="m"))
+    assert c.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": digest}}
+    # o mesmo digest fora do caminho continua redigido (a excecao nao e por nome de chave)
+    assert c.redigir_valores({"outro": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos) == {"outro": {"corpo_sha256": "[chave]"}}
+    for ruim in (digest[:-1], digest + "0", digest.upper(), "z" * 64, "texto inofensivo", "", digest + "\n"):
+        assert c.redigir_valores({"pool": {"corpo_sha256": ruim}}, frozenset(), frozenset(), caminhos)["pool"]["corpo_sha256"] == "[chave]", repr(ruim)
+    # colisao: credencial configurada igual ao digest (ou que o contem) -> `[chave]`
+    for chave in (digest, "pre-" + digest + "-pos"):
+        igual = VlmClient(VlmConfig(api_base="http://x/v1", api_key="chave-primaria-0001", model="m", api_keys_extra=(chave,)))
+        assert igual.credencial_configurada(digest) is True
+        assert igual.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": "[chave]"}}
+    assert c.credencial_configurada(digest) is False
+    # nao string no campo: so a redacao comum dos strings internos
+    assert c.redigir_valores({"pool": {"corpo_sha256": {"x": digest}}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": {"x": "[chave]"}}}
 
 
 # ---------------------------------------------------------------- LVLM_EXTRA_BODY nao sobrescreve o modelo (#122)

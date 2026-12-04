@@ -20,7 +20,7 @@ from .memory import V2Memory
 from .ros_tools import V2RosTools
 from .tool_defs import SCAN_STEP_DEG_PADRAO, SETTLE_SEC_PADRAO, json_tool_protocol_prompt, system_prompt, tool_schemas
 from .status_events import (
-    CAMINHOS_LOCAIS_PRESERVADOS, CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, EVENTOS_COM_DETECTOR, TOOL_DESCONHECIDA,
+    CAMINHOS_DETECTOR_LOCAL, CAMINHOS_DIGEST_LOCAL, CAMPOS_IDENTIFICACAO, CAMPOS_VOCABULARIO_LOCAL, ERRO_TIPO_INFRA_VLM, EVENTOS_COM_DETECTOR, TOOL_DESCONHECIDA,
     json_sem_campos_so_gravador,
 )
 from .vlm_client import PrazoMissaoExcedido, VlmClient, VlmClientError, VlmEncerraMissao, VlmIndisponivelError, VlmRequisicaoError
@@ -122,14 +122,16 @@ class V2VlmAgentNode(Node):
         saida: dict[str, Any] = {}
         # o bloco `detector` (sha256, commit, nome longo...) e o `corpo_sha256` do pool do VLM so sao preservados em `ready`/`started`,
         # por caminho (#117, #122)
-        caminhos = CAMINHOS_LOCAIS_PRESERVADOS if payload.get("event") in EVENTOS_COM_DETECTOR else frozenset()
+        local = payload.get("event") in EVENTOS_COM_DETECTOR
+        caminhos = CAMINHOS_DETECTOR_LOCAL if local else frozenset()
+        digests = CAMINHOS_DIGEST_LOCAL if local else frozenset()      # so um digest valido e que nao seja credencial (#122, rodada 3)
         for campo, valor in payload.items():
             if campo in CAMPOS_IDENTIFICACAO:
                 saida[campo] = valor
             elif campo == "result" and payload.get("event") == "tool_result" and isinstance(valor, str):
                 saida[campo] = self._redigir_resultado_json(valor)
             else:
-                saida[campo] = self._vlm.redigir_valores({campo: valor}, CAMPOS_VOCABULARIO_LOCAL, caminhos)[campo]
+                saida[campo] = self._vlm.redigir_valores({campo: valor}, CAMPOS_VOCABULARIO_LOCAL, caminhos, digests)[campo]
         return saida
 
     def _redigir_resultado_json(self, texto: str) -> str:
