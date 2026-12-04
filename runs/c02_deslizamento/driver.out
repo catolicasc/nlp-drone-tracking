@@ -1,50 +1,54 @@
-2026-12-04T09:31:07 === campanha c02_deslizamento | seeds: 1 2 3 4 5 6 7 8 9 10 11 12  | condicoes: hibrido,yolo_only,vlm_only,varredura_fixa | retomar=1 dry=0 | parar_apos_infra=2
-2026-12-04T09:31:07 ambiente: export YOLO_MODEL='models/c02_yolov8s_person.pt'; export YOLO_IMGSZ='960'; export YOLO_CONF='0.5'; export YOLO_DEVICE='cpu'; export YOLO_TILING=''; export YOLO_CONFIRM_VLM='true'; export MAVROS_USE_SIM_TIME='true'; export LVLM_MODEL='gemini-2.5-flash'; export LVLM_API_BASE='https://generativelanguage.googleapis.com/v1beta/openai'; export OPENAI_MODEL='glm-4.6v'; export OPENAI_API_BASE='https://api.z.ai/api/paas/v4'; export LVLM_FALLBACKS='';  | perfil=c02 | yolo_conf_min=0.5 | timeout_missao=1800s
-2026-12-04T09:31:07 seed 1 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 1 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 1 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 1 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 2 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 2 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 2 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 2 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 3 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 3 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 3 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:07 seed 3 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 4 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 4 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 4 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 4 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 5 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 5 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 5 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 5 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 6 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 6 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 6 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 6 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 7 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 7 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:08 seed 7 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 7 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 8 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 8 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 8 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 8 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 9 hibrido: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 9 yolo_only: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 9 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 9 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 10 varredura_fixa: ja tem run valida, pulando
-2026-12-04T09:31:09 seed 10 vlm_only: ja tem run valida, pulando
-2026-12-04T09:31:09 --- seed 10: ordem  yolo_only hibrido
-2026-12-04T10:02:50 seed 10 yolo_only: SEM RUN FECHADO (ver /tmp/campanha_*.log no WSL)
-2026-12-04T10:05:17 seed 10 hibrido: run_066_10 | valida=False sucesso=False termino=erro passos=1 ttd=None fp=0
-2026-12-04T10:05:18 seed 11 varredura_fixa: ja tem run valida, pulando
-2026-12-04T10:05:18 --- seed 11: ordem  hibrido yolo_only vlm_only
-2026-12-04T10:05:50 ERRO: Isaac nao ficou pronto (seed 11): processo do Isaac terminou antes do marcador de pronto (codigo 0); ultima linha: [29.621s] Simulation App Shutting Down; ver /c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/c02_deslizamento/logs/isaac_seed11.log
-2026-12-04T10:05:52 seed 12 varredura_fixa: ja tem run valida, pulando
-2026-12-04T10:05:52 --- seed 12: ordem  hibrido vlm_only yolo_only
-2026-12-04T10:06:24 ERRO: Isaac nao ficou pronto (seed 12): processo do Isaac terminou antes do marcador de pronto (codigo 0); ultima linha: [29.489s] Simulation App Shutting Down; ver /c/projs/msc/npl-drone-mestrado/npl-drone-tracking/runs/c02_deslizamento/logs/isaac_seed12.log
-2026-12-04T10:06:25 === fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c02_deslizamento --validar --protocolo c02
+2026-12-04T15:32:18 === campanha c02_deslizamento | seeds: 1 2 3 4 5 6 7 8 9 10 11 12  | condicoes: hibrido,yolo_only,vlm_only,varredura_fixa | retomar=1 dry=0 | parar_apos_infra=2
+2026-12-04T15:32:18 ambiente: export YOLO_MODEL='models/c02_yolov8s_person.pt'; export YOLO_IMGSZ='960'; export YOLO_CONF='0.5'; export YOLO_DEVICE='cpu'; export YOLO_TILING=''; export YOLO_CONFIRM_VLM='true'; export MAVROS_USE_SIM_TIME='true'; export LVLM_MODEL='gemini-2.5-flash'; export LVLM_API_BASE='https://generativelanguage.googleapis.com/v1beta/openai'; export OPENAI_MODEL='glm-4.6v'; export OPENAI_API_BASE='https://api.z.ai/api/paas/v4'; export LVLM_FALLBACKS='';  | perfil=c02 | yolo_conf_min=0.5 | timeout_missao=1800s
+2026-12-04T15:32:18 seed 1 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:18 seed 1 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:18 seed 1 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:18 seed 1 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 2 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 2 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 2 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 2 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 3 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 3 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 3 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 3 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 4 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 4 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 4 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 4 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 5 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 5 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 5 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:19 seed 5 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 6 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 6 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 6 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 6 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 7 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 7 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 7 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 7 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 8 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 8 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 8 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 8 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 9 hibrido: ja tem run valida, pulando
+2026-12-04T15:32:20 seed 9 yolo_only: ja tem run valida, pulando
+2026-12-04T15:32:21 seed 9 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:21 seed 9 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:21 seed 10 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:32:21 seed 10 vlm_only: ja tem run valida, pulando
+2026-12-04T15:32:21 --- seed 10: ordem  yolo_only hibrido
+2026-12-04T15:35:55 seed 10 yolo_only: run_067_10 | valida=True sucesso=True termino=complete_task passos=5 ttd=20.42 fp=0
+2026-12-04T15:37:38 seed 10 hibrido: run_068_10 | valida=True sucesso=True termino=complete_task passos=5 ttd=25.02 fp=0
+2026-12-04T15:37:39 seed 11 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:37:39 --- seed 11: ordem  hibrido yolo_only vlm_only
+2026-12-04T15:40:24 seed 11 hibrido: run_069_11 | valida=True sucesso=True termino=complete_task passos=5 ttd=24.45 fp=0
+2026-12-04T15:41:55 seed 11 yolo_only: run_070_11 | valida=True sucesso=False termino=complete_task passos=5 ttd=10.94 fp=1
+2026-12-04T15:43:47 seed 11 vlm_only: run_071_11 | valida=True sucesso=True termino=complete_task passos=5 ttd=17.63 fp=0
+2026-12-04T15:43:48 seed 12 varredura_fixa: ja tem run valida, pulando
+2026-12-04T15:43:48 --- seed 12: ordem  hibrido vlm_only yolo_only
+2026-12-04T15:46:33 seed 12 hibrido: run_072_12 | valida=True sucesso=True termino=complete_task passos=5 ttd=28.03 fp=0
+2026-12-04T15:52:28 seed 12 vlm_only: run_073_12 | valida=True sucesso=False termino=complete_task passos=7 ttd=156.77 fp=1
+2026-12-04T15:54:08 seed 12 yolo_only: run_074_12 | valida=True sucesso=False termino=complete_task passos=5 ttd=18.46 fp=1
+2026-12-04T15:54:09 === fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c02_deslizamento --validar --protocolo c02
