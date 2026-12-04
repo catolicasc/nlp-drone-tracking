@@ -235,8 +235,8 @@ VLM_PRIMARIO = "gemini-2.5-flash"                                    # protocolo
 VLM_FALLBACK = "glm-4.6v"                                            # fallback declarado desde a EMENDA 1 (#124; antes: gpt-5-mini)
 VLM_BASE_PRIMARIO = "https://generativelanguage.googleapis.com/v1beta/openai"
 VLM_BASE_FALLBACK = "https://api.z.ai/api/paas/v4"                       # Z.ai, API OpenAI-compativel
-VARIAVEIS_VLM = ("LVLM_MODEL", "LVLM_API_BASE", "OPENAI_MODEL", "OPENAI_API_BASE", "LVLM_FALLBACKS", "LVLM_API_KEY", "LVLM_API_KEYS_EXTRA",
-                 "OPENAI_API_KEY", "MINHA_CHAVE_RESERVA")
+VARIAVEIS_VLM = ("LVLM_MODEL", "LVLM_API_BASE", "OPENAI_MODEL", "OPENAI_API_BASE", "LVLM_FALLBACKS", "LVLM_EXTRA_BODY", "LVLM_API_KEY",
+                 "LVLM_API_KEYS_EXTRA", "OPENAI_API_KEY", "MINHA_CHAVE_RESERVA")
 # Um `.env` de maquina que troca o primario, o fallback e a URL, e traz um fallback em JSON com outro modelo. Chaves SINTETICAS.
 DOTENV_VLM_HOSTIL = (
     "LVLM_MODEL=gpt-4o-mini\n"
@@ -272,15 +272,42 @@ def test_ambiente_da_c02_fixa_so_modelos_e_urls_do_vlm_sem_segredo():
     assert _par("LVLM_API_BASE") == VLM_BASE_PRIMARIO and _par("OPENAI_API_BASE") == VLM_BASE_FALLBACK
     texto = (C02 / "ambiente.env").read_text(encoding="utf-8")
     assert re.search(r"^LVLM_FALLBACKS=$", texto, re.M), "o fallback em JSON tem de estar explicitamente desligado (export vazio)"
+    assert re.search(r"^LVLM_EXTRA_BODY=$", texto, re.M), "o JSON extra do corpo tem de estar explicitamente desligado (export vazio; errata 7, #122)"
+    assert _par("LVLM_EXTRA_BODY") == ""
+    allow = _bash(f'source "{LIB.as_posix()}"; echo "$AMBIENTE_CAMPANHA_CHAVES_WSL"').stdout.split()
+    assert "LVLM_EXTRA_BODY" in allow, "sem a chave na allowlist o export vazio nao chegaria ao WSL"
     ativas = [linha for linha in texto.splitlines() if linha and not linha.startswith("#")]
-    assert not [linha for linha in ativas if re.match(r"^\w*(KEY|KEYS|EXTRA|TOKEN|SECRET)\w*=", linha)], "chave de API em arquivo versionado"
+    assert not [linha for linha in ativas if re.match(r"^\w*(KEY|KEYS|TOKEN|SECRET)\w*=", linha)], "chave de API em arquivo versionado"
+
+
+# `.env` que tenta trocar o modelo do CORPO por LVLM_EXTRA_BODY (errata 7, #122). Chave SINTETICA.
+DOTENV_EXTRA_BODY_HOSTIL = (
+    "LVLM_API_KEY=chave-sintetica\n"
+    'LVLM_EXTRA_BODY=\'{"model": "gpt-4o", "temperature": 0}\'\n'
+)
+
+
+def test_dotenv_com_lvlm_extra_body_hostil_nao_vale_com_o_ambiente_env_da_c02_122(tmp_path, monkeypatch):
+    """O `LVLM_EXTRA_BODY=` vazio do `ambiente.env` (exportado antes do `.env`) vence o JSON do `.env`: o corpo da requisicao sai so
+    com o modelo do protocolo e o manifest (`describe`) registra o mesmo modelo, sem `extra_body`."""
+    c = _vlm_do_ambiente(tmp_path, monkeypatch, DOTENV_EXTRA_BODY_HOSTIL)
+    assert c.config.extra_body is None
+    d = c.describe()[0]
+    assert d["model"] == d["model_corpo"] == VLM_PRIMARIO and d["extra_body_chaves"] == []
+
+
+def test_sem_o_ambiente_env_o_extra_body_hostil_e_recusado_com_erro_explicito_122(tmp_path, monkeypatch):
+    """Contraprova: sem o arquivo congelado, o `.env` chegaria ao cliente; a recusa de `model` no `extra_body` e a 2a barreira."""
+    with pytest.raises(Exception, match="LVLM_EXTRA_BODY nao pode conter a chave 'model'"):
+        _vlm_do_ambiente(tmp_path, monkeypatch, DOTENV_EXTRA_BODY_HOSTIL, com_ambiente_env=False)
 
 
 def test_cliente_efetivo_usa_o_vlm_do_protocolo_mesmo_com_dotenv_hostil(tmp_path, monkeypatch):
     c = _vlm_do_ambiente(tmp_path, monkeypatch, DOTENV_VLM_HOSTIL)
-    assert c.describe() == [
-        {"nome": "primary", "api_base": VLM_BASE_PRIMARIO, "model": VLM_PRIMARIO, "chaves": 1},
-        {"nome": "fallback_0", "api_base": VLM_BASE_FALLBACK, "model": VLM_FALLBACK, "chaves": 1},
+    d = c.describe()
+    assert [{k: x[k] for k in ("nome", "api_base", "model", "chaves", "model_corpo", "extra_body_chaves")} for x in d] == [
+        {"nome": "primary", "api_base": VLM_BASE_PRIMARIO, "model": VLM_PRIMARIO, "chaves": 1, "model_corpo": VLM_PRIMARIO, "extra_body_chaves": []},
+        {"nome": "fallback_0", "api_base": VLM_BASE_FALLBACK, "model": VLM_FALLBACK, "chaves": 1, "model_corpo": VLM_FALLBACK, "extra_body_chaves": []},
     ]
     assert c.model == VLM_PRIMARIO
     # as chaves vieram do `.env` (o arquivo versionado nao as tem): sao as sinteticas do .env hostil

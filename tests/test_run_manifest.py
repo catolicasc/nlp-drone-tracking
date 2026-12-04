@@ -465,6 +465,25 @@ def test_manifest_marca_backend_trocado_e_nao_vaza_chaves():
     assert sem_stats["backend_trocado"] is None and sem_stats["trocas_chave"] is None  # ausente != falso
 
 
+def test_manifest_registra_o_modelo_efetivo_do_corpo_e_o_hash_do_corpo_por_backend_122():
+    """#122: `config.vlm_pool` (do `started`) carrega `model_corpo`, `extra_body_chaves` e `corpo_sha256`, e `vlm.modelos_usados` e o modelo
+    enviado no corpo: a conformidade com o protocolo se verifica pelo artefato, nao pela configuracao."""
+    ev = eventos_sucesso()
+    pool = [{"nome": "primary", "api_base": "https://g/v1", "model": "gemini-2.5-flash", "chaves": 1,
+             "model_corpo": "gemini-2.5-flash", "extra_body_chaves": [], "corpo_sha256": "a" * 64},
+            {"nome": "fallback_0", "api_base": "https://z/v1", "model": "glm-4.6v", "chaves": 1,
+             "model_corpo": "glm-4.6v", "extra_body_chaves": [], "corpo_sha256": "b" * 64}]
+    ev[0]["vlm_pool"] = pool
+    ev[-2].update(vlm_modelos_usados=["gemini-2.5-flash"])
+    m = _build(ev)
+    assert m["config"]["vlm_pool"] == pool
+    assert m["vlm"]["modelos_usados"] == ["gemini-2.5-flash"] and m["vlm"]["backend_trocado"] is False
+    # uma run antiga (sem os campos novos) continua a ser lida: os campos sao aditivos
+    ev_antigo = eventos_sucesso()
+    ev_antigo[0]["vlm_pool"] = [{"nome": "primary", "api_base": "https://g/v1", "model": "m", "chaves": 1}]
+    assert "model_corpo" not in _build(ev_antigo)["config"]["vlm_pool"][0]
+
+
 # ------------------------------------------------------------------- #47 achado 3: alvos e fallback em B
 def test_b_degradado_com_confirmacao_perto_do_substituto_nao_da_sucesso():
     """Caso do revisor: GT aceito pelo leitor, confirmacao perto do substituto e longe da vitima = sucesso falso."""

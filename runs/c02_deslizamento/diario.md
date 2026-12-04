@@ -105,3 +105,20 @@ Chamada de ferramenta com `tools` e `tool_choice=auto` em `glm-4.6v`: `finish_re
 **`vlm_client.py`.** Nenhuma mudança de código: o caminho `OPENAI_*` serve (corpo com `image_url` em data URI, `max_tokens` só se configurado, `choices[0].message`, 429/401 rotacionam, 400 sobe). Dois testes novos com double (resposta no formato Z.ai com imagem; 429 por saldo em todo o pool vira `VlmIndisponivelError` `http_429`). O manifest registra `vlm_pool[fallback_0]` com `model=glm-4.6v` e `api_base=https://api.z.ai/api/paas/v4` (`describe()`); `config.vlm_model` segue o primário.
 
 **Arquivos.** `ambiente.env` (`OPENAI_MODEL`, `OPENAI_API_BASE`), `protocolo.md` (§0 "Modelo VLM", linha **Emenda 1** na tabela, "Fora do plano"), `docs/reproducao_c02.md`, `docs/gravacao_runs.md`, testes; agregador no repo pai (`FALLBACK_C02`, `FALLBACK_C02_ANTERIOR`, `EMENDA1_VIGENCIA`).
+
+## Verificação pós-campanha do validador estrito nos 48 manifests válidos e errata 7 (#122, 2026-12-04)
+
+Campanha concluída (tracking `1093954`: 48 missões válidas, 12 por condição). Comando: `python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/c02_deslizamento --validar --protocolo c02`, rodado **antes** e **depois** da errata 7 (validador com a regra nova de fallback sem `backend_trocado` e a conferência de `model_corpo`/`extra_body_chaves`).
+
+| | antes da errata 7 | depois da errata 7 |
+| --- | --- | --- |
+| manifests lidos | 74 (48 `valida=true` + 26 `valida=false` por infra) | 74 |
+| problemas | 0 | 0 |
+| avisos | 26 (cada uma das inválidas por infra: `http_429` ×23, `url_error` ×3; não reprovam) | 26 (idênticos) |
+| saída completa | referência | **idêntica byte a byte** |
+| veredito | `validacao: OK` (código de saída 0) | `validacao: OK` (código de saída 0) |
+
+Conferência direta dos 48 válidos com `validar_protocolo_c02(j, "c02")` (a parte de protocolo do validador estrito): `hibrido` 12, `vlm_only` 12, `yolo_only` 12, `varredura_fixa` 12 = 48; **0 problemas, 0 avisos**. Nos 48, `vlm.modelos_usados` é `["gemini-2.5-flash"]` (`hibrido`, `vlm_only` e `yolo_only`, que ainda planeja por texto: 36) ou vazio (`varredura_fixa`) e `vlm.backend_trocado=false`: **nenhuma run usou o fallback** (todas respondidas pelo primário do protocolo). Nenhum `manifest.json` foi alterado.
+
+**Limite declarado:** os manifests desta campanha são anteriores à errata 7 e não trazem `model_corpo`, `extra_body_chaves` nem `corpo_sha256`; para os 48, o que o artefato prova é `modelos_usados` (modelo registrado por tentativa), e a ausência de `LVLM_EXTRA_BODY` foi conferida no `.env` ativo e nos processos pelo Codex (rodada 4 da #116). A partir da errata 7 o artefato carrega o corpo efetivo.
+

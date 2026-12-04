@@ -25,6 +25,7 @@ Pool de chaves (issue #38): chaves gratuitas esgotam a cota no meio de uma campa
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import logging
@@ -40,6 +41,7 @@ from typing import Any, Callable, Protocol
 log = logging.getLogger(__name__)
 
 PRIMARY = "primary"
+CAMPO_MODELO = "model"  # chave do corpo da requisicao que o `extra_body` nao pode sobrescrever (#122)
 # Codigos HTTP que indicam chave/cota (rotacionam); os demais erros sobem sem trocar de chave.
 HTTP_ROTACIONA = (429, 401)
 # Desfechos de INFRAESTRUTURA (issue #62): 5xx do provedor, timeout de rede e erro de conexao.
@@ -206,6 +208,41 @@ def _split_keys(valor: str | None) -> list[str]:
     return out
 
 
+def validar_extra_body(extra: Any, origem: str) -> dict[str, Any] | None:
+    """`extra_body` (JSON mesclado em cada requisicao) NUNCA pode trazer `model` (#122).
+
+    O modelo enviado ao endpoint e `backend.model` (o que o manifest e o protocolo registram). Um `model` no `extra_body`
+    sobrescreveria o do corpo e o manifest continuaria afirmando o modelo configurado: recusa explicita, nao descarte em
+    silencio. `None`/vazio = sem extra_body; qualquer coisa que nao seja objeto JSON tambem e recusada.
+    """
+    if extra is None:
+        return None
+    if not isinstance(extra, dict):
+        raise VlmClientError(f"{origem} deve ser um objeto JSON (veio {type(extra).__name__})")
+    if CAMPO_MODELO in extra:
+        raise VlmClientError(
+            f"{origem} nao pode conter a chave {CAMPO_MODELO!r}: sobrescreveria o modelo enviado ao endpoint sem que o manifest "
+            f"o registrasse (o modelo vem de LVLM_MODEL/OPENAI_MODEL/LVLM_FALLBACKS[].model)")
+    return extra
+
+
+def corpo_fixo(backend: VlmBackend) -> dict[str, Any]:
+    """Parte do corpo da requisicao que NAO depende da chamada (sem `messages`, `tools` e `temperature`): `model`, `max_tokens`
+    e o `extra_body`. E o que `describe()` fotografa para o manifest (modelo efetivo e hash), na MESMA montagem de `_corpo`."""
+    body: dict[str, Any] = {CAMPO_MODELO: backend.model}
+    if backend.max_tokens:
+        body["max_tokens"] = backend.max_tokens
+    if backend.extra_body:
+        body.update(backend.extra_body)
+    return body
+
+
+def hash_corpo_fixo(backend: VlmBackend) -> str:
+    """sha256 do JSON canonico (chaves ordenadas, sem espacos) de `corpo_fixo`: muda se modelo, max_tokens ou extra_body mudarem."""
+    canonico = json.dumps(corpo_fixo(backend), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
+
+
 class VlmClient:
     def __init__(
         self,
@@ -230,6 +267,8 @@ class VlmClient:
             extra_body=config.extra_body,
         )
         self._backends: list[VlmBackend] = [primario, *config.fallbacks]
+        for b in self._backends:  # #122: vale tambem para quem monta VlmConfig/VlmBackend sem passar por from_env
+            validar_extra_body(b.extra_body, f"extra_body do backend {b.nome!r}")
         self._sticky: dict[int, int] = {}  # backend -> indice da chave que funcionou por ultimo
         self._quarentena: dict[tuple[int, int], float] = {}  # (backend, chave) -> libera em (clock)
         self._quarentena_http: dict[tuple[int, int], int] = {}  # (backend, chave) -> HTTP que a pos em quarentena (#123)
@@ -248,11 +287,12 @@ class VlmClient:
         self.attempts: list[dict[str, Any]] = []  # {"kind","outcome","ms","backend","key","model"}
         self.eventos_pool: list[dict[str, Any]] = []
 
-    def _registrar(self, kind: str, outcome: str, ms: float, backend: VlmBackend, key: int) -> None:
+    def _registrar(self, kind: str, outcome: str, ms: float, backend: VlmBackend, key: int, model: str) -> None:
+        """`model` e o do CORPO da requisicao enviada (#122), nao o configurado: `modelos_usados` do manifest reflete o que foi ao endpoint."""
         self.calls += 1
         self.latencies_ms.append(ms)
         self.attempts.append(
-            {"kind": kind, "outcome": outcome, "ms": ms, "backend": backend.nome, "key": key, "model": backend.model}
+            {"kind": kind, "outcome": outcome, "ms": ms, "backend": backend.nome, "key": key, "model": model}
         )
 
     def _emitir(self, tipo: str, **campos: Any) -> None:
@@ -328,9 +368,16 @@ class VlmClient:
         self._checar_prazo()
 
     def describe(self) -> list[dict[str, Any]]:
-        """Pool configurado, sem chaves: o que o `started` registra para auditoria."""
+        """Pool configurado, sem chaves: o que o `started` registra para auditoria.
+
+        #122: alem do modelo CONFIGURADO (`model`), registra o do CORPO que a requisicao leva (`model_corpo`, de `_corpo`), as
+        chaves do `extra_body` (`extra_body_chaves`, nunca valores) e o `corpo_sha256` de `corpo_fixo`: a conformidade com o
+        protocolo se verifica pelo artefato, nao pela configuracao.
+        """
         return [
-            {"nome": b.nome, "api_base": b.api_base, "model": b.model, "chaves": len(b.api_keys)}
+            {"nome": b.nome, "api_base": b.api_base, "model": b.model, "chaves": len(b.api_keys),
+             "model_corpo": self._corpo(b, [], None, 0.0)[CAMPO_MODELO],
+             "extra_body_chaves": sorted(b.extra_body or {}), "corpo_sha256": hash_corpo_fixo(b)}
             for b in self._backends
         ]
 
@@ -404,6 +451,7 @@ class VlmClient:
             extra_body = json.loads(extra_env) if extra_env else None
         except json.JSONDecodeError as exc:
             raise VlmClientError(f"LVLM_EXTRA_BODY não é JSON válido: {exc}") from exc
+        extra_body = validar_extra_body(extra_body, "LVLM_EXTRA_BODY")  # #122: recusa `model`
 
         fallbacks = cls._fallbacks_do_env(
             primario_base=api_base.rstrip("/"), primario_chaves=chaves, tem_lvlm_key=bool(principal), timeout=timeout,
@@ -448,7 +496,9 @@ class VlmClient:
                     api_keys=tuple(chaves), model=str(item.get("model") or "gpt-4o-mini"),
                     timeout_sec=float(item.get("timeout_s") or timeout),
                     max_tokens=int(item["max_tokens"]) if item.get("max_tokens") else None,
-                    extra_body=item.get("extra_body") if isinstance(item.get("extra_body"), dict) else None,
+                    extra_body=validar_extra_body(
+                        item.get("extra_body") if isinstance(item.get("extra_body"), dict) else None,
+                        f"LVLM_FALLBACKS[{i}].extra_body"),
                 ))
         # OPENAI_*: so e um fallback quando o principal e outro (LVLM_API_KEY definida); senao seria ele mesmo
         openai_keys = _split_keys(os.environ.get("OPENAI_API_KEY"))
@@ -510,7 +560,7 @@ class VlmClient:
     def _corpo(
         self, backend: VlmBackend, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, temperature: float
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {"model": backend.model, "messages": messages, "temperature": temperature}
+        body: dict[str, Any] = {CAMPO_MODELO: backend.model, "messages": messages, "temperature": temperature}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -518,6 +568,8 @@ class VlmClient:
             body["max_tokens"] = backend.max_tokens
         if backend.extra_body:
             body.update(backend.extra_body)
+        if body[CAMPO_MODELO] != backend.model:  # defesa em profundidade (#122): o `extra_body` ja e validado na construcao
+            raise VlmClientError(f"corpo da requisicao com model={body[CAMPO_MODELO]!r} diferente do backend {backend.nome!r} ({backend.model!r})")
         return body
 
     def chat(
@@ -676,7 +728,7 @@ class VlmClient:
             outcome = DESFECHO_URL_ERROR
             raise _FalhaInfra(outcome, f"VLM connection failed: {type(exc).__name__}") from exc
         finally:
-            self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1), backend, key)
+            self._registrar(kind, outcome, round((time.monotonic() - t0) * 1000.0, 1), backend, key, str(body.get(CAMPO_MODELO)))
 
     @staticmethod
     def _ler_corpo_erro(exc: urllib.error.HTTPError) -> str:

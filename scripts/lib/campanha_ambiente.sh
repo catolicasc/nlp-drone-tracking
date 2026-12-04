@@ -9,8 +9,9 @@
 # Formato: `CHAVE=valor`, uma por linha; `#` comenta; linha vazia ignorada. Sem aspas, sem expansao, sem segredos: so as
 # chaves da lista abaixo e valores simples (letras, digitos e `_ . / : @ + -`). Qualquer outra coisa = erro (saida 1).
 #   - exportadas ao WSL:   YOLO_MODEL YOLO_IMGSZ YOLO_CONF YOLO_DEVICE YOLO_TILING YOLO_CONFIRM_VLM MAVROS_USE_SIM_TIME
-#                          LVLM_MODEL LVLM_API_BASE OPENAI_MODEL OPENAI_API_BASE LVLM_FALLBACKS  (VLM primario e fallback do protocolo, #121:
-#                          so MODELO e URL, nunca chave; as chaves seguem vindo do `.env`; `LVLM_FALLBACKS=` vazio desliga o fallback em JSON)
+#                          LVLM_MODEL LVLM_API_BASE OPENAI_MODEL OPENAI_API_BASE LVLM_FALLBACKS LVLM_EXTRA_BODY  (VLM primario e fallback do
+#                          protocolo, #121: so MODELO e URL, nunca chave; as chaves seguem vindo do `.env`; `LVLM_FALLBACKS=` vazio desliga o
+#                          fallback em JSON; `LVLM_EXTRA_BODY=` vazio (errata 7, #122) desliga o JSON extra do corpo da requisicao)
 #                          (valor vazio vale: `YOLO_TILING=` exporta `YOLO_TILING=''`, i.e. quadro inteiro, e NAO "ausente")
 #   - por condicao, no driver (nao vai no arquivo): PERCEPTION_MODE (hybrid | yolo_only | vlm_only), exportado inline no agente/baseline
 #   - so do driver:        CAMPANHA_PERFIL (scenario.profile do sim.yaml), CAMPANHA_YOLO_CONF_MIN (`-p yolo_conf_min:=` do
@@ -18,7 +19,7 @@
 # PRECEDENCIA (#118): export do driver (estas chaves + PERCEPTION_MODE) > este arquivo > `.env`. Vale porque `v2_load_dotenv`
 # (scripts/lib/env.sh) NUNCA sobrescreve variavel ja exportada: o `.env` so preenche o que falta (segredos, caminhos).
 
-AMBIENTE_CAMPANHA_CHAVES_WSL="YOLO_MODEL YOLO_IMGSZ YOLO_CONF YOLO_DEVICE YOLO_TILING YOLO_CONFIRM_VLM MAVROS_USE_SIM_TIME LVLM_MODEL LVLM_API_BASE OPENAI_MODEL OPENAI_API_BASE LVLM_FALLBACKS"
+AMBIENTE_CAMPANHA_CHAVES_WSL="YOLO_MODEL YOLO_IMGSZ YOLO_CONF YOLO_DEVICE YOLO_TILING YOLO_CONFIRM_VLM MAVROS_USE_SIM_TIME LVLM_MODEL LVLM_API_BASE OPENAI_MODEL OPENAI_API_BASE LVLM_FALLBACKS LVLM_EXTRA_BODY"
 AMBIENTE_CAMPANHA_CHAVES_DRIVER="CAMPANHA_PERFIL CAMPANHA_YOLO_CONF_MIN CAMPANHA_TIMEOUT_MISSAO_S"
 
 # ambiente_campanha_pares <arquivo>: imprime `CHAVE=valor` (uma por linha, na ordem do arquivo) das linhas validas; erro -> stderr e saida 1.

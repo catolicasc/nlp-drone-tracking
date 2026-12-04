@@ -153,6 +153,7 @@ explícito. Configuração no `.env` (as chaves ficam só lá; ver `.env.example
 | `LVLM_INFRA_RETRIES` (3) / `LVLM_INFRA_BACKOFF_S` (2,0) | retentativas EXTRAS na mesma chave em 5xx/timeout/conexão / backoff base (2 → 4 → 8 s, teto 30 s); o backoff é limitado pelo prazo restante da missão (#62/#63) |
 | `OPENAI_API_BASE` / `OPENAI_API_KEY` / `OPENAI_MODEL` | fallback em API OpenAI-compatível (só vale com `LVLM_API_KEY` definida; sem ela `OPENAI_API_KEY` é o backend principal, como antes). Na c02 é o GLM da Z.ai (`glm-4.6v`, `https://api.z.ai/api/paas/v4`) desde a Emenda 1 (#124): mesmo caminho e mesmos tratamentos de 429/401/5xx; a troca vira `vlm.backend_trocado=true` (`[fallback]`, fora da família confirmatória) e `config.amostragem.vlm_pool[fallback_0]` registra o modelo e a `api_base` |
 | `LVLM_FALLBACKS` | lista JSON de fallbacks `{api_base, model, api_key \| api_key_env, max_tokens?, extra_body?}` (prefira `api_key_env`) |
+| `LVLM_EXTRA_BODY` | JSON mesclado no corpo de cada requisição do primário (ex. vLLM: `chat_template_kwargs`). **Nunca pode conter `model`** (nem o `extra_body` de um fallback): `vlm_client.py` recusa com `VlmClientError`, porque trocaria o modelo enviado sem que o manifest o registrasse (#122). Na c02 o `ambiente.env` o exporta **vazio** (errata 7) |
 
 **Rotação.** HTTP 429 ou 401 → a chamada é refeita com a próxima chave (começa pela última que
 funcionou); a chave rejeitada fica em quarentena por `LVLM_KEY_QUARANTINE_S` (ou `Retry-After`,
@@ -188,7 +189,9 @@ três formas: evento `vlm_failover` em `/v2/status` (`chave_trocada` / `backend_
 - `backend_trocado` (`true` se alguma resposta veio de backend de fallback), `backend_usado`,
   `modelos_usados`, `trocas_chave`, `trocas_backend`, `chaves_usadas` (índices),
   `erros_por_chave` (`"primary:0": {"http_429": 2}`), `eventos_pool`; e `config.vlm_pool`
-  (nome, `api_base`, modelo e nº de chaves de cada backend, vindo de `started`).
+  (nome, `api_base`, modelo e nº de chaves de cada backend, vindo de `started`). Desde a errata 7 da c02 (#122) cada backend também traz o **corpo efetivo**
+  da requisição: `model_corpo` (o `model` que foi no corpo; `modelos_usados` também vem do corpo enviado), `extra_body_chaves` (só os nomes) e `corpo_sha256`
+  (sha256 do JSON canônico de `model` + `max_tokens` + `extra_body`, sem `messages`/`tools`/`temperature`): a conformidade se verifica pelo artefato. Ausentes em run anterior.
 - **Amostragem efetiva (#89, aditivo).** `manifest.config.amostragem` registra, por missão, o que fixa a densidade de observação: `camera_hz` e `render_hz` (do `sim.yaml`, lidos pelo recorder), e do agente (`started.amostragem`) `settle_sec_padrao` e `step_deg_padrao` (padrões do `scan_for_people`/`search_for_target`, constantes em `tool_defs.py`), `search_timeout_sec`, `max_steps`, `image_max_age_s`, `setpoint_rate_hz`, `yolo_model`, `yolo_conf`, `vlm_model` e `vlm_pool`, e (#102) as tolerâncias de associação do quadro `pose_dt_max_s` e `camera_info_dt_max_s` (parâmetros do nó do agente; padrões 0,1 s e 0,5 s em `frame_pose.py`). Ausente em manifest anterior à #89 (aceito); a reconstrução preserva; o agregador valida tipos. O `settle`/passo de yaw realmente usado em cada chamada está nos argumentos da tool em `status.log`.
 - A run **não** é invalidada: a análise deve **excluir ou separar** as runs com
   `vlm.backend_trocado=true` (trocar de chave dentro do mesmo modelo não é troca de backend).

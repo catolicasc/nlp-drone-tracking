@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM  # noqa: E402
 from v2_vlm_drone.vlm_client import (  # noqa: E402
     DESFECHO_TIMEOUT, DESFECHO_URL_ERROR, PrazoMissaoExcedido, VlmRequisicaoError, VlmBackend, VlmClient, VlmClientError, VlmConfig, VlmIndisponivelError,
-    DESFECHO_COTA, eh_desfecho_indisponivel, eh_desfecho_infra, redigir_segredos,
+    DESFECHO_COTA, eh_desfecho_indisponivel, eh_desfecho_infra, redigir_segredos, corpo_fixo, hash_corpo_fixo, validar_extra_body,
 )
 
 OK_BODY = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
@@ -313,7 +313,9 @@ def test_from_env_monta_o_pool_com_extras_sem_vazios_nem_duplicatas(env):
     env.setenv("LVLM_KEY_QUARANTINE_S", "120")
     c = VlmClient.from_env()
     assert c._backends[0].api_keys == ("k1", "k2", "k3") and c.config.quarantine_s == 120.0
-    assert c.describe() == [{"nome": "primary", "api_base": "https://gen.example/v1", "model": "gemini-2.5-flash", "chaves": 3}]
+    d = c.describe()
+    assert d == [{"nome": "primary", "api_base": "https://gen.example/v1", "model": "gemini-2.5-flash", "chaves": 3,
+                  "model_corpo": "gemini-2.5-flash", "extra_body_chaves": [], "corpo_sha256": d[0]["corpo_sha256"]}]  # campos do corpo efetivo (#122)
     assert c.model == "gemini-2.5-flash" and len(c._backends) == 1  # sem fallback configurado
 
 
@@ -909,3 +911,91 @@ def test_redigir_valores_preserva_por_caminho_e_nao_por_nome_de_chave():
     assert saida == {"a": {"b": v, "c": "[chave]"}, "b": "[chave]", "lista": [{"a": {"b": "[chave]"}}], "a2": {"b": {"b": "[chave]"}}}
     assert c.redigir_valores(na_lista, frozenset(), frozenset({("a", "b")})) == {"a": [{"b": v}, {"b": v}]}      # lista nao entra no caminho
     assert c.redigir_valores(entrada)["a"]["b"] == "[chave]"      # sem caminhos o comportamento anterior vale
+
+
+# ---------------------------------------------------------------- LVLM_EXTRA_BODY nao sobrescreve o modelo (#122)
+
+def test_from_env_recusa_model_no_lvlm_extra_body_com_erro_explicito(env):
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_MODEL", "gemini-2.5-flash")
+    env.setenv("LVLM_EXTRA_BODY", '{"model": "gpt-4o", "temperature": 0}')
+    with pytest.raises(VlmClientError, match=r"LVLM_EXTRA_BODY nao pode conter a chave 'model'"):
+        VlmClient.from_env()
+
+
+def test_from_env_recusa_model_no_extra_body_de_um_fallback_em_json(env):
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_FALLBACKS", json.dumps([{"api_base": "https://o/v1", "model": "glm-4.6v", "api_key": "k2",
+                                              "extra_body": {"model": "outro"}}]))
+    with pytest.raises(VlmClientError, match=r"LVLM_FALLBACKS\[0\]\.extra_body nao pode conter a chave 'model'"):
+        VlmClient.from_env()
+
+
+@pytest.mark.parametrize("bruto", ["[]", '["model"]', "42", '"model"'])
+def test_from_env_recusa_lvlm_extra_body_que_nao_e_objeto_json(env, bruto):
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_EXTRA_BODY", bruto)
+    with pytest.raises(VlmClientError, match="deve ser um objeto JSON"):
+        VlmClient.from_env()
+
+
+def test_config_montada_a_mao_com_model_no_extra_body_tambem_e_recusada():
+    """Nao so o `from_env`: quem monta VlmConfig/VlmBackend sem passar pelo ambiente tambem nao burla (validacao no construtor)."""
+    with pytest.raises(VlmClientError, match="'model'"):
+        VlmClient(VlmConfig(api_base="http://x/v1", api_key="k", model="m", extra_body={"model": "outro"}))
+    fb = VlmBackend(nome="fallback_0", api_base="http://y/v1", api_keys=("k",), model="f", extra_body={"model": "outro"})
+    with pytest.raises(VlmClientError, match="fallback_0"):
+        VlmClient(VlmConfig(api_base="http://x/v1", api_key="k", model="m", fallbacks=(fb,)))
+
+
+def test_validar_extra_body_aceita_nulo_vazio_e_campos_legitimos():
+    assert validar_extra_body(None, "x") is None and validar_extra_body({}, "x") == {}
+    ok = {"chat_template_kwargs": {"reasoning_effort": "low"}}
+    assert validar_extra_body(ok, "x") is ok
+
+
+def test_lvlm_extra_body_vazio_ou_ausente_nao_muda_o_corpo(env):
+    """O export vazio do `ambiente.env` (errata 7) equivale a ausente: sem extra_body, corpo so com o modelo configurado."""
+    env.setenv("LVLM_API_KEY", "k1")
+    env.setenv("LVLM_MODEL", "gemini-2.5-flash")
+    for valor in (None, "", "   "):
+        if valor is None:
+            env.delenv("LVLM_EXTRA_BODY", raising=False)
+        else:
+            env.setenv("LVLM_EXTRA_BODY", valor)
+        c = VlmClient.from_env()
+        assert c.config.extra_body is None
+        assert corpo_fixo(c._backends[0]) == {"model": "gemini-2.5-flash"}
+
+
+def test_corpo_enviado_e_manifest_registram_o_mesmo_modelo_e_o_extra_body_legitimo_segue_no_corpo(fake):
+    s = fake([])
+    c = VlmClient(VlmConfig(api_base=s.url, api_key="k", model="gemini-2.5-flash", max_tokens=64, infra_retentativas=0,
+                            extra_body={"chat_template_kwargs": {"reasoning_effort": "low"}}))
+    c.chat(MSG)
+    corpo = s.requisicoes[0]["body"]
+    assert corpo["model"] == "gemini-2.5-flash" and corpo["chat_template_kwargs"] == {"reasoning_effort": "low"} and corpo["max_tokens"] == 64
+    assert c.attempts[0]["model"] == corpo["model"]                 # `modelos_usados` vem do corpo enviado
+    assert c.stats()["vlm_modelos_usados"] == [corpo["model"]]
+    d = c.describe()[0]
+    assert d["model_corpo"] == corpo["model"] and d["extra_body_chaves"] == ["chat_template_kwargs"]
+
+
+def test_corpo_sha256_e_estavel_e_muda_com_modelo_max_tokens_ou_extra_body():
+    def b(**kw):
+        base = dict(nome="primary", api_base="http://x/v1", api_keys=("k",), model="gemini-2.5-flash")
+        return VlmBackend(**{**base, **kw})
+    h0 = hash_corpo_fixo(b())
+    assert h0 == hash_corpo_fixo(b(api_keys=("outra",), api_base="http://z/v1", timeout_sec=1.0))  # chave, URL e timeout nao entram
+    assert len(h0) == 64 and h0 == hash_corpo_fixo(b(extra_body={}))                                 # extra vazio == ausente
+    assert len({h0, hash_corpo_fixo(b(model="glm-4.6v")), hash_corpo_fixo(b(max_tokens=64)),
+                hash_corpo_fixo(b(extra_body={"a": 1}))}) == 4
+    assert hash_corpo_fixo(b(extra_body={"a": 1, "b": 2})) == hash_corpo_fixo(b(extra_body={"b": 2, "a": 1}))  # ordem das chaves nao importa
+
+
+def test_describe_nao_vaza_chave_e_cobre_o_pool_todo():
+    fb = VlmBackend(nome="fallback_0", api_base="http://y/v1", api_keys=("segredo-fb",), model="glm-4.6v")
+    c = VlmClient(VlmConfig(api_base="http://x/v1", api_key="segredo-1", model="m", fallbacks=(fb,)))
+    d = c.describe()
+    assert [(x["nome"], x["model"], x["model_corpo"]) for x in d] == [("primary", "m", "m"), ("fallback_0", "glm-4.6v", "glm-4.6v")]
+    assert "segredo" not in json.dumps(d)
