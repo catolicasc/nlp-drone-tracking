@@ -974,6 +974,86 @@ def test_redigir_valores_campo_do_digest_com_valor_nao_string_vira_chave_sem_del
     assert em_lista == {"pool": [{"corpo_sha256": "[chave]"}, {"corpo_sha256": "[chave]"}]}, nome
 
 
+# ------------------------------------------- #122 (rodada 6): SUBCLASSE de `str` no campo do digest sai `[chave]` (`type(x) is str`, nao `isinstance`)
+
+class _StrSubclasseSimples(str):
+    """Sem nenhum override: prova que a guarda recusa a CLASSE, nao um comportamento da subclasse."""
+
+
+class _StrContainsMente(str):
+    """`k in valor` sempre falso: o teste de contencao de `credencial_configurada` deixaria passar uma credencial CONTIDA no digest."""
+
+    def __contains__(self, item):
+        return False
+
+
+class _StrEqMente(str):
+    """`==` sempre falso (e `!=` sempre verdadeiro): qualquer comparacao de igualdade com a credencial daria 'nao e a chave'."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, outro):
+        return False
+
+    def __ne__(self, outro):
+        return True
+
+
+class _StrStrMente(str):
+    """`str()`/`repr()` devolvem outra coisa; o conteudo que o `json.dumps` serializa continua sendo o da `str` nativa."""
+
+    def __str__(self):
+        return "nao-e-este-o-valor"
+
+    __repr__ = __str__
+
+
+class _StrTudoMente(str):
+    __hash__ = str.__hash__
+
+    def __contains__(self, item):
+        return False
+
+    def __eq__(self, outro):
+        return False
+
+    def __ne__(self, outro):
+        return True
+
+    def __str__(self):
+        return "0" * 64
+
+    __repr__ = __str__
+
+
+FORMAS_SUBCLASSE_STR = {"simples": _StrSubclasseSimples, "contains_mente": _StrContainsMente, "eq_mente": _StrEqMente,
+                        "str_mente": _StrStrMente, "tudo_mente": _StrTudoMente}
+
+
+@pytest.mark.parametrize("nome", sorted(FORMAS_SUBCLASSE_STR))
+def test_redigir_valores_campo_do_digest_com_subclasse_de_str_vira_chave_mesmo_que_a_subclasse_minta(nome):
+    """#122 (rodada 6): so a `str` NATIVA passa pela guarda do digest. Uma subclasse que altera `__contains__`/`__eq__`/`__str__` publicava uma
+    credencial de 32 caracteres CONTIDA no digest (o Codex reproduziu no topico, no log e nos dois pools do manifest); agora vira `[chave]` como
+    qualquer outro tipo, inclusive a subclasse de um digest legitimo que nao e credencial (a defesa nao depende do comportamento da subclasse)."""
+    classe = FORMAS_SUBCLASSE_STR[nome]
+    digest = hash_corpo_fixo(VlmBackend(nome="primary", api_base="http://x/v1", api_keys=("k",), model="m"))
+    chave = digest[7:39]                                           # 32 caracteres contidos no digest, como no caso reproduzido
+    caminhos = frozenset({("pool", "corpo_sha256")})
+    c = VlmClient(VlmConfig(api_base="http://x/v1", api_key=chave, model="m"))
+    assert c.credencial_configurada(digest) is True                # com a `str` nativa o digest e credencial e sai `[chave]`
+    sem_chave = VlmClient(VlmConfig(api_base="http://x/v1", api_key="chave-sem-relacao-0001", model="m"))
+    assert sem_chave.credencial_configurada(digest) is False
+    assert sem_chave.redigir_valores({"pool": {"corpo_sha256": digest}}, frozenset(), frozenset(), caminhos) == {"pool": {"corpo_sha256": digest}}
+    for cliente, onde in ((c, "credencial contida"), (sem_chave, "digest legitimo")):
+        saida = cliente.redigir_valores({"pool": {"corpo_sha256": classe(digest)}}, frozenset(), frozenset(), caminhos)
+        assert saida == {"pool": {"corpo_sha256": "[chave]"}}, (nome, onde)
+        assert type(saida["pool"]["corpo_sha256"]) is str and digest not in json.dumps(saida) and chave not in json.dumps(saida), (nome, onde)
+        em_lista = cliente.redigir_valores({"pool": [{"corpo_sha256": classe(digest)}, {"corpo_sha256": digest}]},
+                                           frozenset(), frozenset(), caminhos)["pool"]
+        assert em_lista[0] == {"corpo_sha256": "[chave]"}, (nome, onde)           # a subclasse sai `[chave]`; a `str` nativa vizinha segue a regra normal
+        assert em_lista[1] == {"corpo_sha256": digest if cliente is sem_chave else "[chave]"}, (nome, onde)
+
+
 # ---------------------------------------------------------------- LVLM_EXTRA_BODY nao sobrescreve o modelo (#122)
 
 def test_from_env_recusa_model_no_lvlm_extra_body_com_erro_explicito(env):

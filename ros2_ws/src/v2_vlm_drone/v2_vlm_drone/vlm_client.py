@@ -354,12 +354,15 @@ class VlmClient:
         no caminho exato o valor so sai intacto se for um digest valido (`digest_local_valido`: 64 hexadecimais) E nao for uma
         credencial configurada; qualquer outra coisa nesse campo (string fora do formato, credencial igual, contida no digest ou que o contenha)
         vira `[chave]`, e TODO valor que nao seja string (objeto, lista, numero, None, bool) tambem, sem passar pelo redator generico
-        (rodada 5)."""
+        (rodada 5); `string` aqui e a `str` NATIVA (`type(x) is str`): subclasse de `str` tambem vira `[chave]` (rodada 6)."""
 
         def _digest(x: Any) -> Any:
             # Sem delegar ao redator generico (#122, rodada 5): so uma STRING aprovada pela guarda do digest passa; objeto, lista, numero,
             # None, bool e string fora do formato ou credencial viram `[chave]`, nunca o valor (nem os strings internos) redigido.
-            if isinstance(x, str) and digest_local_valido(x) and not self.credencial_configurada(x):
+            # `type(x) is str`, nao `isinstance` (rodada 6): `isinstance` aceita SUBCLASSE de `str`, e uma que altere `__contains__`/`__eq__`/
+            # `__str__` muda o resultado de `credencial_configurada` e publicaria a credencial; so a `str` nativa (o que `describe()` devolve)
+            # passa, qualquer subclasse vira `[chave]` como qualquer outro tipo, sem depender do comportamento dela.
+            if type(x) is str and digest_local_valido(x) and not self.credencial_configurada(x):
                 return x
             return SEGREDO_REDIGIDO
 

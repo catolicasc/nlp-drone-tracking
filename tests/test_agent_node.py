@@ -16,6 +16,7 @@ pytest.importorskip("rclpy")
 pytest.importorskip("mavros_msgs")
 
 from test_detector_info import detector_exemplo  # noqa: E402
+from test_vlm_client import FORMAS_SUBCLASSE_STR  # noqa: E402
 from v2_vlm_drone import run_manifest as rm  # noqa: E402
 from v2_vlm_drone.status_events import ERRO_TIPO_INFRA_VLM, ERROS_TIPO, TOOL_DESCONHECIDA  # noqa: E402
 from v2_vlm_drone.memory import V2Memory  # noqa: E402
@@ -889,3 +890,76 @@ def test_remover_a_excecao_do_digest_faz_o_manifest_perder_o_corpo_sha256(monkey
     m = _manifest(node.eventos)
     assert {b["corpo_sha256"] for b in m["config"]["vlm_pool"]} == {"[chave]"}
 
+
+
+# ------------------------------------------------ #122 (rodada 6): SUBCLASSE de `str` no campo do digest sai `[chave]` ate o manifest
+class _VlmComDigestSubclasseDeStr(_VlmComCredencialContidaNoDigest):
+    """Cliente REAL cuja credencial do primario (32 caracteres) esta CONTIDA no `corpo_sha256` que o proprio `describe()` calcula, e cujo
+    `describe()` devolve esse digest embrulhado numa subclasse de `str` (a do primario e, se `so_primario` for falso, a do fallback tambem). O
+    `describe()` real devolve `str` comum: o teste prova que o caminho de publicacao do digest nao confia no que a subclasse diz de si mesma."""
+
+    def __init__(self, classe, roteiro, so_primario=False):
+        super().__init__(32, roteiro)
+        self._classe, self._so_primario = classe, so_primario
+
+    def describe(self):
+        return [{**b, "corpo_sha256": self._classe(b["corpo_sha256"]) if (b["nome"] == "primary" or not self._so_primario) else b["corpo_sha256"]}
+                for b in super().describe()]
+
+
+def _quatro_destinos(node):
+    """Roda a missao e devolve os quatro destinos do pool: topico (`started.vlm_pool` e `started.amostragem.vlm_pool`) e os dois pools do manifest
+    (`config.vlm_pool` e `config.amostragem.vlm_pool`), mais o texto publicado, o do log e o do manifest inteiro."""
+    linhas = _logs(node)
+    node._run_task("procure pessoas")
+    started = node.eventos[0]
+    assert started["event"] == "started"
+    m = _manifest(node.eventos)
+    destinos = {"topico started.vlm_pool": started["vlm_pool"], "topico started.amostragem.vlm_pool": started["amostragem"]["vlm_pool"],
+                "manifest config.vlm_pool": m["config"]["vlm_pool"], "manifest config.amostragem.vlm_pool": m["config"]["amostragem"]["vlm_pool"]}
+    return {onde: {b["nome"]: b["corpo_sha256"] for b in pool} for onde, pool in destinos.items()}, \
+        {"topico": json.dumps(node.eventos), "log": chr(10).join(linhas), "manifest": json.dumps(m)}
+
+
+@pytest.mark.parametrize("forma", sorted(FORMAS_SUBCLASSE_STR))
+def test_subclasse_de_str_no_digest_sai_chave_no_topico_no_log_e_nos_dois_pools_do_manifest(forma):
+    vlm = _VlmComDigestSubclasseDeStr(FORMAS_SUBCLASSE_STR[forma], [chamada("complete_task", summary="ok", success=True)])
+    descritos = {b["nome"]: str.__str__(b["corpo_sha256"]) for b in vlm.describe()}
+    assert all(type(b["corpo_sha256"]) is not str for b in vlm.describe())                   # a subclasse chega de fato ao redator
+    assert vlm.chave in descritos["primary"] and vlm.chave not in descritos["fallback_0"]      # a contencao e REAL, nao injetada
+    pools, textos = _quatro_destinos(_no(vlm, ToolsFalsas()))
+    for onde, pool in pools.items():
+        assert pool == {"primary": "[chave]", "fallback_0": "[chave]"}, (forma, onde)         # qualquer subclasse sai `[chave]`, ate a do fallback
+    for onde, texto in textos.items():
+        assert vlm.chave not in texto and all(d not in texto for d in descritos.values()), (forma, onde)
+
+
+@pytest.mark.parametrize("forma", sorted(FORMAS_SUBCLASSE_STR))
+def test_so_o_digest_em_subclasse_sai_chave_e_o_digest_str_comum_do_outro_pool_segue_intacto(forma):
+    """A guarda e por VALOR: o primario (subclasse, com a credencial contida) sai `[chave]` nos quatro destinos; o fallback, `str` nativa legitima que
+    nao contem a credencial, chega intacto ao topico, ao log e aos dois pools do manifest."""
+    vlm = _VlmComDigestSubclasseDeStr(FORMAS_SUBCLASSE_STR[forma], [chamada("complete_task", summary="ok", success=True)], so_primario=True)
+    descritos = {b["nome"]: str.__str__(b["corpo_sha256"]) for b in vlm.describe()}
+    assert type(vlm.describe()[1]["corpo_sha256"]) is str
+    pools, textos = _quatro_destinos(_no(vlm, ToolsFalsas()))
+    for onde, pool in pools.items():
+        assert pool == {"primary": "[chave]", "fallback_0": descritos["fallback_0"]}, (forma, onde)
+    for onde, texto in textos.items():
+        assert descritos["primary"] not in texto and vlm.chave not in texto, (forma, onde)
+        assert descritos["fallback_0"] in texto, (forma, onde)
+
+
+def test_subclasse_de_str_inserida_direto_em_started_tambem_sai_chave_inclusive_a_que_nao_e_credencial():
+    """Sem `describe()`: o evento `started` com o digest em cada subclasse, com o redator real e uma credencial CONTIDA no digest."""
+    digest = "0123456789abcdef" * 4
+    node = _no(VlmFalsoComChaves([digest[9:41]], []), ToolsFalsas())
+    for forma, classe in sorted(FORMAS_SUBCLASSE_STR.items()):
+        node.eventos.clear()
+        node._publish_status({"event": "started", "vlm_pool": [{"nome": "primary", "corpo_sha256": classe(digest)}],
+                              "amostragem": {"vlm_pool": [{"nome": "primary", "corpo_sha256": classe(digest)}]}})
+        inicio = node.eventos[0]
+        assert inicio["vlm_pool"][0]["corpo_sha256"] == inicio["amostragem"]["vlm_pool"][0]["corpo_sha256"] == "[chave]", forma
+        assert digest not in json.dumps(node.eventos) and digest[9:41] not in json.dumps(node.eventos), forma
+    node.eventos.clear()                                          # controle: a `str` nativa com a mesma credencial tambem sai `[chave]`
+    node._publish_status({"event": "started", "vlm_pool": [{"nome": "primary", "corpo_sha256": digest}]})
+    assert node.eventos[0]["vlm_pool"][0]["corpo_sha256"] == "[chave]"
