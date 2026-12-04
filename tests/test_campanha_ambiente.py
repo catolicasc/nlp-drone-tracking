@@ -226,6 +226,79 @@ def test_ambiente_env_recusa_perception_mode_no_arquivo(tmp_path):
     assert r.returncode == 1 and "chave nao permitida" in r.stderr
 
 
+# ------------------------------------------- VLM primario e fallback do protocolo, mesmo com `.env` hostil (errata 5, #121)
+
+sys.path.insert(0, str(RAIZ / "ros2_ws" / "src" / "v2_vlm_drone"))
+from v2_vlm_drone.vlm_client import VlmClient  # noqa: E402
+
+VLM_PRIMARIO = "gemini-2.5-flash"                                    # protocolo §0 "Modelo VLM"
+VLM_FALLBACK = "gpt-5-mini"                                          # fallback declarado
+VLM_BASE_PRIMARIO = "https://generativelanguage.googleapis.com/v1beta/openai"
+VLM_BASE_FALLBACK = "https://api.openai.com/v1"
+VARIAVEIS_VLM = ("LVLM_MODEL", "LVLM_API_BASE", "OPENAI_MODEL", "OPENAI_API_BASE", "LVLM_FALLBACKS", "LVLM_API_KEY", "LVLM_API_KEYS_EXTRA",
+                 "OPENAI_API_KEY", "MINHA_CHAVE_RESERVA")
+# Um `.env` de maquina que troca o primario, o fallback e a URL, e traz um fallback em JSON com outro modelo. Chaves SINTETICAS.
+DOTENV_VLM_HOSTIL = (
+    "LVLM_MODEL=gpt-4o-mini\n"
+    "LVLM_API_BASE=https://api.openai.com/v1\n"
+    "OPENAI_MODEL=gpt-4o\n"
+    "OPENAI_API_BASE=https://hostil.example/v1\n"
+    'LVLM_FALLBACKS=\'[{"api_base":"https://hostil.example/v1","model":"gpt-4o","api_key_env":"MINHA_CHAVE_RESERVA"}]\'\n'
+    "LVLM_API_KEY=chave-sintetica-primaria\n"
+    "OPENAI_API_KEY=chave-sintetica-reserva\n"
+    "MINHA_CHAVE_RESERVA=chave-sintetica-json\n"
+)
+
+
+def _vlm_do_ambiente(tmp_path: Path, monkeypatch, dotenv: str, com_ambiente_env: bool = True) -> VlmClient:
+    """Faz o que o driver faz no WSL (exports de `ambiente.env` + `v2_load_dotenv` do `.env`), le as variaveis do VLM que o processo do agente
+    enxerga e monta o cliente real (`VlmClient.from_env`, sem HTTP). `com_ambiente_env=False` e a contraprova (c01 / uso interativo)."""
+    (tmp_path / ".env").write_text(dotenv, encoding="utf-8")
+    exports = f'eval "$(ambiente_campanha_exports "{(C02 / "ambiente.env").as_posix()}")"; ' if com_ambiente_env else ""
+    nomes = "|".join(VARIAVEIS_VLM)
+    r = _bash(f'source "{LIB.as_posix()}"; {exports}bash -c \'export PROJECT_ROOT="{tmp_path.as_posix()}"; source "{ENV_SH.as_posix()}"; '
+              f'v2_load_dotenv; env | grep -E "^({nomes})="\'')
+    assert r.returncode == 0, r.stderr
+    efetivo = dict(l.split("=", 1) for l in r.stdout.splitlines())
+    for nome in VARIAVEIS_VLM:
+        monkeypatch.delenv(nome, raising=False)
+    for nome, valor in efetivo.items():
+        monkeypatch.setenv(nome, valor)
+    return VlmClient.from_env()
+
+
+def test_ambiente_da_c02_fixa_so_modelos_e_urls_do_vlm_sem_segredo():
+    assert _par("LVLM_MODEL") == VLM_PRIMARIO and _par("OPENAI_MODEL") == VLM_FALLBACK
+    assert _par("LVLM_API_BASE") == VLM_BASE_PRIMARIO and _par("OPENAI_API_BASE") == VLM_BASE_FALLBACK
+    texto = (C02 / "ambiente.env").read_text(encoding="utf-8")
+    assert re.search(r"^LVLM_FALLBACKS=$", texto, re.M), "o fallback em JSON tem de estar explicitamente desligado (export vazio)"
+    ativas = [linha for linha in texto.splitlines() if linha and not linha.startswith("#")]
+    assert not [linha for linha in ativas if re.match(r"^\w*(KEY|KEYS|EXTRA|TOKEN|SECRET)\w*=", linha)], "chave de API em arquivo versionado"
+
+
+def test_cliente_efetivo_usa_o_vlm_do_protocolo_mesmo_com_dotenv_hostil(tmp_path, monkeypatch):
+    c = _vlm_do_ambiente(tmp_path, monkeypatch, DOTENV_VLM_HOSTIL)
+    assert c.describe() == [
+        {"nome": "primary", "api_base": VLM_BASE_PRIMARIO, "model": VLM_PRIMARIO, "chaves": 1},
+        {"nome": "fallback_0", "api_base": VLM_BASE_FALLBACK, "model": VLM_FALLBACK, "chaves": 1},
+    ]
+    assert c.model == VLM_PRIMARIO
+    # as chaves vieram do `.env` (o arquivo versionado nao as tem): sao as sinteticas do .env hostil
+    assert c._backends[0].api_keys == ("chave-sintetica-primaria",) and c._backends[1].api_keys == ("chave-sintetica-reserva",)
+
+
+def test_dotenv_com_fallback_em_json_hostil_nao_cria_fallback_nem_troca_o_primario(tmp_path, monkeypatch):
+    c = _vlm_do_ambiente(tmp_path, monkeypatch, "LVLM_MODEL=gpt-4o-mini\nLVLM_API_KEY=chave-sintetica\n"
+                         'LVLM_FALLBACKS=\'[{"model":"gpt-4o","api_key":"outra-sintetica"}]\'\n')
+    assert [(b["nome"], b["model"]) for b in c.describe()] == [("primary", VLM_PRIMARIO)]   # LVLM_FALLBACKS vazio vence o JSON do .env
+
+
+def test_sem_o_ambiente_env_o_dotenv_hostil_vale_contraprova(tmp_path, monkeypatch):
+    """Sem o arquivo congelado (c01, uso interativo) o `.env` escolhe o modelo: e exatamente o furo da #121."""
+    c = _vlm_do_ambiente(tmp_path, monkeypatch, DOTENV_VLM_HOSTIL, com_ambiente_env=False)
+    assert c.model == "gpt-4o-mini"
+    assert [b["model"] for b in c.describe()] == ["gpt-4o-mini", "gpt-4o", "gpt-4o"]    # primario, fallback JSON e fallback OPENAI_*
+
 # --------------------------------------- cadeia real: scripts do agente e do MAVROS com `ros2` falso (parametros efetivos) (#118)
 
 SCRIPTS_CADEIA = ("v2_agent.sh", "v2_start_mavros.sh", "run_mavros_px4.sh")
@@ -326,6 +399,7 @@ def test_protocolo_congelado_cita_o_mesmo_detector_e_o_mesmo_ambiente():
     assert re.search(r"imgsz\s*(=|\*\*)?\s*960", texto) or "960" in texto
     assert "YOLOv8n conf" not in texto, "o §2 ainda descreve o detector da c01"
     assert "**Errata 2**" in texto and "export do driver > `ambiente.env` > `.env`" in texto and "YOLO_TILING=" in texto   # #118
+    assert "**Errata 5**" in texto and "LVLM_MODEL=gemini-2.5-flash" in texto and "OPENAI_MODEL=gpt-5-mini" in texto   # #121
     assert re.search(r"CONGELADO em 2026-12-04 no commit `[0-9a-f]{7,40}`", texto), "cabecalho sem data e commit do congelamento"
 
 

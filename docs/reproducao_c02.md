@@ -54,16 +54,17 @@ trocava o braço, a base de tempo da pose ou a confirmação do híbrido em sil�
 | `MAVROS_USE_SIM_TIME` | `ambiente.env` → driver (PX4/MAVROS e agente/baseline herdam) | `true` |
 | `PERCEPTION_MODE` | driver, por condição (`rodar_condicao`) | `hibrido→hybrid`, `yolo_only→yolo_only`, `vlm_only→vlm_only`, `varredura_fixa→yolo_only` (o baseline o fixa de novo) |
 | perfil do cenário | driver grava `scenario.profile=c02` em `config/sim.yaml` (`CAMPANHA_PERFIL`) | `c02`; `config.perfil_cenario` no manifest |
-| `LVLM_*`, `OPENAI_*`, caminhos | só o `.env` | — |
+| `LVLM_MODEL`, `LVLM_API_BASE`, `OPENAI_MODEL`, `OPENAI_API_BASE`, `LVLM_FALLBACKS` | `ambiente.env` → driver (errata 5, #121) | `gemini-2.5-flash`, URL do Google AI Studio, `gpt-5-mini`, `https://api.openai.com/v1`, **vazio** (sem fallback em JSON) |
+| chaves do VLM (`LVLM_API_KEY[S_EXTRA]`, `OPENAI_API_KEY`), demais `LVLM_*`/`OPENAI_*`, caminhos | só o `.env` | — (nunca em arquivo versionado) |
 
-O que o `.env` ainda decide (segredos, caminhos, `LVLM_MODEL`…) não muda o tratamento. Uma variável só de shell (não exportada) não conta como "já exportada".
+O que o `.env` ainda decide (segredos, caminhos…) não muda o tratamento; o **modelo** do VLM primário e do fallback não é mais dele (errata 5, #121): um `.env` com `LVLM_MODEL=gpt-4o-mini` é ignorado na c02. Uma variável só de shell (não exportada) não conta como "já exportada".
 **Conferência por run:** `agregar_runs.py … --validar --protocolo c02` reprova manifest cujo `condicao` difere do `config.perception_mode` efetivo, com `config.detector.tiling` ≠ `null`,
-com `config.perfil_cenario` ≠ `c02` ou híbrido com `config.yolo_confirm_vlm` ≠ `true`, e dá **aviso forte** (sem invalidar) para confirmação com caixa e `associacao` ≠ `origem`
+com `config.perfil_cenario` ≠ `c02`, híbrido com `config.yolo_confirm_vlm` ≠ `true`, `hibrido`/`vlm_only` com `config.amostragem.vlm_model` ausente ou ≠ `gemini-2.5-flash` (e `vlm_pool` com fallback ≠ `gpt-5-mini`; errata 5, #121), e dá **aviso forte** (sem invalidar) para confirmação com caixa e `associacao` ≠ `origem`
 (sintoma de `MAVROS_USE_SIM_TIME` errado). A seed 1 (lote de fumaça) foi conferida e permanece válida (4/4, `tiling` null, `associacao=origem`).
 
 ## 4. Refazer a campanha (precisa de Isaac + WSL)
 
-Pré-requisitos: `docs/setup-windows-wsl.md`; `.env` com `LVLM_API_BASE`, `LVLM_MODEL=gemini-2.5-flash`, `LVLM_API_KEY` (e `OPENAI_*` como fallback) — **as chaves só no `.env`**, nunca em log, chat ou commit;
+Pré-requisitos: `docs/setup-windows-wsl.md`; `.env` com `LVLM_API_KEY` (e `OPENAI_API_KEY` para o fallback `gpt-5-mini`); modelos e URLs do VLM vêm do `ambiente.env` (errata 5) — **as chaves só no `.env`**, nunca em log, chat ou commit;
 nenhum Isaac/PX4/MAVROS/nó vivo (`tasklist`, `pgrep`); `./scripts/build_ros.sh` no WSL. No Git Bash do Windows, na raiz do tracking:
 
 ```bash
