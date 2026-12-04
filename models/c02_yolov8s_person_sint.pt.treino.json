@@ -1,0 +1,58 @@
+{
+  "dataset": "quadros do anotador de instancias (#93), seeds 101, 102, 103, 104, 105, 106, 107, 108 (treino) e 109, 110 (validacao do treino); ajuste fino de models/yolov8s.pt (COCO, AGPL-3.0), classe unica person",
+  "seeds": [
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110
+  ],
+  "commit": "a5e1848df40b35b871dfa9308fc0111556194e04",
+  "sha256": "54e240569d3dc9316ba80404772464b8ab7e8df7c0124bd1b8fe79fd02edcef1",
+  "base": "models/yolov8s.pt",
+  "base_sha256": "1f47a78bf100391c2a140b7ac73a1caae18c32779be7d310658112f7ac9aa78a",
+  "hiperparametros": {
+    "epochs": 60,
+    "imgsz": 960,
+    "batch": 16,
+    "seed": 113,
+    "deterministic": true,
+    "optimizer": "auto",
+    "flipud": 0.5,
+    "fliplr": 0.5,
+    "mosaic": 1.0,
+    "cache": "ram",
+    "patience": 20,
+    "workers": 8,
+    "device": 0
+  },
+  "epocas_pedidas": 60,
+  "seed_treino": 113,
+  "quadros_sinteticos": {
+    "treino": {
+      "101": 282,
+      "102": 294,
+      "103": 287,
+      "105": 265,
+      "106": 278,
+      "107": 278,
+      "108": 291,
+      "104": 260
+    },
+    "validacao": {
+      "109": 277,
+      "110": 270
+    }
+  },
+  "heridal": null,
+  "avaliacao_seeds": [
+    111,
+    112
+  ],
+  "melhor_ponto": "runs/c02_detector/treino/c02_yolov8s_person_sint/weights/best.pt"
+}

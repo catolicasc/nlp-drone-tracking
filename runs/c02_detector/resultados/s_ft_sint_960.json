@@ -1,0 +1,231 @@
+{
+  "nome": "s_ft_sint_960",
+  "config_detector": {
+    "modelo": "c02_yolov8s_person_sint",
+    "pesos": "models/c02_yolov8s_person_sint.pt",
+    "sha256": "54e240569d3dc9316ba80404772464b8ab7e8df7c0124bd1b8fe79fd02edcef1",
+    "imgsz": 960,
+    "conf": 0.25,
+    "iou_nms": 0.7,
+    "tiling": null,
+    "device": "0",
+    "ultralytics_version": "8.4.224",
+    "torch_version": "2.15.0",
+    "treino": {
+      "dataset": "quadros do anotador de instancias (#93), seeds 101, 102, 103, 104, 105, 106, 107, 108 (treino) e 109, 110 (validacao do treino); ajuste fino de models/yolov8s.pt (COCO, AGPL-3.0), classe unica person",
+      "seeds": [
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110
+      ],
+      "commit": "a5e1848df40b35b871dfa9308fc0111556194e04"
+    }
+  },
+  "conjuntos": [
+    "runs/c02_detector/dados/aval"
+  ],
+  "seeds": [
+    111,
+    112
+  ],
+  "quadros": 586,
+  "tempo_dispositivo": {
+    "device": "0",
+    "n": 586,
+    "mediana_ms": 10.8,
+    "p90_ms": 21.7,
+    "media_ms": 12.8
+  },
+  "tempo_cpu": {
+    "device": "cpu",
+    "n": 49,
+    "mediana_ms": 41.8,
+    "p90_ms": 43.0,
+    "media_ms": 40.9
+  },
+  "metricas_por_conf": {
+    "0.25": {
+      "quadros": 586,
+      "recall_vitima": {
+        "k": 531,
+        "n": 578,
+        "taxa": 0.9187,
+        "ic95": [
+          0.8935,
+          0.9383
+        ]
+      },
+      "recall_pedestre": {
+        "k": 614,
+        "n": 643,
+        "taxa": 0.9549,
+        "ic95": [
+          0.936,
+          0.9684
+        ]
+      },
+      "recall_pessoa": {
+        "k": 1145,
+        "n": 1221,
+        "taxa": 0.9378,
+        "ic95": [
+          0.9228,
+          0.95
+        ]
+      },
+      "recall_vitima_por_faixa": {
+        "0-12 m": {
+          "k": 141,
+          "n": 171,
+          "taxa": 0.8246,
+          "ic95": [
+            0.7606,
+            0.8743
+          ]
+        },
+        "12-20 m": {
+          "k": 138,
+          "n": 144,
+          "taxa": 0.9583,
+          "ic95": [
+            0.9121,
+            0.9808
+          ]
+        },
+        "20-35 m": {
+          "k": 226,
+          "n": 236,
+          "taxa": 0.9576,
+          "ic95": [
+            0.9238,
+            0.9768
+          ]
+        },
+        ">=35 m": {
+          "k": 26,
+          "n": 27,
+          "taxa": 0.963,
+          "ic95": [
+            0.8172,
+            0.9934
+          ]
+        }
+      },
+      "quadros_com_vitima": {
+        "quadros": 444,
+        "com_ao_menos_uma_achada": 404,
+        "taxa": 0.9099
+      },
+      "precisao": {
+        "k": 1145,
+        "n": 1189,
+        "taxa": 0.963,
+        "ic95": [
+          0.9507,
+          0.9723
+        ]
+      },
+      "deteccoes": {
+        "tp": 1145,
+        "fp": 44,
+        "ignoradas": 0
+      },
+      "fp_por_quadro": 0.0751
+    },
+    "0.5": {
+      "quadros": 586,
+      "recall_vitima": {
+        "k": 524,
+        "n": 578,
+        "taxa": 0.9066,
+        "ic95": [
+          0.8801,
+          0.9277
+        ]
+      },
+      "recall_pedestre": {
+        "k": 599,
+        "n": 643,
+        "taxa": 0.9316,
+        "ic95": [
+          0.9094,
+          0.9486
+        ]
+      },
+      "recall_pessoa": {
+        "k": 1123,
+        "n": 1221,
+        "taxa": 0.9197,
+        "ic95": [
+          0.9031,
+          0.9337
+        ]
+      },
+      "recall_vitima_por_faixa": {
+        "0-12 m": {
+          "k": 140,
+          "n": 171,
+          "taxa": 0.8187,
+          "ic95": [
+            0.7542,
+            0.8692
+          ]
+        },
+        "12-20 m": {
+          "k": 136,
+          "n": 144,
+          "taxa": 0.9444,
+          "ic95": [
+            0.8942,
+            0.9716
+          ]
+        },
+        "20-35 m": {
+          "k": 222,
+          "n": 236,
+          "taxa": 0.9407,
+          "ic95": [
+            0.9029,
+            0.9643
+          ]
+        },
+        ">=35 m": {
+          "k": 26,
+          "n": 27,
+          "taxa": 0.963,
+          "ic95": [
+            0.8172,
+            0.9934
+          ]
+        }
+      },
+      "quadros_com_vitima": {
+        "quadros": 444,
+        "com_ao_menos_uma_achada": 397,
+        "taxa": 0.8941
+      },
+      "precisao": {
+        "k": 1123,
+        "n": 1144,
+        "taxa": 0.9816,
+        "ic95": [
+          0.9721,
+          0.988
+        ]
+      },
+      "deteccoes": {
+        "tp": 1123,
+        "fp": 21,
+        "ignoradas": 0
+      },
+      "fp_por_quadro": 0.0358
+    }
+  }
+}

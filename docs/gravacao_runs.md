@@ -309,7 +309,7 @@ Rigor da pontuação (issue #33): o `sucesso` nunca vem do autorrelato do agente
   `started.detector` para `config.detector`. Campos: `modelo` (nome dos pesos sem extensão), `pesos` (caminho **relativo** à raiz
   do projeto, `V2_PROJECT_ROOT` ou o cwd; nunca absoluto), `sha256` (hash do arquivo de pesos, calculado uma vez por arquivo; é ele,
   não o nome, que identifica o detector), `imgsz` (640), `conf`, `iou_nms` (0,7, padrões do `predict` agora explícitos e passados),
-  `tiling` (`null` enquanto o detector não recorta; `{linhas, colunas, sobreposicao}` quando a #113 o implementar), `device`
+  `tiling` (`null` = quadro inteiro; `{linhas, colunas, sobreposicao}` quando `YOLO_TILING=LxC[@sobreposicao]` liga o tiling da #113: um `predict` por recorte, `imgsz` vale por recorte, caixas fundidas com NMS global em `deteccao_tiling.py`; `YOLO_IMGSZ` muda o `imgsz`; os padrões continuam 640 e sem tiling), `device`
   (`cpu`, `0`, ... ou `auto`), `ultralytics_version`, `torch_version` e `treino` = `{dataset, seeds, commit}` (do sidecar
   `<pesos>.treino.json` ao lado dos pesos; sem sidecar os três são `null`; `yolov8n.pt.treino.json` declara COCO). **`null` em `vlm_only`**
   (nenhum detector roda) e em manifest anterior à #114 (aceito; a reconstrução preserva o `config.detector` anterior se o `started`

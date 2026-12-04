@@ -297,6 +297,29 @@ def test_tools_descrevem_o_detector_uma_vez_e_vlm_only_nao_tem_detector(monkeypa
     assert _tools("vlm_only").descricao_detector() is None and len(n) == 2   # vlm_only: nenhum detector roda
 
 
+def test_tools_descrevem_o_imgsz_e_o_tiling_que_o_detector_recebe(monkeypatch):
+    """#113: `V2RosTools` descreve (e constroi o detector com) o MESMO `imgsz`/`tiling` de YOLO_IMGSZ/YOLO_TILING."""
+    from v2_vlm_drone import ros_tools
+
+    visto = []
+    monkeypatch.setattr(ros_tools, "descricao_detector", lambda modelo, conf, **kw: visto.append((modelo, conf, kw)) or detector_exemplo())
+    t = _tools("hybrid")
+    assert (t._yolo_imgsz, t._yolo_tiling) == (di.IMGSZ_PADRAO, None)              # padroes da classe = c01
+    t._yolo_imgsz, t._yolo_tiling = 1280, {"linhas": 2, "colunas": 2, "sobreposicao": 0.2}
+    t.descricao_detector()
+    assert visto == [("yolov8n.pt", 0.5, {"imgsz": 1280, "tiling": {"linhas": 2, "colunas": 2, "sobreposicao": 0.2}})]
+    construido = []
+
+    class _Detector:
+        def __init__(self, modelo, **kw):
+            construido.append((modelo, kw))
+
+    monkeypatch.setattr(ros_tools, "YoloPersonDetector", _Detector)
+    t._yolo = None
+    t._get_yolo()
+    assert construido == [("yolov8n.pt", {"conf": 0.5, "imgsz": 1280, "tiling": {"linhas": 2, "colunas": 2, "sobreposicao": 0.2}})]
+
+
 # ---------------------------------------------------------------- redator de segredos (#68/#78)
 def test_redator_de_segredos_preserva_o_sha256_e_a_proveniencia_do_detector():
     """O redator troca por `[chave]` toda sequencia de >= 32 caracteres sem separador: sem preserva-los, o `sha256` (64 hex) e o `commit`
@@ -317,3 +340,20 @@ def test_redator_de_segredos_preserva_o_sha256_e_a_proveniencia_do_detector():
     assert VlmClient.redigir_valores(_Redator(), {"detector": det}, CAMPOS_VOCABULARIO_LOCAL) == {"detector": det}
     suspeito = {"detector": {**det, "device": "k" * 40}}      # texto fora do vocabulario local segue redigido
     assert VlmClient.redigir_valores(_Redator(), suspeito, CAMPOS_VOCABULARIO_LOCAL)["detector"]["device"] == "[chave]"
+
+
+def test_pesos_do_fine_tune_c02_tem_sidecar_valido_e_sha_que_confere(monkeypatch):
+    """#113: `models/c02_yolov8s_person.pt` (opcao 3) declara a proveniencia no sidecar, sem seeds da c02 (1-12) nem de avaliacao
+    (111-112), e o `sha256` do sidecar e o dos pesos que `config.detector` registra."""
+    pesos = ROOT / "models" / "c02_yolov8s_person.pt"
+    if not pesos.is_file():
+        pytest.skip("pesos do fine-tune da #113 ausentes")
+    yd = _yd()
+    monkeypatch.setenv("V2_PROJECT_ROOT", str(ROOT))
+    monkeypatch.setenv("YOLO_DEVICE", "cpu")
+    d = yd.descricao_detector("models/c02_yolov8s_person.pt", 0.5, imgsz=960)
+    assert di.validar_config_detector(d) == [] and d["modelo"] == "c02_yolov8s_person" and d["imgsz"] == 960 and d["tiling"] is None
+    side = json.loads((ROOT / "models" / "c02_yolov8s_person.pt.treino.json").read_text(encoding="utf-8"))
+    assert side["sha256"] == d["sha256"] == hashlib.sha256(pesos.read_bytes()).hexdigest()
+    assert d["treino"]["seeds"] == side["seeds"] == list(range(101, 111)) and d["treino"]["commit"] and d["treino"]["dataset"]
+    assert not set(d["treino"]["seeds"]) & (set(range(1, 13)) | {111, 112})

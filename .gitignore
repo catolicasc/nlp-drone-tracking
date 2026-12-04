@@ -61,3 +61,10 @@ runs/ground_truth/
 # Conjuntos de quadros do detector (#113): imagens ficam fora do git (indice e rotulos entram); pesos treinados de c02
 runs/c02_detector/dados/*/images/
 runs/c02_detector/dados/*/*/images/
+
+# pesos base do fine-tune (COCO oficial; sha256 no sidecar)
+models/yolov8s.pt
+models/c02_yolov8s_person_sint.pt
+runs/c02_detector/treino/*/weights/
+runs/c02_detector/treino/*/train_batch*.jpg
+runs/c02_detector/treino/*/val_batch*.jpg
