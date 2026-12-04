@@ -96,11 +96,35 @@ Da raiz do repositório pai:
 #    --protocolo c02: rótulo x modo efetivo, sem tiling, perfil c02, híbrido com confirmação do VLM; #118)
 python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-drone-tracking/runs/c02_deslizamento --validar --protocolo c02
 
-# 2. tabelas, CSV, figuras e contrastes (protocolo §6)
+# 2. tabelas, CSV, figuras e a análise pré-registrada (errata 3; subseção abaixo)
 python -X utf8 .zcode/skills/analise-resultados/scripts/agregar_runs.py npl-drone-tracking/runs/c02_deslizamento \
-  --saida npl-drone-artigo/results/c02_deslizamento --latex --csv --figuras \
-  --baseline varredura_fixa vlm_only yolo_only --condicao hibrido --familia
+  --protocolo c02 --saida npl-drone-artigo/results/c02_deslizamento --latex --csv --figuras
 ```
+
+O comando antigo (`--baseline varredura_fixa vlm_only yolo_only --condicao hibrido --familia`, o mesmo da c01) **não** é a análise da c02: roda Fisher bicaudal sem pares nem margem e usa uma família sem visão, FP nem abstenções; fica só como exploração e o agregador avisa quando é usado numa campanha c02.
+
+### Análise pré-registrada (errata 3, #119)
+
+Regra completa e justificativas: `runs/c02_deslizamento/protocolo.md` §8.1. Antes de analisar, confira as 48 células (12 seeds × 4 braços, uma run válida por célula; o `--validar` só confere o schema do que existe) — o relatório informa as seeds com os 4 braços e lista as que ficaram fora dos pares.
+
+Comando: o do passo 2 do §5 (da raiz do repositório pai).
+
+| O que sai | Onde |
+| --- | --- |
+| 11 contrastes pareados por seed, família Holm fechada (k = 11): hipótese, teste, n de pares, diferença, IC 95 % bootstrap, p bruto e p ajustado; vereditos de H1 (H1a e H1b), H2 e H3; tabela de resolução da H1a | stdout e `plano_c02.csv` |
+| tabela por condição (SR com Wilson; TTD pela primeira confirmação **verdadeira** só das runs que a alcançaram, com `k/n`) | `tabela.tex`, `resumo.csv` (métrica `ttd_verdadeira_evento_s`) |
+| figuras de SR, TTD (verdadeira, `k/n` nos rótulos) e passos | `c02_deslizamento_sr.pdf`, `..._ttd_verdadeira_evento_s.pdf`, `..._passos.pdf` |
+
+Pontos que o texto do artigo deve declarar:
+
+1. **H1 = H1a e H1b**, e só é "suportada" com os dois p ajustados `< 0,05`; senão é "não demonstrada (inconclusiva)", nunca "equivalente".
+2. Com 12 pares, a margem de −10 p.p. só é demonstrável se o híbrido superar o `vlm_only` (tudo concordante, como 12/12 contra 12/12, dá p = 0,28).
+3. O TTD é restrito a 600 s (sem confirmação verdadeira = censurada em 600 s); a média e a mediana da tabela são descritivas.
+4. S1–S7 são secundários e entram na mesma família.
+
+Com **n < 6 pares** (por exemplo, só a seed 1 gravada), todos os contrastes saem "insuficientes", sem p.
+
+Teste do que é puro (no repositório pai): `python3 -m pytest .zcode/skills/analise-resultados/scripts/test_agregar_runs.py -q`. Ele inclui a regressão byte a byte da c01 e a execução nos 4 manifests reais da seed 1.
 
 ## 6. Testes do que é puro
 
