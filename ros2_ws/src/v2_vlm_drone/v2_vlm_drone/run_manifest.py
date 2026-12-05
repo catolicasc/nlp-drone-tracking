@@ -521,15 +521,20 @@ def _termino(eventos: list[dict[str, Any]], finished: dict[str, Any], passos: in
 
 
 # ---------------------------------------------------------------- manifest
+CAMPO_BASELINE_GRADE = "baseline_grade"             # `config.amostragem.baseline_grade` (Emenda 2, #130): grade efetiva + pontos percorridos da varredura_fixa
 CAMPOS_AMOSTRAGEM_DO_GRAVADOR = ("espera_gt_s",)     # `config.amostragem.*` que o gravador decide e `started` nao sobrescreve
 
 
-def _campo_amostragem(config: dict[str, Any], started: dict[str, Any]) -> dict[str, Any]:
+def _campo_amostragem(config: dict[str, Any], started: dict[str, Any], finished: dict[str, Any] | None = None) -> dict[str, Any]:
     """`config.amostragem` (ADITIVO, #89): parametros efetivos de amostragem da missao. O recorder traz os do
     `sim.yaml` (`camera_hz`, `render_hz`) em `config.amostragem`; o agente traz os seus em `started.amostragem`
     (o evento vence). EXCECAO (#110): `espera_gt_s` e do GRAVADOR (e dele o pareador que decide casado x expirado), entao o
     valor efetivo em `config.amostragem` prevalece sobre o de `started.amostragem`. Uma reconstrucao preserva o que o
-    manifest anterior ja tinha. Sem nenhum dos dois (run anterior a #89) o campo nao aparece."""
+    manifest anterior ja tinha. Sem nenhum dos dois (run anterior a #89) o campo nao aparece.
+    `baseline_grade` (Emenda 2, #130, rodada 4; so a `varredura_fixa`): a grade efetiva vem do `started`; os pontos percorridos so existem no
+    `finished` (`grade_pontos_percorridos`) e entram aqui como `baseline_grade.pontos_percorridos`, o numero que o artigo cita (quantos dos 24 pontos
+    couberam no orcamento). Sem `finished.grade_pontos_percorridos` o campo NAO e inventado (nem preenchido com 0): fica o que o manifest anterior
+    tinha, ou ausente; quem decide se a falta reprova e o validador."""
     da_config = config.get("amostragem")
     do_started = started.get("amostragem")
     da_config = da_config if isinstance(da_config, dict) else {}
@@ -537,6 +542,13 @@ def _campo_amostragem(config: dict[str, Any], started: dict[str, Any]) -> dict[s
     for campo in CAMPOS_AMOSTRAGEM_DO_GRAVADOR:
         if campo in da_config:
             am[campo] = da_config[campo]
+    grade = am.get(CAMPO_BASELINE_GRADE)
+    if isinstance(grade, dict):
+        anterior = da_config.get(CAMPO_BASELINE_GRADE)      # uma reconstrucao sem `finished` preserva os percorridos que o manifest anterior tinha
+        grade = {**(anterior if isinstance(anterior, dict) else {}), **grade}
+        if isinstance(finished, dict) and "grade_pontos_percorridos" in finished:
+            grade["pontos_percorridos"] = finished["grade_pontos_percorridos"]
+        am[CAMPO_BASELINE_GRADE] = grade
     return {"amostragem": am} if am else {}
 
 
@@ -1089,7 +1101,7 @@ def build_manifest(
             "vlm_pool": started.get("vlm_pool"),
             "yolo_confirm_vlm": started.get("yolo_confirm_vlm"),
             "limites": config.get("limites") or started.get("limits") or {},
-            **_campo_amostragem(config, started),
+            **_campo_amostragem(config, started, finished),
             **_campo_detector(config, started),
             "max_steps": max_steps,
             "perception_mode": perception_mode,

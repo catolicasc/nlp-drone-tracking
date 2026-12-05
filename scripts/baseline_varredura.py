@@ -35,7 +35,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from v2_vlm_drone.baseline import grade_varredura, regra_parada, resumo_varredura
+from v2_vlm_drone.baseline import descricao_grade, grade_varredura, regra_parada, resumo_varredura
 from v2_vlm_drone.confirmacao_instancia import politica_postura_sem_vlm, regra_confirmacao
 from v2_vlm_drone.postura_caixa import CAMERA_PITCH_DOWN_DEG_PADRAO
 from v2_vlm_drone.memory import V2Memory
@@ -196,8 +196,11 @@ class BaselineVarredura(Node):
             # a MESMA funcao de postura do agente (`confirmacao_instancia.por_yolo` -> `postura_caixa.classificar_postura`,
             # via detect_person_in_frame) e a mesma politica `politica_postura_sem_vlm` (#111)
             # `baseline_regra_parada` (Emenda 2, #130): o manifest guarda a regra que a run obedeceu (`config.amostragem`)
+            # `baseline_grade` (Emenda 2, #130, rodada 4): a grade EFETIVA (alturas, passo de yaw, total de pontos); o `finished` leva
+            # `grade_pontos_percorridos` e o gravador junta os dois em `config.amostragem.baseline_grade`
             "amostragem": {**regra_confirmacao(), **self._tools.amostragem_associacao(),
-                           "baseline_regra_parada": regra_parada(a.stop_on_found)},
+                           "baseline_regra_parada": regra_parada(a.stop_on_found),
+                           "baseline_grade": descricao_grade(self._grade, a.yaw_step)},
             "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade),
                       "regra_parada": regra_parada(a.stop_on_found)},
             **({"sem_assinante_status": True} if self._sem_assinante else {}),
@@ -215,7 +218,8 @@ class BaselineVarredura(Node):
         self._publish({"event": "vlm_step", "step": 1, "max_steps": len(self._grade)})
         tk = self._tool("takeoff", {"z": self._grade[0].altura_m})
         if not tk.get("ok"):
-            self._finish({"event": "finished", "success": False, "summary": f"decolagem falhou: {tk.get('error', tk)}"[:300]})
+            self._finish({"event": "finished", "success": False, "summary": f"decolagem falhou: {tk.get('error', tk)}"[:300],
+                          "grade_pontos": len(self._grade), "grade_pontos_percorridos": 0, "grade_confirmacoes": 0})
             return 1
         if a.hover_apos_decolar > 0:
             self._tool("hover", {"duration_sec": a.hover_apos_decolar})

@@ -811,7 +811,7 @@ normalmente** (`land {}`; o alvo já está marcado) se houve ao menos uma confir
 `complete_task` (`success` = houve confirmação; quem pontua é o gravador, pelo IoU). Sem confirmação,
 esgotada a grade, pousa com `force=true`. Não há VLM nem decisão em laço. A regra efetiva fica em
 `config.amostragem.baseline_regra_parada` (`grade_completa`; `primeira_deteccao` só com `--stop-on-found`,
-a regra das 12 runs pré-emenda) e o `finished` leva `grade_pontos_percorridos`. O `resumo_agente` sai de
+a regra das 12 runs pré-emenda) e o `finished` leva `grade_pontos_percorridos`. A grade efetiva e quantos pontos foram percorridos chegam ao manifest em `config.amostragem.baseline_grade` (`alturas_m`, `yaw_step_deg`, `pontos`, `pontos_percorridos`; rodada 4 da #130): a grade sai do `started.amostragem` (`baseline.descricao_grade`), os percorridos do `finished` (`run_manifest._campo_amostragem`), inclusive no `finished` da decolagem que falha (0 de 24); o gravador não inventa o número sem o `finished`. O `resumo_agente` sai de
 `baseline.resumo_varredura` a partir de `politica_postura_sem_vlm()` (#127).
 
 Desde a #92 `found` exige **pessoa deitada** (a mesma função pura de postura por caixa do agente, via `detect_person_in_frame`); pessoa em pé não para a varredura.

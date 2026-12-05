@@ -200,6 +200,88 @@ def _carregar_script():
     return mod
 
 
+# ---------------------------------------------------------------- rodada 4 da #130: a grade e os pontos percorridos chegam ao MANIFEST
+# O `finished` ja levava `grade_pontos_percorridos`, mas o manifest nao: o agregador nao tinha de onde tirar "quantos dos 24 pontos couberam no
+# orcamento de 600 s" (a medida que substitui a estimativa de ~78 s do item (iii)) e um manifest forjado nao tinha como ser contrastado com a grade.
+GRADE_24 = {"alturas_m": [3.0, 6.0, 9.0], "yaw_step_deg": 45.0, "pontos": 24}
+
+
+def _grade_do_manifest(node, **kw):
+    return _manifest(node, **kw)["config"]["amostragem"].get("baseline_grade")
+
+
+def test_started_registra_a_grade_efetiva():
+    tools = FakeTools(respostas={"detect_person_in_frame": DET_POS})
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    node.run()
+    started = next(e for e in node.eventos if e["event"] == "started")
+    assert started["amostragem"]["baseline_grade"] == GRADE_24            # alturas na ordem da grade, passo de yaw, total de pontos
+    assert "pontos_percorridos" not in started["amostragem"]["baseline_grade"]   # so existe no `finished`
+
+
+def test_manifest_da_grade_completa_registra_a_grade_e_24_de_24():
+    tools = FakeTools(respostas={"detect_person_in_frame": DET_POS})
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    assert node.run() == 0
+    assert _grade_do_manifest(node) == {**GRADE_24, "pontos_percorridos": 24}
+
+
+def test_manifest_do_corte_por_tempo_registra_quantos_pontos_couberam():
+    timeout = (False, "timeout_tempo: orcamento de tempo excedido (601s simulacao > 600s)", "tempo")
+    tools = FakeTools(voo=[(True, "", "")] * 6 + [timeout], respostas={"detect_person_in_frame": DET_POS})
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    assert node.run() == 4
+    assert _grade_do_manifest(node) == {**GRADE_24, "pontos_percorridos": 2}
+
+
+def test_manifest_do_corte_no_pouso_registra_a_grade_inteira():
+    tools = FakeTools(respostas={"detect_person_in_frame": DET_POS}, prazo=[(True, "orcamento de tempo excedido (601s simulacao > 600s)")])
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    assert node.run() == 4
+    assert _grade_do_manifest(node, t1_sim=601.0) == {**GRADE_24, "pontos_percorridos": 24}
+
+
+def test_manifest_da_regra_pre_emenda_registra_um_ponto_de_24():
+    tools = FakeTools(respostas={"detect_person_in_frame": DET_POS})
+    node, _ = _baseline(tools, stop_on_found=True, **GRADE_PROTOCOLO)
+    assert node.run() == 0
+    assert _grade_do_manifest(node) == {**GRADE_24, "pontos_percorridos": 1}
+
+
+def test_manifest_da_falha_de_decolagem_registra_zero_pontos_nao_ausencia():
+    """A decolagem que falha tambem fecha a missao com o `finished` da grade (0 de 24): `ausente` nao e `zero` para o validador."""
+    tools = FakeTools(respostas={"takeoff": {"ok": False, "error": "sem OFFBOARD"}})
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    assert node.run() == 1
+    assert _final(node)["grade_pontos"] == 24 and _final(node)["grade_pontos_percorridos"] == 0
+    assert _grade_do_manifest(node) == {**GRADE_24, "pontos_percorridos": 0}
+
+
+def test_gravador_nao_inventa_pontos_percorridos_sem_finished_e_preserva_a_reconstrucao():
+    from v2_vlm_drone import run_manifest as rm
+
+    started = {"amostragem": {"baseline_grade": dict(GRADE_24)}}
+    # sem `grade_pontos_percorridos` no `finished` (ou sem `finished`): o campo nao aparece (nada de 0 por omissao)
+    assert rm._campo_amostragem({}, started, {"event": "finished"})["amostragem"]["baseline_grade"] == GRADE_24
+    assert rm._campo_amostragem({}, started)["amostragem"]["baseline_grade"] == GRADE_24
+    # o valor do `finished` entra como veio (o validador e quem julga o tipo); o `started` nao e alterado
+    assert rm._campo_amostragem({}, started, {"grade_pontos_percorridos": "24"})["amostragem"]["baseline_grade"]["pontos_percorridos"] == "24"
+    assert "pontos_percorridos" not in started["amostragem"]["baseline_grade"]
+    # reconstrucao sem o `finished` preserva o que o manifest anterior ja tinha
+    anterior = {"amostragem": {"baseline_grade": {**GRADE_24, "pontos_percorridos": 17}}}
+    assert rm._campo_amostragem(anterior, started)["amostragem"]["baseline_grade"] == {**GRADE_24, "pontos_percorridos": 17}
+    # e o `finished` da reconstrucao vence o manifest anterior
+    assert rm._campo_amostragem(anterior, started, {"grade_pontos_percorridos": 24})["amostragem"]["baseline_grade"]["pontos_percorridos"] == 24
+
+
+def test_condicao_com_agente_nao_ganha_baseline_grade():
+    """So a varredura declara a grade: um `started` de agente (sem `baseline_grade`) nao a ganha so porque o `finished` traz o campo."""
+    from v2_vlm_drone import run_manifest as rm
+
+    am = rm._campo_amostragem({}, {"amostragem": {"yolo_model": "m.pt"}}, {"grade_pontos_percorridos": 5})
+    assert am == {"amostragem": {"yolo_model": "m.pt"}}
+
+
 # ---------------------------------------------------------------- #127: a prosa sai da politica efetiva
 def test_toda_politica_de_postura_tem_descricao_na_prosa():
     """Politica nova sem descricao quebra aqui, em vez de a prosa do manifest dizer o que a run nao fez."""

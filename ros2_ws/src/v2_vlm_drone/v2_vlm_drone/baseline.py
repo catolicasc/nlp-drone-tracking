@@ -95,3 +95,10 @@ def grade_varredura(alturas: list[float], yaw_step_deg: float, *, min_alt_m: flo
     if not pontos:
         raise ValueError("grade vazia: verifique alturas e limites")
     return pontos
+
+
+def descricao_grade(grade: list[PontoGrade], yaw_step_deg: float) -> dict:
+    """Grade EFETIVA da varredura, para `config.amostragem.baseline_grade` do manifest (Emenda 2, #130, rodada 4): as alturas na ordem em que a
+    grade as percorre, o passo de yaw e o total de pontos. Vai no `started` (`amostragem`); o `finished` acrescenta `grade_pontos_percorridos` e o
+    gravador junta os dois (`run_manifest._campo_amostragem`), de modo que o manifest diga quantos dos `pontos` couberam no orcamento."""
+    return {"alturas_m": list(dict.fromkeys(p.altura_m for p in grade)), "yaw_step_deg": float(yaw_step_deg), "pontos": len(grade)}
