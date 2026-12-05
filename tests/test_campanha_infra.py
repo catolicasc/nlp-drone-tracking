@@ -370,3 +370,32 @@ def test_primeira_execucao_continua_usando_os_nomes_de_sempre(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert sorted(p.name for p in (raiz / "runs" / "cX_teste" / "logs").iterdir()) == ["isaac_seed1.log", "sim_seed1.yaml"]
 
+
+
+# ------------------------------------------------------------------ rodada 3 da #130: `seed` nulo nao derruba a retomada; o `sim_seed` nunca e sobrescrito por corrida
+@pytestmark_driver
+@pytest.mark.parametrize("seed_estranha", [None, "1", True, 1.5, [1], {}])
+def test_manifest_de_queda_parcial_com_seed_estranha_nao_derruba_a_retomada_nem_duplica_a_run_valida(tmp_path, seed_estranha):
+    """`int(j.get("seed", -1))` ficava FORA do `try`: um manifest com `seed: null` encerrava o Python com rc=1 antes de varrer os demais e o driver
+    re-executava e DUPLICAVA uma seed que ja tinha run pos-emenda valida."""
+    raiz, env = _arvore_driver(tmp_path, [])
+    camp = raiz / "runs" / "cX_teste"
+    (camp / "ambiente.env").write_text(AMBIENTE_E2, encoding="utf-8")
+    for i in range(40):        # a ordem do `glob` e a do sistema de arquivos: 40 estranhos para a valida quase nunca ser a primeira visitada (com o `int()` fora do `try` o laco morria no 1o)
+        (camp / f"run_000_{i:02d}").mkdir(parents=True)
+        (camp / f"run_000_{i:02d}" / "manifest.json").write_text(
+            json.dumps({"seed": seed_estranha, "condicao": "varredura_fixa", "valida": False}) if i % 2 else "[1, 2]", encoding="utf-8")   # `[1, 2]`: JSON valido que nao e objeto
+    _manifest_baseline(camp, "run_101_1", seed=1, regra="grade_completa")                # a pos-emenda valida da seed 1
+    r = _driver(raiz, env, "--seeds", "1", "--condicoes", "varredura_fixa", "--retomar", "--dry")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _pendentes(camp, 1) == []                                                    # seed 1 ja tem a run valida: pulada, nao duplicada
+    assert "Traceback" not in r.stdout + r.stderr
+
+
+@pytestmark_driver
+def test_o_driver_nao_usa_cp_n_e_cria_o_sim_seed_antes_de_copiar():
+    """`cp -n` devolve 0 com o destino existente (coreutils 8.32 e 9.4): uma colisao em corrida nao seria detectada. O driver cria o arquivo (atomico) e copia por cima do SEU."""
+    fonte = (RAIZ / "scripts" / "win" / "campanha.sh").read_text(encoding="utf-8")
+    codigo = "\n".join(l for l in fonte.splitlines() if not l.lstrip().startswith("#"))      # os comentarios citam `cp -n` para explicar a troca
+    assert "cp -n" not in codigo and "caminho_sem_sobrescrever" not in codigo               # o driver nao escolhe o nome num passo e escreve noutro
+    assert 'criar_arquivo_novo "$ISAAC_LOG_DIR/sim_seed$seed.yaml"' in codigo and 'criar_arquivo_novo "$ISAAC_LOG_DIR/isaac_seed$1.log"' in codigo

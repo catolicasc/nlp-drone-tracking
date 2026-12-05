@@ -100,6 +100,23 @@ def montar_metadados_evidencia(
     return out
 
 
+def diretorio_novo_da_evidencia(base_dir: Path) -> Path:
+    """Cria (atomico) o diretorio de uma evidencia: `search_<AAAAMMDD_HHMMSS>` e, se ele ja existe (duas confirmacoes no MESMO segundo de parede:
+    a baseline da Emenda 2 percorre 24 pontos e confirma varias vezes), `search_<...>_<n>`. O nome so tinha resolucao de 1 s e a segunda gravacao
+    sobrescrevia PNG e JSON da primeira, perdendo a evidencia de uma confirmacao (rodada 3 da #130). `mkdir(exist_ok=False)` e a escolha: dois
+    gravadores simultaneos nunca recebem o mesmo diretorio."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    base_dir.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while True:
+        run_dir = base_dir / (f"search_{stamp}" if n == 1 else f"search_{stamp}_{n}")
+        try:
+            run_dir.mkdir()
+            return run_dir
+        except FileExistsError:
+            n += 1
+
+
 def save_search_evidence(
     image: Image,
     metadata: dict[str, Any],
@@ -109,9 +126,7 @@ def save_search_evidence(
     mission_id: str | None = None,
     intrinsecos: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    run_dir = base_dir / f"search_{stamp}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = diretorio_novo_da_evidencia(base_dir)
     image_path = run_dir / f"{label}.png"
     meta_path = run_dir / f"{label}.json"
     completo = montar_metadados_evidencia(metadata, mission_id=mission_id, intrinsecos=intrinsecos,

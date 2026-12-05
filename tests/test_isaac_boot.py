@@ -183,3 +183,58 @@ def test_caminho_sem_sobrescrever_nunca_devolve_um_caminho_que_existe(tmp_path, 
         vistos.add(novo)
     assert alvo.read_text(encoding="utf-8") == "evidencia\n"
 
+
+
+# ------------------------------------------------------------------ criar_arquivo_novo (#130, rodada 3): escolher E criar, atomico; symlink quebrado conta como existente
+def _criar(caminho: Path, *, check: bool = True) -> subprocess.CompletedProcess:
+    script = f'source "{LIB.as_posix()}"; criar_arquivo_novo "{caminho.as_posix()}"'
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30, check=check)
+
+
+def test_criar_arquivo_novo_cria_o_proprio_caminho_quando_livre_e_nao_trunca_o_existente(tmp_path):
+    alvo = tmp_path / "isaac_seed1.log"
+    r = _criar(alvo)
+    assert r.stdout == alvo.as_posix() and alvo.is_file() and alvo.stat().st_size == 0
+    alvo.write_text("evidencia do boot anterior\n", encoding="utf-8")
+    r2 = _criar(alvo)
+    assert r2.stdout != alvo.as_posix() and Path(r2.stdout).is_file() and Path(r2.stdout).stat().st_size == 0
+    assert alvo.read_text(encoding="utf-8") == "evidencia do boot anterior\n"             # o original intacto
+
+
+def test_criar_arquivo_novo_em_diretorio_ausente_falha_sem_criar_nada(tmp_path):
+    r = _criar(tmp_path / "nao_existe" / "isaac_seed1.log", check=False)
+    assert r.returncode == 1 and r.stdout == "" and not (tmp_path / "nao_existe").exists()
+
+
+def test_criar_arquivo_novo_nao_devolve_um_symlink_quebrado(tmp_path):
+    alvo = tmp_path / "isaac_seed1.log"
+    try:
+        alvo.symlink_to(tmp_path / "alvo_que_nao_existe")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink indisponivel neste sistema de arquivos")
+    novo = _criar(alvo).stdout
+    assert novo != alvo.as_posix() and Path(novo).is_file() and not Path(novo).is_symlink()
+    assert not (tmp_path / "alvo_que_nao_existe").exists()                               # nada foi criado atras do symlink
+
+
+def test_lancamentos_simultaneos_no_mesmo_segundo_recebem_arquivos_distintos_e_nenhum_e_truncado(tmp_path):
+    """A corrida do parecer: dois lancamentos no mesmo segundo escolhiam o mesmo nome e o segundo truncava o primeiro."""
+    alvo = tmp_path / "isaac_seed1.log"
+    alvo.write_text("boot pre-emenda\n", encoding="utf-8")
+    script = (f'source "{LIB.as_posix()}"; '
+              f'for i in $(seq 1 12); do ( c="$(criar_arquivo_novo "{alvo.as_posix()}")" && echo "dono $i" >> "$c" && echo "$c" >> "{(tmp_path / "caminhos.txt").as_posix()}" ) & done; wait')
+    subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60, check=True)
+    caminhos = (tmp_path / "caminhos.txt").read_text(encoding="utf-8").split()
+    assert len(caminhos) == 12 and len(set(caminhos)) == 12                              # nenhum par recebeu o mesmo arquivo
+    donos = sorted(Path(c).read_text(encoding="utf-8").strip() for c in caminhos)
+    assert donos == sorted(f"dono {i}" for i in range(1, 13))                              # cada arquivo guarda so o que o seu dono escreveu
+    assert alvo.read_text(encoding="utf-8") == "boot pre-emenda\n"
+
+
+def test_caminho_sem_sobrescrever_trata_symlink_quebrado_como_existente(tmp_path):
+    alvo = tmp_path / "sim_seed1.yaml"
+    try:
+        alvo.symlink_to(tmp_path / "nada")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink indisponivel neste sistema de arquivos")
+    assert _caminho_novo(alvo) != alvo.as_posix()

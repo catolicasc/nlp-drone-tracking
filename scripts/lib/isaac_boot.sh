@@ -22,7 +22,14 @@
 #   Imprime <caminho> se ele NAO existe; se existe, imprime um nome NOVO que tambem nao existe: <base>.<AAAAMMDDTHHMMSS>[.n]<ext>
 #   (`isaac_seed1.log` -> `isaac_seed1.20261205T031500.log`). Nunca devolve um caminho existente. Existe para a re-execucao de uma seed (Emenda 2,
 #   #130, rodada 2): `preparar_log_isaac` TRUNCA o log, e o log de boot de uma execucao anterior (fora do Git, a campanha original nao volta) e
-#   evidencia insubstituivel. O driver passa a `preparar_log_isaac`/`cp` so caminhos devolvidos por esta funcao.
+#   evidencia insubstituivel. Um symlink (mesmo quebrado) conta como existente. So ESCOLHE o nome: nao o reserva (ver `criar_arquivo_novo`).
+#
+# criar_arquivo_novo <caminho>
+#   Escolhe (`caminho_sem_sobrescrever`) E CRIA, de forma atomica, um arquivo vazio que nao existia (noclobber: `set -C; : >`), e imprime o caminho
+#   criado. Se dois lancamentos escolhem o mesmo nome no mesmo segundo, so um cria; o outro perde a corrida, escolhe de novo (o carimbo ou o `.n` muda)
+#   e nunca trunca o do primeiro. Devolve 1 quando nao da para criar por outro motivo (diretorio ausente, sem permissao): nada e truncado. E o que o
+#   driver usa para `isaac_seed<S>.log` e `sim_seed<S>.yaml` (rodada 3 da #130: `cp -n` devolve 0 mesmo com o destino existente, e escolher o nome
+#   num passo e escrever noutro deixava uma janela entre os dois).
 #
 # lancar_em_log <log> <cmd...>
 #   Prepara o log (`preparar_log_isaac`) no pai e lanca <cmd...> em segundo plano com stdout/stderr em APPEND
@@ -33,14 +40,27 @@ ISAAC_BOOT_PID=""
 ISAAC_BOOT_MARCADOR_PRONTO='[boot] PRONTO'
 ISAAC_BOOT_MARCADOR_FATAL='[boot] FATAL'
 
+_existe() { [ -e "$1" ] || [ -L "$1" ]; }   # `-e` e falso para symlink quebrado, e o destino "livre" seria o proprio symlink
+
 caminho_sem_sobrescrever() {
   local c="$1" ext base stamp cand n=1
-  if [ ! -e "$c" ]; then printf '%s' "$c"; return 0; fi
+  if ! _existe "$c"; then printf '%s' "$c"; return 0; fi
   case "${c##*/}" in *.*) ext=".${c##*.}"; base="${c%"$ext"}" ;; *) ext=""; base="$c" ;; esac
   stamp="$(date +%Y%m%dT%H%M%S)"
   cand="$base.$stamp$ext"
-  while [ -e "$cand" ]; do n=$((n + 1)); cand="$base.$stamp.$n$ext"; done
+  while _existe "$cand"; do n=$((n + 1)); cand="$base.$stamp.$n$ext"; done
   printf '%s' "$cand"
+}
+
+criar_arquivo_novo() {
+  local c="$1" cand tentativa=0
+  while [ "$tentativa" -lt 100 ]; do
+    tentativa=$((tentativa + 1))
+    cand="$(caminho_sem_sobrescrever "$c")" || return 1
+    if ( set -C; : > "$cand" ) 2>/dev/null; then printf '%s' "$cand"; return 0; fi
+    _existe "$cand" || return 1      # nao foi corrida (diretorio ausente, sem permissao...): nao insiste
+  done
+  return 1
 }
 
 preparar_log_isaac() {

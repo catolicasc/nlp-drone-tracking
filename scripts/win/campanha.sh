@@ -96,9 +96,12 @@ if cond != "varredura_fixa":
 for m in d.glob("run_*/manifest.json"):
     try:
         j = json.loads(m.read_text(encoding="utf-8"))
+        s = j.get("seed")
+        if isinstance(s, bool) or not isinstance(s, int):    # `seed` nulo, textual ou ausente: manifest de queda parcial; pula, nunca derruba o laco (rodada 3 da #130)
+            continue
     except Exception:
         continue
-    if int(j.get("seed", -1)) != seed or j.get("condicao") != cond or not j.get("valida"):
+    if s != seed or j.get("condicao") != cond or not j.get("valida"):
         continue
     cfg = j.get("config")
     am = cfg.get("amostragem") if isinstance(cfg, dict) else None
@@ -116,8 +119,8 @@ derrubar_tudo() {
 
 subir_isaac() {  # $1 = seed; falha rapido se o app aborta (saida fatal no log) ou o processo termina (issue #59)
   # NUNCA sobrescreve o log de boot de uma execucao anterior (evidencia fora do Git): se `isaac_seed<S>.log` ja existe, o boot novo grava num nome novo
-  local L; L="$(caminho_sem_sobrescrever "$ISAAC_LOG_DIR/isaac_seed$1.log")"
-  [ ! -e "$L" ] || { log "ERRO: o log de boot $L ja existe e nao sera truncado"; return 1; }
+  # `criar_arquivo_novo` escolhe E cria o arquivo (atomico): dois lancamentos no mesmo segundo nao recebem o mesmo nome
+  local L; L="$(criar_arquivo_novo "$ISAAC_LOG_DIR/isaac_seed$1.log")" || { log "ERRO: nao consegui criar um log de boot NOVO em $ISAAC_LOG_DIR para a seed $1; nada foi truncado"; return 1; }
   [ "$L" = "$ISAAC_LOG_DIR/isaac_seed$1.log" ] || log "AVISO: $ISAAC_LOG_DIR/isaac_seed$1.log ja existe (execucao anterior da seed $1); o boot desta execucao grava em $L"
   # lancar_em_log trunca o log no processo pai ANTES de lancar e abre o filho em append: a espera nunca le a tentativa anterior (#64); o caminho e NOVO
   lancar_em_log "$L" bash -c 'cd "$1" && RATE_LOG_S=60 PEOPLE_DIAG_S=0 HEADLESS=1 exec powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400' _ "$ROOT" \
@@ -165,9 +168,10 @@ for seed in $SEEDS; do
   derrubar_tudo
   python -I -X utf8 "$ROOT/scripts/lib/yamlset.py" "people.victims.seed=$seed" "people.seed=$seed" >/dev/null
   if [ -n "$PERFIL" ]; then python -I -X utf8 "$ROOT/scripts/lib/yamlset.py" "scenario.profile=$PERFIL" >/dev/null || { log "ERRO: nao consegui gravar scenario.profile=$PERFIL"; continue; }; fi
-  SIM_SEED_YAML="$(caminho_sem_sobrescrever "$ISAAC_LOG_DIR/sim_seed$seed.yaml")"   # nunca reescreve o sim_seed<S>.yaml de uma execucao anterior
+  # nunca reescreve o sim_seed<S>.yaml de uma execucao anterior: o arquivo e CRIADO (atomico) antes da copia; `cp -n` devolve 0 mesmo com o destino existente
+  SIM_SEED_YAML="$(criar_arquivo_novo "$ISAAC_LOG_DIR/sim_seed$seed.yaml")" || { log "ERRO: nao consegui criar $ISAAC_LOG_DIR/sim_seed$seed.yaml sem sobrescrever"; derrubar_tudo; continue; }
   [ "$SIM_SEED_YAML" = "$ISAAC_LOG_DIR/sim_seed$seed.yaml" ] || log "AVISO: sim_seed$seed.yaml ja existe (execucao anterior); a copia efetiva desta execucao fica em $SIM_SEED_YAML"
-  cp -n "$SIM_YAML" "$SIM_SEED_YAML" || { log "ERRO: nao consegui gravar $SIM_SEED_YAML sem sobrescrever"; derrubar_tudo; continue; }
+  cp "$SIM_YAML" "$SIM_SEED_YAML" || { log "ERRO: nao consegui copiar o sim.yaml para $SIM_SEED_YAML (o arquivo e novo: nada foi sobrescrito)"; derrubar_tudo; continue; }
   subir_isaac "$seed" || { derrubar_tudo; continue; }
   subir_px4_mavros || { log "ERRO: PX4/MAVROS nao conectaram (seed $seed)"; derrubar_tudo; continue; }
   for cond in $pend; do

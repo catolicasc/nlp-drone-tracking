@@ -873,3 +873,119 @@ def test_a_coluna_associacao_sai_no_csv_e_so_usa_o_vocabulario_declarado(cenario
     assert [x["associacao"] for x in linhas] == ["legado", "origem", "indisponivel", ""]       # evidencia ausente: sem coluna
     assert {x["associacao"] for x in linhas} - {""} <= set(rp.ASSOCIACOES_REPONTUACAO)
     assert "associacao" in rp.COLUNAS and "associacao_motivo" in rp.COLUNAS
+
+
+# ------------- qual boot e o da run (#130, rodada 3): sessao do GT x `[ground_truth] sessao ... publicada` do log; sem casamento inequivoco, recusa
+SESSAO_PRE = "93ec194d38bd4ed4b31070e5f112b3a6"      # boot da execucao pre-emenda da seed 1
+SESSAO_POS = "5c0de1ffa11ed0f0aaaabbbbccccdddd"      # boot da re-execucao (Emenda 2)
+
+
+def _log_boot(campanha: Path, nome: str, sessao: str | None, *, camera=None, terreno=TERRENO) -> Path:
+    """Log de boot `logs/<nome>` com a linha da sessao (None = log legado, sem ela) e a `Config carregada:`."""
+    cfg = {"world": {"terrain": terreno}, "people": PESSOAS_ISAAC, "sensors": {"camera": CAMERA if camera is None else camera}}
+    (campanha / "logs").mkdir(exist_ok=True)
+    linhas = ["[setup] ruido antes"]
+    if sessao:
+        linhas += [f"[ground_truth] sessao {sessao[:8]} publicada (em andamento) -> C:\\x\\sessao_atual.json",
+                   f"[ground_truth] sessao {sessao[:8]} publicada (completa) -> C:\\x\\sessao_atual.json"]
+    linhas += [f"Config carregada: {cfg!r}", "[setup] ruido depois"]
+    p = campanha / "logs" / nome
+    p.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+    return p
+
+
+def _run_com_sessao(cenario, sessao: str | None, *, nome="run_001_1", pos_emenda=False) -> None:
+    """`_run_com_cena_do_isaac` sem log, com `session_id` no GT e, se pedido, `baseline_regra_parada` (so a run pos-Emenda 2 o grava)."""
+    raiz, c, _ = cenario
+    hm = json.loads((raiz / "apps/isaac_app/standalone/assets/terrains" / TERRENO / "heightmap.json").read_text(encoding="utf-8"))
+    hash_real = rp.gtm.cena_hash(PESSOAS_ISAAC, hm)
+    _run(c, nome, "yolo_only", "yolo", _evidencia([(0.9, PE_CENTRO)]))
+    for arq in ("manifest.json", "ground_truth.json"):
+        p = c / nome / arq
+        j = json.loads(p.read_text(encoding="utf-8"))
+        (j["config"] if arq == "manifest.json" else j)["cena_hash"] = hash_real
+        if arq == "ground_truth.json" and sessao:
+            j["session_id"] = sessao
+        if arq == "manifest.json" and pos_emenda:
+            j["config"]["amostragem"] = {"baseline_regra_parada": "grade_completa"}
+        p.write_text(json.dumps(j), encoding="utf-8")
+
+
+def test_run_pre_e_pos_emenda_pegam_cada_uma_o_seu_boot_pelo_carimbo_da_sessao(cenario):
+    c = cenario[1]
+    _log_boot(c, "isaac_seed1.log", SESSAO_PRE, camera={**CAMERA, "pitch_down_deg": 35.0})                  # o boot velho: outra camera
+    _log_boot(c, "isaac_seed1.20261205T031500.log", SESSAO_POS)                                              # o boot da re-execucao: a camera certa
+    _run_com_sessao(cenario, SESSAO_POS, pos_emenda=True)
+    linha = _rodar(cenario)[0][0]
+    assert linha["pareamento"] == "ok" and linha["classe_projetada"] == pa.VERDADEIRA_PROJETADA        # NAO usou o log de nome fixo (35 graus divergiria)
+    _run_com_sessao(cenario, SESSAO_PRE)
+    assert _rodar(cenario)[0][0]["motivo_sem_projecao"] == rp.MOTIVO_CALIBRACAO                        # a run pre-emenda ve o boot velho (camera de 35 graus)
+
+
+def test_run_pos_emenda_com_so_o_log_pre_emenda_e_recusada_em_vez_de_certificada_em_silencio(cenario):
+    c = cenario[1]
+    _log_boot(c, "isaac_seed1.log", SESSAO_PRE)                       # o unico log: o boot da execucao anterior
+    _run_com_sessao(cenario, SESSAO_POS, pos_emenda=True)
+    with pytest.raises(rp.RepontuacaoErro, match="nenhum log de boot .* anuncia a sessao 5c0de1ff"):
+        _rodar(cenario)
+
+
+def test_main_recusa_com_erro_saida_2_e_sem_escrever_csv(cenario, tmp_path, capsys):
+    pytest.importorskip("yaml")
+    raiz, campanha, _ = cenario
+    _log_boot(campanha, "isaac_seed1.log", SESSAO_PRE)
+    _run_com_sessao(cenario, SESSAO_POS, pos_emenda=True)
+    sim = _sim_yaml(tmp_path)
+    assert rp.main([str(campanha), "--sim-yaml", str(sim), "--raiz", str(raiz)]) == 2
+    err = capsys.readouterr().err
+    assert "erro:" in err and "anuncia a sessao" in err
+    assert not (campanha / rp.ARQ_LINHAS).exists() and not (campanha / rp.ARQ_RESUMO).exists()
+
+
+def test_sessao_da_run_que_nenhum_log_anuncia_e_recusada_mesmo_sem_run_pos_emenda(cenario):
+    c = cenario[1]
+    _log_boot(c, "isaac_seed1.log", SESSAO_PRE)
+    _run_com_sessao(cenario, "ffffffff" + "0" * 24)
+    with pytest.raises(rp.RepontuacaoErro, match="anuncia a sessao ffffffff"):
+        _rodar(cenario)
+
+
+def test_dois_logs_que_anunciam_a_mesma_sessao_sao_ambiguos(cenario):
+    c = cenario[1]
+    _log_boot(c, "isaac_seed1.log", SESSAO_PRE)
+    _log_boot(c, "isaac_seed1.20261205T031500.log", SESSAO_PRE)
+    _run_com_sessao(cenario, SESSAO_PRE)
+    with pytest.raises(rp.RepontuacaoErro, match="mais de um log de boot anuncia"):
+        _rodar(cenario)
+
+
+def test_varios_logs_sem_sessao_verificavel_nao_se_escolhe_um(cenario):
+    c = cenario[1]
+    _log_boot(c, "isaac_seed1.log", None)
+    _log_boot(c, "isaac_seed1.20261205T031500.log", None)                    # dois boots, nenhum anuncia sessao
+    _run_com_sessao(cenario, SESSAO_PRE)
+    with pytest.raises(rp.RepontuacaoErro, match="2 logs de boot"):
+        _rodar(cenario)
+    _run_com_sessao(cenario, None)                                           # GT sem session_id: tambem nao casa
+    with pytest.raises(rp.RepontuacaoErro, match="2 logs de boot"):
+        _rodar(cenario)
+
+
+def test_run_pos_emenda_com_log_legado_sem_sessao_e_recusada_mas_a_pre_emenda_segue_como_antes(cenario):
+    c = cenario[1]
+    _log_boot(c, "isaac_seed1.log", None)                                    # um unico log legado
+    _run_com_sessao(cenario, SESSAO_POS, pos_emenda=True)
+    with pytest.raises(rp.RepontuacaoErro, match="pos-Emenda 2"):
+        _rodar(cenario)
+    _run_com_sessao(cenario, SESSAO_PRE)                                     # run anterior a Emenda 2: o comportamento antigo (um so log, sem como casar)
+    assert _rodar(cenario)[0][0]["pareamento"] == "ok"
+
+
+def test_log_de_outra_seed_com_prefixo_igual_nao_entra_nos_candidatos(cenario):
+    c = cenario[1]
+    _log_boot(c, "isaac_seed1.log", SESSAO_PRE)
+    _log_boot(c, "isaac_seed10.log", SESSAO_POS)
+    _log_boot(c, "isaac_seed10.20261205T031500.log", SESSAO_POS)
+    logs = rp.LogsIsaac(c / "logs")
+    assert [p.name for p in logs.candidatos(1)] == ["isaac_seed1.log"]
+    assert [p.name for p in logs.candidatos(10)] == ["isaac_seed10.log", "isaac_seed10.20261205T031500.log"]    # o fixo primeiro, depois os carimbados

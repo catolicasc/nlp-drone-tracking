@@ -51,10 +51,18 @@ CameraInfo da evidencia; por isso so a associacao da pose entra.
 
 Camera e terreno APLICADOS (#86 item 7): por run, o modelo de camera deste script (todos os campos do pinhole) e o
 terreno/heightmap sao conferidos contra a `Config carregada:` do boot do Isaac da seed da run
-(`runs/<campanha>/logs/isaac_seed<seed>.log`, `--logs`): camera diferente, `world.terrain` diferente ou `cena_hash`
+(`runs/<campanha>/logs/isaac_seed<seed>[.<carimbo>].log`, `--logs`): camera diferente, `world.terrain` diferente ou `cena_hash`
 (bloco `people` do log + heightmap aplicado) diferente do da run = `sem_projecao` com `calibracao_divergente` nas
-confirmacoes da run. Sem o log da seed nao ha como verificar: a run pontua e um aviso lista a lacuna (os hashes de
+confirmacoes da run. Sem NENHUM log da seed nao ha como verificar: a run pontua e um aviso lista a lacuna (os hashes de
 `sim.yaml` por run nao servem: mudam com qualquer edicao do arquivo).
+
+QUAL boot e o da run (rodada 3 da #130): uma seed pode ter varios boots (o primeiro em `isaac_seed<S>.log`, cada re-execucao em
+`isaac_seed<S>.<carimbo>.log`; a Emenda 2 re-executa a `varredura_fixa` das 12 seeds). O log certo e o que ANUNCIA a sessao do GT da run
+(`[ground_truth] sessao <8 hex> publicada` = prefixo de `ground_truth.json:session_id`); nunca se escolhe pelo nome. Sem casamento
+inequivoco a ferramenta RECUSA (`erro:`, saida 2, nenhum CSV): (a) existem logs da seed que anunciam sessao e nenhum e a da run (o caso de uma run
+pos-emenda com so o log pre-emenda); (b) mais de um log anuncia a sessao da run; (c) a run nao tem sessao no GT, ou os logs nao anunciam sessao, e
+ha mais de um log da seed; (d) run que grava `config.amostragem.baseline_regra_parada` (pos-Emenda 2) com um log que nao anuncia sessao: nao ha
+como saber se e o boot pre-emenda. So um unico log legado (sem a linha da sessao) de uma run anterior a Emenda 2 segue valendo, como antes.
 
 Uso (precisa de PyYAML; no WSL: `python3 scripts/repontuar_projecao.py ...`):
     python3 scripts/repontuar_projecao.py runs/c01_deslizamento --raio-alvo 3.0
@@ -72,6 +80,7 @@ import dataclasses
 import hashlib
 import json
 import math
+import re
 import statistics
 import sys
 from collections import defaultdict
@@ -103,7 +112,9 @@ MOTIVO_COLISAO = "colisao_evidencia"
 MOTIVO_CENA = "cena_divergente"
 MOTIVO_CALIBRACAO = "calibracao_divergente"
 PREFIXO_CONFIG_ISAAC = "Config carregada: "     # linha do boot do Isaac com a config EFETIVAMENTE aplicada na cena
-ARQ_LOG_ISAAC = "isaac_seed{seed}.log"          # runs/<campanha>/logs/: um boot do Isaac por seed
+ARQ_LOG_ISAAC = "isaac_seed{seed}.log"          # runs/<campanha>/logs/: um boot do Isaac por seed (o primeiro; o de uma re-execucao leva carimbo)
+ARQ_LOGS_ISAAC_CARIMBADOS = "isaac_seed{seed}.*.log"    # `isaac_seed<S>.<AAAAMMDDTHHMMSS>[.n].log`: boot de uma re-execucao da seed (Emenda 2; `caminho_sem_sobrescrever`)
+SESSAO_ISAAC_RE = re.compile(r"\[ground_truth\] sessao ([0-9a-f]{8,}) publicada")   # linha do boot: o Isaac anuncia a sessao do GT (prefixo de `ground_truth.session_id`)
 CONDICAO_TODAS = "todas"
 
 COLUNAS = ["campanha", "run", "seed", "condicao", "idx_confirmacao", "backend", "classe_original", "dist_drone_m",
@@ -311,17 +322,58 @@ def _problema_de_cena(m: Mapping[str, Any], gt: Mapping[str, Any], terreno: str)
 
 
 class LogsIsaac:
-    """`Config carregada:` do boot do Isaac de cada seed: a calibracao e a cena que a run REALMENTE usou."""
+    """`Config carregada:` do boot do Isaac que a run USOU: a calibracao e a cena que ela REALMENTE viu."""
 
     def __init__(self, diretorio: Path) -> None:
         self.diretorio = diretorio
-        self._cache: dict[Any, dict[str, Any] | None] = {}
+        self._cache: dict[Path, dict[str, Any] | None] = {}
+        self._sessoes: dict[Path, frozenset[str]] = {}
 
-    def config(self, seed: Any) -> dict[str, Any] | None:
-        """Config do ultimo boot da seed; `None` = log ausente, sem a linha ou ilegivel (nao verificavel)."""
-        if seed not in self._cache:
-            self._cache[seed] = self._ler(self.diretorio / ARQ_LOG_ISAAC.format(seed=seed))
-        return self._cache[seed]
+    def candidatos(self, seed: Any) -> list[Path]:
+        """Logs de boot da seed: o de nome fixo e os carimbados de re-execucao (ordem estavel)."""
+        fixo = self.diretorio / ARQ_LOG_ISAAC.format(seed=seed)
+        carimbados = sorted(self.diretorio.glob(ARQ_LOGS_ISAAC_CARIMBADOS.format(seed=seed))) if self.diretorio.is_dir() else []
+        return ([fixo] if fixo.is_file() else []) + [p for p in carimbados if p.is_file()]
+
+    def sessoes(self, p: Path) -> frozenset[str]:
+        """Sessoes do GT que o boot anunciou (`[ground_truth] sessao <hex> publicada`); vazio = log que nao as anuncia (anterior ao #93)."""
+        if p not in self._sessoes:
+            with p.open(encoding="utf-8", errors="replace") as f:
+                self._sessoes[p] = frozenset(m.group(1) for linha in f for m in [SESSAO_ISAAC_RE.search(linha)] if m)
+        return self._sessoes[p]
+
+    def config(self, seed: Any, sessao: str | None = None, exige_sessao: bool = False) -> dict[str, Any] | None:
+        """Config do boot da run. `None` = nao ha log da seed, ou o log casado nao tem a linha ou esta ilegivel (nao verificavel; o chamador avisa).
+        `RepontuacaoErro` = ha log(s) mas nenhum casa de forma inequivoca com a run (nunca se escolhe um arquivo em silencio)."""
+        cands = self.candidatos(seed)
+        if not cands:
+            return None
+        nomes = [p.name for p in cands]
+        anunciam = [p for p in cands if self.sessoes(p)]
+        if sessao:
+            casam = [p for p in cands if any(str(sessao).startswith(s) for s in self.sessoes(p))]
+            if len(casam) == 1:
+                return self._config(casam[0])
+            if len(casam) > 1:
+                raise RepontuacaoErro(f"seed {seed}: mais de um log de boot anuncia a sessao {str(sessao)[:8]} da run ({[p.name for p in casam]}); "
+                                      f"sem casamento inequivoco nao se escolhe um boot")
+            if anunciam:
+                raise RepontuacaoErro(
+                    f"seed {seed}: nenhum log de boot ({nomes}) anuncia a sessao {str(sessao)[:8]} do ground truth da run (anunciadas: "
+                    f"{sorted(s_[:8] for p in anunciam for s_ in self.sessoes(p))}); o boot desta run nao esta em {self.diretorio}: ou e uma run pos-Emenda 2 com "
+                    f"so o log pre-emenda, ou o log da seed foi truncado por um boot posterior (relance da mesma seed). A ferramenta nao escolhe um boot de outra sessao")
+        if exige_sessao:
+            raise RepontuacaoErro(f"seed {seed}: run pos-Emenda 2 (grava baseline_regra_parada) sem log de boot que anuncie a sessao dela ({nomes}): "
+                                  f"nao ha como saber se o unico log disponivel e o boot pre-emenda")
+        if len(cands) > 1:
+            raise RepontuacaoErro(f"seed {seed}: {len(cands)} logs de boot ({nomes}) e nenhum casamento verificavel com a run "
+                                  f"({'ground truth sem session_id' if not sessao else 'os logs nao anunciam a sessao'}); sem casamento inequivoco nao se escolhe um boot")
+        return self._config(cands[0])         # legado: UM so log, sem a linha da sessao (c01 e c02 antes da Emenda 2)
+
+    def _config(self, p: Path) -> dict[str, Any] | None:
+        if p not in self._cache:
+            self._cache[p] = self._ler(p)
+        return self._cache[p]
 
     @staticmethod
     def _ler(p: Path) -> dict[str, Any] | None:
@@ -376,7 +428,9 @@ def _calibracao_da_run(m: Mapping[str, Any], gt: Mapping[str, Any], ctx: Context
                        logs: LogsIsaac | None, avisos: list[str]) -> str:
     """Valida por run a camera e o terreno aplicados contra o boot do Isaac da seed; sem log, so avisa."""
     cfg_m, run = m.get("config") or {}, str(m.get("run"))
-    cfg_isaac = logs.config(m.get("seed")) if logs is not None else None
+    am = cfg_m.get("amostragem")
+    pos_emenda2 = isinstance(am, dict) and "baseline_regra_parada" in am       # o campo nasceu com a Emenda 2: so run pos-emenda o grava
+    cfg_isaac = logs.config(m.get("seed"), gt.get("session_id"), exige_sessao=pos_emenda2) if logs is not None else None
     if cfg_isaac is None:
         onde = logs.diretorio if logs is not None else "(sem --logs)"
         avisos.append(f"{run}: calibracao e terreno NAO verificados por run (sem `{PREFIXO_CONFIG_ISAAC.strip()}` do Isaac "
