@@ -64,13 +64,17 @@ class FakeTools:
     def amostragem_associacao():
         return {"pose_dt_max_s": 0.1, "camera_info_dt_max_s": 0.5}
 
-    def __init__(self, voo=None, respostas=None):
+    def __init__(self, voo=None, respostas=None, prazo=None):
         self.voo = list(voo or [])
+        self.prazo = list(prazo or [])    # (estourou, motivo) por chamada de `deadline_exceeded`; vazio = o prazo nunca vence (Emenda 2, #130)
         self.respostas = respostas or {}
         self.chamadas: list[tuple[str, dict]] = []
 
     def _safety_status(self, _t0):
         return self.voo.pop(0) if self.voo else (True, "", "")
+
+    def deadline_exceeded(self):
+        return self.prazo.pop(0) if self.prazo else (False, "")
 
     def execute(self, name, args):
         import json as _j
@@ -128,7 +132,7 @@ def _baseline(tools, tmp_path=None, **kw):
     return node, mod
 
 
-def _manifest(node, gt=None):
+def _manifest(node, gt=None, t1_sim=None):
     import json as _j
     from v2_vlm_drone import run_manifest as rm
 
@@ -139,7 +143,7 @@ def _manifest(node, gt=None):
     return rm.build_manifest(
         campanha="c", run="run_001_7", seed=7, condicao="varredura_fixa", eventos=ev, pose_rows=[], range_rows=[],
         ground_truth=gt, config={}, commit_tracking="x", t0_wall=1_000_000.0, t1_wall=1_000_000.0 + len(ev),
-        t0_sim=0.0, t1_sim=float(len(ev)), clock={"mensagens": 50, "regressoes": 0, "congelado_s": 0.0, "pausa_max_s": 0.1},
+        t0_sim=0.0, t1_sim=float(len(ev)) if t1_sim is None else float(t1_sim), clock={"mensagens": 50, "regressoes": 0, "congelado_s": 0.0, "pausa_max_s": 0.1},
     )
 
 

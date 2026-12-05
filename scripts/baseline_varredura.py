@@ -147,14 +147,16 @@ class BaselineVarredura(Node):
                        "mission_elapsed_s": round(elapsed, 2), "mission_elapsed_base": base})
         self._publish(payload)
 
-    def _abortar(self, motivo: str, categoria: str, pontos: int | None = None) -> int:
+    def _abortar(self, motivo: str, categoria: str, pontos: int | None = None, confirmacoes: int | None = None) -> int:
         """Encerra com seguranca. `tempo` = orcamento esgotado (pouso e `timeout_tempo`); o resto tenta
-        RTL/LAND via safe_abort e, se for perda de infraestrutura, grava o motivo em `infra`."""
+        RTL/LAND via safe_abort e, se for perda de infraestrutura, grava o motivo em `infra`. `pontos` e `confirmacoes` = pontos da grade com o
+        detector rodado e confirmacoes aceitas ate o corte (vao no `finished`; Emenda 2: o corte por tempo e o desfecho esperado se a grade nao couber)."""
+        extra_grade = {**({"grade_pontos": len(self._grade), "grade_pontos_percorridos": pontos} if pontos is not None else {}),
+                       **({"grade_confirmacoes": confirmacoes} if confirmacoes is not None else {})}
         if categoria == "tempo":
             land = self._tool("land", {"force": True})
             payload = {"event": "finished", "success": False, "timeout": "tempo", "land_ok": bool(land.get("ok")),
-                       "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300],
-                       **({"grade_pontos": len(self._grade), "grade_pontos_percorridos": pontos} if pontos is not None else {})}
+                       "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300], **extra_grade}
             if not land.get("ok"):
                 # LAND recusado no timeout: nao e so `land_ok=false` numa run valida. Tenta o aborto de seguranca
                 # (RTL/LAND) e marca a run INVALIDA com o motivo (C8).
@@ -169,8 +171,7 @@ class BaselineVarredura(Node):
         payload: dict[str, Any] = {
             "event": "finished", "success": False, "aborted": True, "abort_reason": motivo,
             "terminal_tool": "safe_abort", "abort_aceito": bool(ab.get("ok")),
-            "summary": f"varredura abortada: {motivo}"[:300],
-            **({"grade_pontos": len(self._grade), "grade_pontos_percorridos": pontos} if pontos is not None else {}),
+            "summary": f"varredura abortada: {motivo}"[:300], **extra_grade,
         }
         if categoria == "infra":
             payload["infra"] = motivo  # perda de infraestrutura: run invalida com motivo explicito
@@ -231,33 +232,33 @@ class BaselineVarredura(Node):
             self._publish({"event": "vlm_step", "step": p.indice, "max_steps": len(self._grade)})
             ok, motivo, cat = voo_ok()
             if not ok:
-                return self._abortar(motivo, cat, pontos=percorridos)
+                return self._abortar(motivo, cat, pontos=percorridos, confirmacoes=len(encontrados))
             if abs(p.altura_m - altura_atual) > 1e-6:
                 x, y, _, _ = self._tools._current_pose()
                 mv = self._tool("goto_position", {"x": x, "y": y, "z": p.altura_m, "hold_sec": a.hold_altura})
                 if not mv.get("ok"):
-                    return self._abortar(f"goto_position recusado/falhou: {mv.get('error', mv)}"[:200], "infra", pontos=percorridos)
+                    return self._abortar(f"goto_position recusado/falhou: {mv.get('error', mv)}"[:200], "infra", pontos=percorridos, confirmacoes=len(encontrados))
                 altura_atual = p.altura_m
                 # a condicao de voo pode ter se perdido DURANTE o goto/hold: rever a guarda antes de comandar o yaw
                 ok, motivo, cat = voo_ok()
                 if not ok:
-                    return self._abortar(motivo, cat, pontos=percorridos)
+                    return self._abortar(motivo, cat, pontos=percorridos, confirmacoes=len(encontrados))
             sy = self._tool("set_yaw", {"yaw_deg": p.yaw_deg})
             if not sy.get("ok"):
-                return self._abortar(f"set_yaw recusado/falhou: {sy.get('error', sy)}"[:200], "infra", pontos=percorridos)
+                return self._abortar(f"set_yaw recusado/falhou: {sy.get('error', sy)}"[:200], "infra", pontos=percorridos, confirmacoes=len(encontrados))
             self._tools._wait(a.settle)  # em tempo SIMULADO quando ha /clock (adendo do #45)
             ok, motivo, cat = voo_ok()  # a condicao de voo pode ter mudado durante as esperas
             if not ok:
-                return self._abortar(motivo, cat, pontos=percorridos)
+                return self._abortar(motivo, cat, pontos=percorridos, confirmacoes=len(encontrados))
             det = self._tool("detect_person_in_frame", {})
             ok, motivo, cat = voo_ok()  # ... e durante a inferencia: frame de voo perdido nao vale
             if not ok:
-                return self._abortar(motivo, cat, pontos=percorridos)
+                return self._abortar(motivo, cat, pontos=percorridos, confirmacoes=len(encontrados))
             if not det.get("ok"):
                 falhas_percepcao += 1
                 if falhas_percepcao >= a.max_falhas_percepcao:
                     return self._abortar(f"percepcao indisponivel ({falhas_percepcao} falhas seguidas): {det.get('error')}"[:200], "infra",
-                                         pontos=percorridos)
+                                         pontos=percorridos, confirmacoes=len(encontrados))
                 continue
             falhas_percepcao = 0
             percorridos += 1
@@ -271,7 +272,17 @@ class BaselineVarredura(Node):
         # pouso normal apos confirmacao (target_found ja marcado); sem nenhuma (grade esgotada) so com force
         land = self._tool("land", {} if encontrados else {"force": True})
         if not land.get("ok"):
-            return self._abortar(f"pouso recusado: {land.get('error') or land.get('response') or land}"[:200], "infra", pontos=percorridos)
+            return self._abortar(f"pouso recusado: {land.get('error') or land.get('response') or land}"[:200], "infra", pontos=percorridos, confirmacoes=len(encontrados))
+        # O PRAZO PODE VENCER DURANTE O POUSO (o `land` espera o modo e mais 1 s): a missao terminou por TEMPO. Sem esta guarda o no publicava
+        # `complete_task` e o manifest saia `termino=complete_task` com `criterio_tempo=fora_do_orcamento` (o gravador ja nega o SUCESSO, mas o termino
+        # contradizia o `timeout_tempo` da Emenda 2, item (iii)). `deadline_exceeded` e o relogio da missao, nao `_safety_status`: depois do pouso o
+        # drone desarmado e "infra" e a guarda nunca chegaria a ver o prazo.
+        estourou, motivo_prazo = self._tools.deadline_exceeded()
+        if estourou:
+            self._finish({"event": "finished", "success": False, "timeout": "tempo", "land_ok": True,
+                          "summary": f"varredura encerrada por orcamento de tempo durante o pouso: {motivo_prazo}"[:300],
+                          "grade_pontos": len(self._grade), "grade_pontos_percorridos": percorridos, "grade_confirmacoes": len(encontrados)})
+            return 4
         resumo = resumo_varredura(politica=politica_postura_sem_vlm(), regra=regra_parada(a.stop_on_found), pontos_total=len(self._grade),
                                   pontos_percorridos=percorridos, confirmacoes=encontrados)
         # `success` e a crenca do baseline (houve confirmacao); quem decide o sucesso e o gravador (IoU >= 0,5 contra a vitima)

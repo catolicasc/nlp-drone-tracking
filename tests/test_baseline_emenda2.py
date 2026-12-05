@@ -130,6 +130,41 @@ def test_grade_que_nao_cabe_no_orcamento_termina_por_tempo_e_registra_quantos_po
     assert m["resultado"]["termino"] == "timeout_tempo" and m["resultado"]["sucesso"] is False and m["valida"] is True
 
 
+def test_corte_no_laco_registra_tambem_as_confirmacoes_aceitas_ate_ali():
+    """O diario promete as confirmacoes no `finished` do corte: o payload de `_abortar` ganhou `grade_confirmacoes` (rodada 2 da #130)."""
+    timeout = (False, "timeout_tempo: orcamento de tempo excedido (601s simulacao > 600s)", "tempo")
+    tools = FakeTools(voo=[(True, "", "")] * 6 + [timeout], respostas={"detect_person_in_frame": DET_POS})
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    assert node.run() == 4
+    assert (_final(node)["grade_pontos_percorridos"], _final(node)["grade_confirmacoes"]) == (2, 2)
+
+
+def test_prazo_vencendo_durante_o_pouso_final_termina_por_tempo_nao_por_complete_task():
+    """Borda do item (iii) (rodada 2 da #130, Codex): a ultima consulta ao prazo fica logo apos a ultima inferencia e o `land` espera o modo e mais 1 s. Com o
+    prazo vencendo DURANTE o pouso a missao publicava `complete_task` e o manifest saia `termino=complete_task` com `criterio_tempo=fora_do_orcamento`."""
+    estourou = (True, "orcamento de tempo excedido (601s simulacao > 600s)")
+    tools = FakeTools(respostas={"detect_person_in_frame": DET_POS}, prazo=[estourou])   # so a consulta pos-pouso encontra o prazo vencido
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    assert node.run() == 4
+    assert _detects(tools) == 24                                              # a grade inteira coube; o prazo venceu so no pouso
+    assert [a for n, a in tools.chamadas if n == "land"] == [{}] and "complete_task" not in tools.nomes()
+    fim = _final(node)
+    assert fim["event"] == "finished" and fim["timeout"] == "tempo" and fim["land_ok"] is True and fim["success"] is False
+    assert (fim["grade_pontos"], fim["grade_pontos_percorridos"], fim["grade_confirmacoes"]) == (24, 24, 24)
+    m = _manifest(node, t1_sim=601.0)                                         # 601 s simulados: a duracao confirma o corte
+    assert m["resultado"]["termino"] == "timeout_tempo"
+    assert m["resultado"]["criterio_tempo"] == "fora_do_orcamento" and m["resultado"]["sucesso"] is False and m["valida"] is True
+
+
+def test_prazo_que_nao_venceu_no_pouso_segue_com_complete_task():
+    """Contraprova: sem prazo vencido o desfecho nao muda (pouso normal e `complete_task`, rc 0)."""
+    tools = FakeTools(respostas={"detect_person_in_frame": DET_POS}, prazo=[(False, "")])
+    node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
+    assert node.run() == 0
+    assert tools.nomes().count("complete_task") == 1
+    assert _manifest(node)["resultado"]["termino"] == "complete_task"
+
+
 def test_o_orcamento_e_os_valores_do_protocolo_nao_mudam():
     """A emenda nao estende o orcamento nem mexe na grade: os padroes da CLI sao os do protocolo."""
     a = _carregar_script().criar_parser().parse_args([])
