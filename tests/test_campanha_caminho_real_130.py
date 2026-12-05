@@ -10,6 +10,7 @@ Os 74 manifests reais da c02 (`runs/c02_deslizamento`) entram como contexto: a c
 
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 import subprocess
@@ -255,3 +256,38 @@ def test_queda_com_valor_incoerente_no_vlm_continua_reprovando_mesmo_em_run_inva
         assert e.returncode == 1 and "BLOQUEADA" in e.stdout, (nome, e.stdout)
     (run_dir / "manifest.json").write_text(original, encoding="utf-8")
     assert _validar_c02(camp).returncode == 0                                              # restaurado: volta a passar
+
+
+# ---------------------------------------------------------------- a campanha de 12 missoes com uma falha de decolagem, refeita pelo `--retomar`
+def test_campanha_de_12_seeds_com_falha_de_decolagem_refeita_exporta_o_plano_completo(tmp_path):
+    """O cenario que motivou a rodada 5, de ponta a ponta: 12 missoes pos-emenda; a decolagem da seed 4 falha (run invalida), a seed e refeita e a campanha
+    exporta o plano inteiro (H3e2 com os 12 pares) sem que a run descartada entre em conta alguma. Cada run passa por `RunRecorderCore` e o validador e o CLI."""
+    ref = tmp_path / "ref"
+    camp_ref = _campanha_real(ref)
+    saida_ref = tmp_path / "saida_ref"
+    assert _exportar_c02(camp_ref, saida_ref).returncode == 0
+    camp = _campanha_real(tmp_path / "campanha")
+    for seed in range(1, 13):
+        if seed == 4:                                            # a decolagem falha: a run fica `valida=false` e a seed e refeita logo depois
+            tools, node = _falha_de_decolagem()
+            node.run()
+            _, falha = _gravar(camp, node, seed=seed)
+            assert falha["valida"] is False and falha["seed"] == 4
+        tools, node = _varredura_completa()
+        assert node.run() == 0
+        _, m = _gravar(camp, node, seed=seed)
+        assert m["valida"] is True and m["seed"] == seed
+    v = _validar_c02(camp)
+    assert v.returncode == 0 and "validacao: OK" in v.stdout, v.stdout
+    assert "86 execucoes validas" in v.stdout or "execucoes validas, 0 problemas" in v.stdout, v.stdout
+    saida = tmp_path / "saida"
+    e = _exportar_c02(camp, saida)
+    assert e.returncode == 0 and "BLOQUEADA" not in e.stdout, e.stdout
+    plano = (saida / "plano_c02.csv").read_text(encoding="utf-8").splitlines()
+    plano_ref = (saida_ref / "plano_c02.csv").read_text(encoding="utf-8").splitlines()
+    assert [l for l in plano if not l.startswith("H3e2")] == plano_ref                        # as 11 linhas da analise pre-registrada: identicas
+    assert len([l for l in plano if l.startswith("H3e2")]) == 1 and ",12," in next(l for l in plano if l.startswith("H3e2"))   # a familia da Emenda 2: 12 pares
+    with (saida / "runs.csv").open(newline="", encoding="utf-8") as f:
+        pos = [l for l in csv.DictReader(f) if l["condicao"] == "varredura_fixa[emenda2]"]
+    assert sorted(l["seed"] for l in pos if l["valida"] == "True") == sorted(str(s) for s in range(1, 13))      # as 12 validas, uma por seed (a 4 e a refeita)
+    assert [l["seed"] for l in pos if l["valida"] == "False"] == ["4"]                                          # a descartada aparece no runs.csv, como invalida

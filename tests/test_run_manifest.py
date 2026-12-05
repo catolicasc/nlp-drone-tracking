@@ -902,6 +902,26 @@ def test_agregador_espelha_os_vocabularios_do_escritor():
     assert ar.PREFIXO_INFRA_VLM == rm.MOTIVO_INFRA_VLM
 
 
+def test_agregador_espelha_a_grade_da_baseline_e_o_campo_que_o_gravador_escreve():
+    """#130, rodada 5 (menor 3): a grade da c02 (`GRADE_PROTOCOLO_C02`) e o caminho do campo (`CAMPO_BASELINE_GRADE`, `pontos_percorridos`) existem DOS DOIS LADOS: o
+    gravador/baseline escreve, o agregador exige. Se uma emenda futura mudar a grade, ou o nome do campo, a constante do agregador tem de mudar junto; antes nada
+    falhava se discordassem (o validador reprovaria toda run boa, ou aceitaria a grade errada)."""
+    from v2_vlm_drone import baseline as bl
+
+    ar = _agregador()
+    assert ar.CAMPO_BASELINE_GRADE == rm.CAMPO_BASELINE_GRADE
+    assert ar.REGRA_PARADA_GRADE_COMPLETA == bl.REGRA_PARADA_GRADE_COMPLETA and ar.REGRA_PARADA_PRIMEIRA_DETECCAO == bl.REGRA_PARADA_PRIMEIRA_DETECCAO
+    # a grade que o baseline DESCREVE para o padrao do protocolo (alturas 3/6/9 m, passo de 45 graus, limites do voo) e a que o validador exige
+    grade = bl.grade_varredura([3.0, 6.0, 9.0], 45.0, min_alt_m=0.5, max_alt_m=10.0)
+    assert bl.descricao_grade(grade, 45.0) == ar.GRADE_PROTOCOLO_C02
+    # o campo que o gravador escreve (`started.amostragem.baseline_grade` + `finished.grade_pontos_percorridos`) e o que o agregador le para a metrica
+    am = rm._campo_amostragem({}, {"amostragem": {rm.CAMPO_BASELINE_GRADE: dict(ar.GRADE_PROTOCOLO_C02)}}, {"grade_pontos_percorridos": 7})
+    manifest = {"config": am}
+    caminho, unidade, so_sucesso = ar.METRICAS_GRADE["grade_pontos_percorridos"]
+    assert caminho == ("config", "amostragem", rm.CAMPO_BASELINE_GRADE, "pontos_percorridos") and ar._get(manifest, caminho) == 7
+    assert ar.validar_aditivos({"resultado": {}, "config": am})[0] == []                      # o que o gravador escreve passa no tipo/coerencia do agregador
+
+
 def test_validar_aditivos_confere_tipo_e_vocabulario_do_clock_e_do_termino():
     ar = _agregador()
     ok = _build(eventos_sucesso(), t0_sim=0.0, t1_sim=53.0, clock={**CLOCK_SIM_OK, rm.CLOCK_RECONSTRUIDO_SEM_TELEMETRIA: True})

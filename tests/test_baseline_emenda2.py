@@ -280,6 +280,18 @@ def test_gravador_nao_inventa_pontos_percorridos_sem_finished_e_preserva_a_recon
     assert rm._campo_amostragem(anterior, started, {"grade_pontos_percorridos": 24})["amostragem"]["baseline_grade"]["pontos_percorridos"] == 24
 
 
+def test_os_padroes_da_cli_sao_a_grade_do_protocolo_que_o_agregador_exige():
+    """#130, rodada 5 (menor 3): os DEFAULTS de `baseline_varredura.py` (o que `v2_baseline.sh` entrega sem flag) descrevem exatamente `GRADE_PROTOCOLO_C02`, a grade que o
+    validador exige de toda run pos-emenda. Um default que mudasse sem a constante (ou o contrario) reprovaria a campanha inteira so depois de 3 h de GPU."""
+    from test_run_manifest import _agregador
+
+    ar = _agregador()
+    a = _carregar_script().criar_parser().parse_args([])
+    grade = bl.grade_varredura(a.alturas, a.yaw_step, min_alt_m=a.min_alt, max_alt_m=a.max_alt)
+    assert bl.descricao_grade(grade, a.yaw_step) == ar.GRADE_PROTOCOLO_C02 == GRADE_24
+    assert a.stop_on_found is False and bl.regra_parada(a.stop_on_found) == ar.REGRA_PARADA_GRADE_COMPLETA
+
+
 def test_condicao_com_agente_nao_ganha_baseline_grade():
     """So a varredura declara a grade: um `started` de agente (sem `baseline_grade`) nao a ganha so porque o `finished` traz o campo."""
     from v2_vlm_drone import run_manifest as rm
