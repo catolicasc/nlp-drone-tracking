@@ -88,8 +88,10 @@ bash runs/c02_deslizamento/lancar.sh
 
 **Evidencia de boot da execucao anterior nunca e sobrescrita.** `logs/isaac_seed<S>.log` e `logs/sim_seed<S>.yaml` das 12 seeds ja existem na maquina da campanha (os `*.log` estao fora do Git).
 O driver nao os trunca nem os reescreve: o boot do braco novo grava em `isaac_seed<S>.<AAAAMMDDTHHMMSS>.log` e a copia efetiva do `sim.yaml` em `sim_seed<S>.<AAAAMMDDTHHMMSS>.yaml`
-(aviso no `campanha.log`). Antes do primeiro boot confira `ls runs/c02_deslizamento/logs/` e **nao apague nem mova** os originais. `repontuar_projecao.py` procura `isaac_seed<seed>.log` pelo nome fixo
-e, para as runs pos-emenda, achara o log da execucao pre-emenda da mesma seed.
+(aviso no `campanha.log`). Antes do primeiro boot confira `ls runs/c02_deslizamento/logs/` e **nao apague nem mova** os originais. `repontuar_projecao.py` **nao escolhe o boot pelo nome**: casa o log com a run pela sessao do ground truth
+(`ground_truth.json:session_id` x a linha `[ground_truth] sessao <8 hex> publicada` de cada `isaac_seed<S>[.<carimbo>].log`) e **recusa**
+(`erro:`, saida 2, nenhum CSV) quando nao ha casamento inequivoco, inclusive uma run pos-emenda com so o log pre-emenda.
+Das 48 runs validas ja gravadas, 13 nao tem o boot no log da seed (o driver antigo truncava o log a cada boot): ver o `diario.md`, rodada 3.
 
 Se a espera de `armed: false` entre missoes expira (5 min), a missao seguinte **nao roda**: o driver registra `ERRO`, derruba a pilha, deixa o resto da seed pendente e sai com codigo 4 (relance com `--retomar`).
 

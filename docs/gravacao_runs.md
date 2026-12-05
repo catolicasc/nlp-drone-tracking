@@ -569,7 +569,11 @@ muda o diretório). O script compara **todos** os campos do modelo pinhole aplic
 `pitch_down_deg`, `orientation_mode`, alcance) com `sensors.camera` do log, o `world.terrain` do log com o terreno
 aplicado e recomputa o `cena_hash` (bloco `people` do log + heightmap aplicado, a fórmula de `ground_truth.cena_hash`)
 contra o da run: heightmap diferente do da aquisição muda o hash. Qualquer divergência torna `sem_projecao` as
-confirmações da run, com `motivo_sem_projecao=calibracao_divergente` (e o detalhe em `pareamento`). **Sem o log da seed
+confirmações da run, com `motivo_sem_projecao=calibracao_divergente` (e o detalhe em `pareamento`). **Qual boot é o da run:**
+uma seed pode ter vários boots (`isaac_seed<seed>.log` e, nas re-execuções, `isaac_seed<seed>.<carimbo>.log`); o script usa o
+que anuncia a sessão do ground truth da run (`[ground_truth] sessao <8 hex> publicada`) e **recusa** (`erro:`, saída 2, nenhum CSV)
+quando não há casamento inequívoco (nenhum log anuncia a sessão, mais de um anuncia, ou vários logs sem sessão verificável; run
+pós-Emenda 2 com log que não anuncia sessão). Só um único log legado de uma run anterior à Emenda 2 segue valendo. **Sem nenhum log da seed
 a run pontua, mas a lacuna é listada nos avisos** (`calibracao e terreno NAO verificados por run`): o hash de
 `sim.yaml` por run não serve de prova (muda com qualquer edição do arquivo; a c01 tem 12). Para a c02, mantenha
 `logs/isaac_seed<seed>.log` ao lado das runs.
