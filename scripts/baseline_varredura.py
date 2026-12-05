@@ -2,9 +2,12 @@
 """Baseline nao-agente: varredura fixa com YOLO (condicao `varredura_fixa`, protocolo c01).
 
 Decola, percorre uma grade fixa de yaws em alturas fixas (padrao 8 x 45 graus em
-3 alturas), roda o YOLO em cada ponto, para na primeira deteccao (ou esgota a
-grade), pousa e termina. Sem VLM e sem decisao em laco: mostra o valor do agente
-no laco, nao so da percepcao.
+3 alturas), roda o YOLO em cada ponto e REGISTRA CADA CONFIRMACAO, pousa e termina.
+Desde a Emenda 2 do protocolo c02 (#130) a varredura NAO encerra na primeira deteccao:
+percorre a grade inteira (ou ate o teto de 600 s de simulacao), como os bracos com agente,
+que continuam apos uma confirmacao falsa. `--stop-on-found` restaura a regra pre-emenda
+(parar na primeira confirmacao; foi a regra das 12 runs `varredura_fixa` pre-emenda).
+Sem VLM e sem decisao em laco: mostra o valor do agente no laco, nao so da percepcao.
 
 Reusa as MESMAS tools do agente (V2RosTools em perception_mode=yolo_only):
 mesmos limites de voo (clamp), mesma recusa sem autopiloto, mesmo YOLO e os
@@ -32,8 +35,8 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from v2_vlm_drone.baseline import grade_varredura
-from v2_vlm_drone.confirmacao_instancia import regra_confirmacao
+from v2_vlm_drone.baseline import grade_varredura, regra_parada, resumo_varredura
+from v2_vlm_drone.confirmacao_instancia import politica_postura_sem_vlm, regra_confirmacao
 from v2_vlm_drone.postura_caixa import CAMERA_PITCH_DOWN_DEG_PADRAO
 from v2_vlm_drone.memory import V2Memory
 from v2_vlm_drone.ros_tools import V2RosTools
@@ -144,13 +147,14 @@ class BaselineVarredura(Node):
                        "mission_elapsed_s": round(elapsed, 2), "mission_elapsed_base": base})
         self._publish(payload)
 
-    def _abortar(self, motivo: str, categoria: str) -> int:
+    def _abortar(self, motivo: str, categoria: str, pontos: int | None = None) -> int:
         """Encerra com seguranca. `tempo` = orcamento esgotado (pouso e `timeout_tempo`); o resto tenta
         RTL/LAND via safe_abort e, se for perda de infraestrutura, grava o motivo em `infra`."""
         if categoria == "tempo":
             land = self._tool("land", {"force": True})
             payload = {"event": "finished", "success": False, "timeout": "tempo", "land_ok": bool(land.get("ok")),
-                       "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300]}
+                       "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300],
+                       **({"grade_pontos": len(self._grade), "grade_pontos_percorridos": pontos} if pontos is not None else {})}
             if not land.get("ok"):
                 # LAND recusado no timeout: nao e so `land_ok=false` numa run valida. Tenta o aborto de seguranca
                 # (RTL/LAND) e marca a run INVALIDA com o motivo (C8).
@@ -166,6 +170,7 @@ class BaselineVarredura(Node):
             "event": "finished", "success": False, "aborted": True, "abort_reason": motivo,
             "terminal_tool": "safe_abort", "abort_aceito": bool(ab.get("ok")),
             "summary": f"varredura abortada: {motivo}"[:300],
+            **({"grade_pontos": len(self._grade), "grade_pontos_percorridos": pontos} if pontos is not None else {}),
         }
         if categoria == "infra":
             payload["infra"] = motivo  # perda de infraestrutura: run invalida com motivo explicito
@@ -189,8 +194,11 @@ class BaselineVarredura(Node):
             "perception_mode": "yolo_only", "baseline": "varredura_fixa",
             # a MESMA funcao de postura do agente (`confirmacao_instancia.por_yolo` -> `postura_caixa.classificar_postura`,
             # via detect_person_in_frame) e a mesma politica `politica_postura_sem_vlm` (#111)
-            "amostragem": {**regra_confirmacao(), **self._tools.amostragem_associacao()},
-            "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade)},
+            # `baseline_regra_parada` (Emenda 2, #130): o manifest guarda a regra que a run obedeceu (`config.amostragem`)
+            "amostragem": {**regra_confirmacao(), **self._tools.amostragem_associacao(),
+                           "baseline_regra_parada": regra_parada(a.stop_on_found)},
+            "grade": {"alturas_m": sorted({p.altura_m for p in self._grade}), "yaw_step_deg": a.yaw_step, "pontos": len(self._grade),
+                      "regra_parada": regra_parada(a.stop_on_found)},
             **({"sem_assinante_status": True} if self._sem_assinante else {}),
         })
         # orcamento de tempo comum com o agente (600 s simulados, base /clock; senao parede), contado
@@ -211,7 +219,8 @@ class BaselineVarredura(Node):
         if a.hover_apos_decolar > 0:
             self._tool("hover", {"duration_sec": a.hover_apos_decolar})
 
-        encontrado: dict[str, Any] | None = None
+        encontrados: list[dict[str, Any]] = []   # TODA confirmacao, em ordem (Emenda 2: a varredura nao para na primeira)
+        percorridos = 0                          # pontos da grade com o detector rodado (medida de quantos cabem no orcamento)
         altura_atual = self._grade[0].altura_m
         falhas_percepcao = 0
 
@@ -222,54 +231,59 @@ class BaselineVarredura(Node):
             self._publish({"event": "vlm_step", "step": p.indice, "max_steps": len(self._grade)})
             ok, motivo, cat = voo_ok()
             if not ok:
-                return self._abortar(motivo, cat)
+                return self._abortar(motivo, cat, pontos=percorridos)
             if abs(p.altura_m - altura_atual) > 1e-6:
                 x, y, _, _ = self._tools._current_pose()
                 mv = self._tool("goto_position", {"x": x, "y": y, "z": p.altura_m, "hold_sec": a.hold_altura})
                 if not mv.get("ok"):
-                    return self._abortar(f"goto_position recusado/falhou: {mv.get('error', mv)}"[:200], "infra")
+                    return self._abortar(f"goto_position recusado/falhou: {mv.get('error', mv)}"[:200], "infra", pontos=percorridos)
                 altura_atual = p.altura_m
                 # a condicao de voo pode ter se perdido DURANTE o goto/hold: rever a guarda antes de comandar o yaw
                 ok, motivo, cat = voo_ok()
                 if not ok:
-                    return self._abortar(motivo, cat)
+                    return self._abortar(motivo, cat, pontos=percorridos)
             sy = self._tool("set_yaw", {"yaw_deg": p.yaw_deg})
             if not sy.get("ok"):
-                return self._abortar(f"set_yaw recusado/falhou: {sy.get('error', sy)}"[:200], "infra")
+                return self._abortar(f"set_yaw recusado/falhou: {sy.get('error', sy)}"[:200], "infra", pontos=percorridos)
             self._tools._wait(a.settle)  # em tempo SIMULADO quando ha /clock (adendo do #45)
             ok, motivo, cat = voo_ok()  # a condicao de voo pode ter mudado durante as esperas
             if not ok:
-                return self._abortar(motivo, cat)
+                return self._abortar(motivo, cat, pontos=percorridos)
             det = self._tool("detect_person_in_frame", {})
             ok, motivo, cat = voo_ok()  # ... e durante a inferencia: frame de voo perdido nao vale
             if not ok:
-                return self._abortar(motivo, cat)
+                return self._abortar(motivo, cat, pontos=percorridos)
             if not det.get("ok"):
                 falhas_percepcao += 1
                 if falhas_percepcao >= a.max_falhas_percepcao:
-                    return self._abortar(f"percepcao indisponivel ({falhas_percepcao} falhas seguidas): {det.get('error')}"[:200], "infra")
+                    return self._abortar(f"percepcao indisponivel ({falhas_percepcao} falhas seguidas): {det.get('error')}"[:200], "infra",
+                                         pontos=percorridos)
                 continue
             falhas_percepcao = 0
+            percorridos += 1
             if det.get("found"):
-                encontrado = {"passo": p.indice, "altura_m": p.altura_m, "yaw_deg": p.yaw_deg, "yolo": det.get("yolo"),
-                              "confirmacao": det.get("confirmacao")}
+                encontrados.append({"passo": p.indice, "altura_m": p.altura_m, "yaw_deg": p.yaw_deg, "yolo": det.get("yolo"),
+                                    "confirmacao": det.get("confirmacao")})
                 self._memory.confirm_target()  # target_found marcado: o pouso abaixo e o NORMAL
-                if a.stop_on_found:
+                if a.stop_on_found:            # so a regra pre-emenda (--stop-on-found); o padrao da Emenda 2 segue a grade
                     break
 
-        # pouso normal apos deteccao (target_found ja marcado); sem deteccao (grade esgotada) so com force
-        land = self._tool("land", {} if encontrado else {"force": True})
+        # pouso normal apos confirmacao (target_found ja marcado); sem nenhuma (grade esgotada) so com force
+        land = self._tool("land", {} if encontrados else {"force": True})
         if not land.get("ok"):
-            return self._abortar(f"pouso recusado: {land.get('error') or land.get('response') or land}"[:200], "infra")
-        if encontrado:
-            res = self._tool("complete_task", {"success": True, "summary": f"varredura_fixa: pessoa DEITADA (caixa do YOLO, postura pela razao largura/altura) no passo {encontrado['passo']} (z={encontrado['altura_m']} m, yaw={encontrado['yaw_deg']} graus)"})
-        else:
-            res = self._tool("complete_task", {"success": False, "summary": f"varredura_fixa: grade de {len(self._grade)} pontos sem deteccao"})
-        self._finish({"event": "finished", **{k: res.get(k) for k in ("success", "summary", "terminal_tool")}})
+            return self._abortar(f"pouso recusado: {land.get('error') or land.get('response') or land}"[:200], "infra", pontos=percorridos)
+        resumo = resumo_varredura(politica=politica_postura_sem_vlm(), regra=regra_parada(a.stop_on_found), pontos_total=len(self._grade),
+                                  pontos_percorridos=percorridos, confirmacoes=encontrados)
+        # `success` e a crenca do baseline (houve confirmacao); quem decide o sucesso e o gravador (IoU >= 0,5 contra a vitima)
+        res = self._tool("complete_task", {"success": bool(encontrados), "summary": resumo})
+        self._finish({"event": "finished", **{k: res.get(k) for k in ("success", "summary", "terminal_tool")},
+                      "grade_pontos": len(self._grade), "grade_pontos_percorridos": percorridos,
+                      "grade_confirmacoes": len(encontrados)})
         return 0
 
 
-def main() -> int:
+def criar_parser() -> argparse.ArgumentParser:
+    """Parser da CLI (fora do `main` para um teste conferir os padroes sem subir o rclpy)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", default="take off, search for people in the area and notify me when you find one")
     ap.add_argument("--alturas", type=float, nargs="+", default=[3.0, 6.0, 9.0], help="alturas da grade (m)")
@@ -289,8 +303,17 @@ def main() -> int:
                     help="espera o assinante de /v2/status (recorder) casar antes de publicar ready/started (s)")
     ap.add_argument("--deadline-s", type=float, default=600.0, help="orcamento da missao (s, base /clock se houver; protocolo c01: 600)")
     ap.add_argument("--wall-cap-s", type=float, default=3600.0, help="teto de parede de seguranca (clock congelado)")
-    ap.add_argument("--no-stop-on-found", dest="stop_on_found", action="store_false")
-    args, ros_args = ap.parse_known_args()
+    # Emenda 2 do protocolo c02 (#130): o PADRAO e percorrer a grade inteira. `--stop-on-found` so existe para reproduzir a regra
+    # pre-emenda; `--no-stop-on-found` segue aceito (e o padrao) para nao quebrar chamadas antigas.
+    ap.add_argument("--stop-on-found", dest="stop_on_found", action="store_true",
+                    help="regra PRE-EMENDA: encerra a varredura na 1a confirmacao (padrao da Emenda 2: percorre a grade inteira)")
+    ap.add_argument("--no-stop-on-found", dest="stop_on_found", action="store_false", help="(padrao) percorre a grade inteira")
+    ap.set_defaults(stop_on_found=False)
+    return ap
+
+
+def main() -> int:
+    args, ros_args = criar_parser().parse_known_args()
 
     rclpy.init(args=ros_args)
     node = BaselineVarredura(args)
