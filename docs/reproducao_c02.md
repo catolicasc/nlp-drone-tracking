@@ -34,7 +34,7 @@ Protocolo **congelado em 2026-12-04** (`runs/c02_deslizamento/protocolo.md`, con
 | **Detector** | YOLOv8s fine-tune `models/c02_yolov8s_person.pt`, **sha256 `2331d7a25b6ec377e4ac014110a3bdd00bae91a307af19a556cfd20eaf1f0a5b`**; `YOLO_IMGSZ=960`, `YOLO_CONF=0.5`, sem tiling, NMS 0,7, CPU; `ultralytics 8.4.224`, `torch 2.15.0` (venv do WSL, `scripts/install_yolo_deps.sh`); treino e avaliação: `docs/detector_historico.md`, sidecar `models/c02_yolov8s_person.pt.treino.json` |
 | **Base de tempo do MAVROS** | `MAVROS_USE_SIM_TIME=true` (launch `config/mavros_px4.launch`); agente, recorder e baseline em `use_sim_time:=false` |
 | Postura nos braços sem VLM | política (a) `qualquer_pessoa` (`POLITICA_POSTURA_SEM_VLM`); gravada em `config.amostragem.politica_postura_sem_vlm` |
-| Regra de parada da `varredura_fixa` | **Emenda 2** (#130; vigência 2026-12-05T00:00:00-03:00): percorre a grade inteira (24 pontos, 3/6/9 m) e registra cada confirmação; antes parava na primeira (12 runs pré-emenda, válidas). Gravada em `config.amostragem.baseline_regra_parada`. Rodar o braço pós-emenda com `campanha.sh … --condicoes varredura_fixa` **sem** `--retomar`; o agregador o rotula `varredura_fixa[emenda2]` (fora de H3 e da família) |
+| Regra de parada da `varredura_fixa` | **Emenda 2** (#130; vigência 2026-12-05T00:00:00-03:00): percorre a grade inteira (24 pontos, 3/6/9 m) e registra cada confirmação; antes parava na primeira (12 runs pré-emenda, válidas). Gravada em `config.amostragem.baseline_regra_parada`. Rodar o braço pós-emenda com `bash runs/c02_deslizamento/lancar.sh` (**com** `--retomar`, sempre: o driver considera seed, condição e **regra efetiva**, `CAMPANHA_BASELINE_REGRA_PARADA=grade_completa` no `ambiente.env`; as 12 pré-emenda não satisfazem a regra nova e uma pós-emenda já válida é pulada); o agregador o rotula `varredura_fixa[emenda2]` (fora de H3 e da família k = 4; entra só na família própria **H3e2**, k = 1). A pré-emenda é a **lista fechada** das 12 `varredura_fixa` já gravadas (`VARREDURA_PRE_EMENDA_C02`); `inicio` ausente, nulo, ilegível ou sem fuso reprova no validador |
 | VLM | `gemini-2.5-flash` (API OpenAI-compatível do Google AI Studio), fallback declarado **`glm-4.6v`** (Z.ai, `https://api.z.ai/api/paas/v4`, API OpenAI-compatível) desde a **Emenda 1** (#124; vigência 2026-12-04T09:29:00-03:00; antes: `gpt-5-mini`/OpenAI, 429 por billing); `config.vlm_pool` de cada run lista backend e modelo, sem chaves |
 | Análise | Python 3.12, só stdlib no agregador (matplotlib opcional para `--figuras`) |
 
@@ -79,7 +79,19 @@ bash runs/c02_deslizamento/lancar.sh
 
 # pares invalidos por infraestrutura (protocolo §4): reexecutar so as seeds afetadas
 bash runs/c02_deslizamento/lancar.sh "3 6"
+
+# BRACO POS-EMENDA (Emenda 2, #130): as 12 `varredura_fixa` que faltam. E o MESMO comando da campanha inteira, com --retomar: as 36 missoes
+# ja validas e as 12 pre-emenda (sem `baseline_regra_parada`) nao contam como a regra nova, entao o pendente e so a `varredura_fixa` x 12 seeds.
+# Depois de uma falha parcial relance o MESMO comando: as pos-emenda ja validas sao puladas (nao duplica). NAO rode sem --retomar.
+bash runs/c02_deslizamento/lancar.sh
 ```
+
+**Evidencia de boot da execucao anterior nunca e sobrescrita.** `logs/isaac_seed<S>.log` e `logs/sim_seed<S>.yaml` das 12 seeds ja existem na maquina da campanha (os `*.log` estao fora do Git).
+O driver nao os trunca nem os reescreve: o boot do braco novo grava em `isaac_seed<S>.<AAAAMMDDTHHMMSS>.log` e a copia efetiva do `sim.yaml` em `sim_seed<S>.<AAAAMMDDTHHMMSS>.yaml`
+(aviso no `campanha.log`). Antes do primeiro boot confira `ls runs/c02_deslizamento/logs/` e **nao apague nem mova** os originais. `repontuar_projecao.py` procura `isaac_seed<seed>.log` pelo nome fixo
+e, para as runs pos-emenda, achara o log da execucao pre-emenda da mesma seed.
+
+Se a espera de `armed: false` entre missoes expira (5 min), a missao seguinte **nao roda**: o driver registra `ERRO`, derruba a pilha, deixa o resto da seed pendente e sai com codigo 4 (relance com `--retomar`).
 
 O driver lê `ambiente.env` e registra no `campanha.log` o ambiente efetivo (`ambiente: export YOLO_MODEL='models/c02_yolov8s_person.pt'; … | perfil=c02 | yolo_conf_min=0.5 | timeout_missao=1800s`).
 Por seed: grava as seeds e `scenario.profile=c02` no `config/sim.yaml` (cópia efetiva em `runs/c02_deslizamento/logs/sim_seed<S>.yaml`), sobe o Isaac headless, PX4 e MAVROS
