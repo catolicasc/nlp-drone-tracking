@@ -18,6 +18,12 @@
 #   tentativa anterior (corrida apontada na rodada 4 do Codex em #41; issue #64). O filho deve abrir o log em
 #   modo append (`>>`), para nao truncar de novo. Devolve 1 se nao conseguir truncar.
 #
+# caminho_sem_sobrescrever <caminho>
+#   Imprime <caminho> se ele NAO existe; se existe, imprime um nome NOVO que tambem nao existe: <base>.<AAAAMMDDTHHMMSS>[.n]<ext>
+#   (`isaac_seed1.log` -> `isaac_seed1.20261205T031500.log`). Nunca devolve um caminho existente. Existe para a re-execucao de uma seed (Emenda 2,
+#   #130, rodada 2): `preparar_log_isaac` TRUNCA o log, e o log de boot de uma execucao anterior (fora do Git, a campanha original nao volta) e
+#   evidencia insubstituivel. O driver passa a `preparar_log_isaac`/`cp` so caminhos devolvidos por esta funcao.
+#
 # lancar_em_log <log> <cmd...>
 #   Prepara o log (`preparar_log_isaac`) no pai e lanca <cmd...> em segundo plano com stdout/stderr em APPEND
 #   (`>>`); o PID fica em ISAAC_BOOT_PID para `esperar_boot_isaac`. Devolve 1 se nao conseguir truncar o log.
@@ -26,6 +32,16 @@ ISAAC_BOOT_MOTIVO=""
 ISAAC_BOOT_PID=""
 ISAAC_BOOT_MARCADOR_PRONTO='[boot] PRONTO'
 ISAAC_BOOT_MARCADOR_FATAL='[boot] FATAL'
+
+caminho_sem_sobrescrever() {
+  local c="$1" ext base stamp cand n=1
+  if [ ! -e "$c" ]; then printf '%s' "$c"; return 0; fi
+  case "${c##*/}" in *.*) ext=".${c##*.}"; base="${c%"$ext"}" ;; *) ext=""; base="$c" ;; esac
+  stamp="$(date +%Y%m%dT%H%M%S)"
+  cand="$base.$stamp$ext"
+  while [ -e "$cand" ]; do n=$((n + 1)); cand="$base.$stamp.$n$ext"; done
+  printf '%s' "$cand"
+}
 
 preparar_log_isaac() {
   : > "$1" 2>/dev/null

@@ -155,3 +155,31 @@ def test_lancar_em_log_trunca_no_pai_abre_em_append_e_expoe_o_pid(tmp_path):
     )
     out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60, check=True).stdout.splitlines()
     assert out[0] == "0" and FATAL_ANTIGO.strip() not in log.read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------ caminho_sem_sobrescrever (Emenda 2, #130, rodada 2): evidencia de boot nunca reescrita
+def _caminho_novo(caminho: Path, antes: list[str] = ()) -> str:
+    script = f'source "{LIB.as_posix()}"; caminho_sem_sobrescrever "{caminho.as_posix()}"'
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30, check=True).stdout
+
+
+def test_caminho_sem_sobrescrever_devolve_o_proprio_caminho_se_nao_existe(tmp_path):
+    alvo = tmp_path / "isaac_seed1.log"
+    assert _caminho_novo(alvo) == alvo.as_posix()
+
+
+@pytest.mark.parametrize("nome", ["isaac_seed1.log", "sim_seed1.yaml", "sem_extensao"])
+def test_caminho_sem_sobrescrever_nunca_devolve_um_caminho_que_existe(tmp_path, nome):
+    alvo = tmp_path / nome
+    alvo.write_text("evidencia\n", encoding="utf-8")
+    vistos = {alvo.as_posix()}
+    for _ in range(3):                                           # mesmo segundo: o contador desempata
+        novo = _caminho_novo(alvo)
+        assert novo not in vistos and not Path(novo).exists()
+        assert Path(novo).parent == tmp_path and Path(novo).name.startswith(Path(nome).stem if "." in nome else nome)
+        if "." in nome:
+            assert Path(novo).suffix == alvo.suffix              # a extensao fica (`.log`/`.yaml`: o glob `sim_seed*.yaml` da reconstrucao segue valendo)
+        Path(novo).write_text("outra\n", encoding="utf-8")
+        vistos.add(novo)
+    assert alvo.read_text(encoding="utf-8") == "evidencia\n"
+

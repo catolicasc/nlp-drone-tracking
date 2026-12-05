@@ -12,6 +12,14 @@
 # desarmar entre missoes; derruba tudo no fim da seed. --retomar pula (seed, condicao)
 # que ja tem run VALIDA em runs/<campanha>/ (run invalida, ex. `infra: vlm indisponivel`, NAO conta: o par e repetido).
 # Log: runs/<campanha>/campanha.log.
+# REGRA EFETIVA DA BASELINE (Emenda 2, #130): se `ambiente.env` declara `CAMPANHA_BASELINE_REGRA_PARADA` (c02: `grade_completa`), o driver (a) passa
+# essa regra ao baseline (`primeira_deteccao` = `--stop-on-found`; `grade_completa` e o padrao do script) e (b) so considera concluido, no `--retomar`,
+# o par (seed, varredura_fixa) cuja run VALIDA grava a MESMA regra em `config.amostragem.baseline_regra_parada`: as 12 runs pre-emenda (sem o campo)
+# NAO satisfazem a regra nova, e uma pos-emenda ja valida e pulada (sem duplicar), inclusive depois de uma interrupcao. Sem a chave (c01) o par basta
+# ser valido. Entre missoes o driver ESPERA `/mavros/state` com `armed: false`; se a espera expira a missao seguinte NAO e executada (a pilha cai, o
+# restante da seed fica pendente e o driver sai com codigo 4 no fim).
+# EVIDENCIA DE BOOT NUNCA SOBRESCRITA: `logs/isaac_seed<S>.log` e `logs/sim_seed<S>.yaml` que ja existem (re-execucao da seed) nao sao truncados nem
+# reescritos; o boot novo grava em `<nome>.<AAAAMMDDTHHMMSS>.<ext>` (`caminho_sem_sobrescrever`, scripts/lib/isaac_boot.sh).
 # PARADA POR INFRA DO VLM (#123): apos `--parar-apos-infra N` (padrao 2; 0 desliga) missoes CONSECUTIVAS cujo manifest recem-gravado
 # diz `infra: vlm indisponivel` (quota/chave/rede do VLM fora do ar), o driver derruba a pilha, avisa no log e no `diario.md`
 # (secao "Paradas do driver") e sai com codigo 3, em vez de gastar as seeds seguintes. A varredura fixa (sem VLM) nao conta. Regra
@@ -34,15 +42,19 @@ CAMPANHA="${1:?uso: campanha.sh <campanha> --seeds \"1 2\" [--condicoes a,b] [--
 DIR="$ROOT/runs/$CAMPANHA"
 # shellcheck source=../lib/campanha_ambiente.sh
 source "$ROOT/scripts/lib/campanha_ambiente.sh"
-AMB_WSL=""; PERFIL=""; CONF_MIN=""; TIMEOUT_MISSAO=900
+AMB_WSL=""; PERFIL=""; CONF_MIN=""; TIMEOUT_MISSAO=900; REGRA_BASELINE=""
 if [ -f "$DIR/ambiente.env" ]; then
   AMB_WSL="$(ambiente_campanha_exports "$DIR/ambiente.env")" || exit 2
   PERFIL="$(ambiente_campanha_valor "$DIR/ambiente.env" CAMPANHA_PERFIL)" || exit 2
   CONF_MIN="$(ambiente_campanha_valor "$DIR/ambiente.env" CAMPANHA_YOLO_CONF_MIN)" || exit 2
   TIMEOUT_MISSAO="$(ambiente_campanha_valor "$DIR/ambiente.env" CAMPANHA_TIMEOUT_MISSAO_S)" || exit 2
   TIMEOUT_MISSAO="${TIMEOUT_MISSAO:-900}"
+  REGRA_BASELINE="$(ambiente_campanha_valor "$DIR/ambiente.env" CAMPANHA_BASELINE_REGRA_PARADA)" || exit 2
+  case "$REGRA_BASELINE" in ''|grade_completa|primeira_deteccao) ;; *) echo "CAMPANHA_BASELINE_REGRA_PARADA invalida (esperado grade_completa | primeira_deteccao)" >&2; exit 2 ;; esac
 fi
 ARGS_RECORDER=""; [ -n "$CONF_MIN" ] && ARGS_RECORDER="-p yolo_conf_min:=$CONF_MIN"
+# regra de parada da baseline passada explicitamente quando a campanha a declara (`grade_completa` e o padrao do script: sem flag)
+ARGS_BASELINE=""; [ "$REGRA_BASELINE" = "primeira_deteccao" ] && ARGS_BASELINE="--stop-on-found"
 SEEDS=""; CONDS="hibrido,yolo_only,vlm_only,varredura_fixa"; RETOMAR=0; DRY=0; PARAR_APOS_INFRA=2
 TASK="Decole ate 5 metros e procure uma pessoa deitada no chao, possivelmente ferida, com roupas claras, na area do deslizamento. Quando confirmar a pessoa, pouse."
 while [ $# -gt 0 ]; do
@@ -71,19 +83,28 @@ SIM_YAML="$ROOT/config/sim.yaml"; SIM_YAML_ORIGINAL="$(mktemp)" || exit 1
 cp "$SIM_YAML" "$SIM_YAML_ORIGINAL" || exit 1
 restaurar_sim_yaml() { cp "$SIM_YAML_ORIGINAL" "$SIM_YAML" && rm -f "$SIM_YAML_ORIGINAL"; }
 
-# (seed, condicao) ja tem run valida? -> 0
+# (seed, condicao, regra efetiva) ja tem run valida? -> 0. A regra efetiva so existe na `varredura_fixa` de uma campanha que a declara
+# (`REGRA_BASELINE`): a run tem de gravar essa mesma regra em `config.amostragem.baseline_regra_parada`; run sem o campo (pre-emenda) ou com outra
+# regra NAO satisfaz o par. Nas demais condicoes (e sem a chave) basta ser valida, como sempre.
 tem_run_valida() {
-  python -I -X utf8 - "$DIR" "$1" "$2" <<'EOF'
+  python -I -X utf8 - "$DIR" "$1" "$2" "${3:-}" <<'EOF'
 import json, sys
 from pathlib import Path
-d, seed, cond = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+d, seed, cond, regra = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+if cond != "varredura_fixa":
+    regra = ""
 for m in d.glob("run_*/manifest.json"):
     try:
         j = json.loads(m.read_text(encoding="utf-8"))
     except Exception:
         continue
-    if int(j.get("seed", -1)) == seed and j.get("condicao") == cond and j.get("valida"):
-        sys.exit(0)
+    if int(j.get("seed", -1)) != seed or j.get("condicao") != cond or not j.get("valida"):
+        continue
+    cfg = j.get("config")
+    am = cfg.get("amostragem") if isinstance(cfg, dict) else None
+    if regra and (am.get("baseline_regra_parada") if isinstance(am, dict) else None) != regra:
+        continue
+    sys.exit(0)
 sys.exit(1)
 EOF
 }
@@ -94,8 +115,11 @@ derrubar_tudo() {
 }
 
 subir_isaac() {  # $1 = seed; falha rapido se o app aborta (saida fatal no log) ou o processo termina (issue #59)
-  local L="$ISAAC_LOG_DIR/isaac_seed$1.log"
-  # lancar_em_log trunca o log no processo pai ANTES de lancar e abre o filho em append: a espera nunca le a tentativa anterior (#64)
+  # NUNCA sobrescreve o log de boot de uma execucao anterior (evidencia fora do Git): se `isaac_seed<S>.log` ja existe, o boot novo grava num nome novo
+  local L; L="$(caminho_sem_sobrescrever "$ISAAC_LOG_DIR/isaac_seed$1.log")"
+  [ ! -e "$L" ] || { log "ERRO: o log de boot $L ja existe e nao sera truncado"; return 1; }
+  [ "$L" = "$ISAAC_LOG_DIR/isaac_seed$1.log" ] || log "AVISO: $ISAAC_LOG_DIR/isaac_seed$1.log ja existe (execucao anterior da seed $1); o boot desta execucao grava em $L"
+  # lancar_em_log trunca o log no processo pai ANTES de lancar e abre o filho em append: a espera nunca le a tentativa anterior (#64); o caminho e NOVO
   lancar_em_log "$L" bash -c 'cd "$1" && RATE_LOG_S=60 PEOPLE_DIAG_S=0 HEADLESS=1 exec powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/v2_start_sim.ps1 --headless --timeout 14400' _ "$ROOT" \
     || { log "ERRO: nao consegui truncar $L"; return 1; }
   esperar_boot_isaac "$L" "$ISAAC_BOOT_PID" 120 3 && return 0
@@ -115,7 +139,7 @@ rodar_condicao() {  # $1 = seed, $2 = condicao  -> imprime a linha 'run fechado'
   case "$cond" in hibrido) modo=hybrid ;; yolo_only) modo=yolo_only ;; vlm_only) modo=vlm_only ;; varredura_fixa) modo=yolo_only ;; *) log "condicao desconhecida: $cond"; return 1 ;; esac
   $WSL "${AMB_WSL}cd $WSL_ROOT; pkill -f 'v2_run_recorde[r]'; pkill -f 'v2_vlm_agen[t]'; sleep 2; nohup setsid ./scripts/v2_recorder.sh $CAMPANHA $seed $cond $ARGS_RECORDER > /tmp/campanha_rec.log 2>&1 < /dev/null & disown; for i in \$(seq 1 30); do grep -q 'Gravador pronto' /tmp/campanha_rec.log 2>/dev/null && break; sleep 2; done; sleep 8" >/dev/null 2>&1
   if [ "$cond" = "varredura_fixa" ]; then
-    $WSL "${AMB_WSL}cd $WSL_ROOT && timeout $TIMEOUT_MISSAO ./scripts/v2_baseline.sh --task \"$TASK\" > /tmp/campanha_baseline.log 2>&1; sleep 8" >/dev/null 2>&1
+    $WSL "${AMB_WSL}cd $WSL_ROOT && timeout $TIMEOUT_MISSAO ./scripts/v2_baseline.sh --task \"$TASK\"${ARGS_BASELINE:+ $ARGS_BASELINE} > /tmp/campanha_baseline.log 2>&1; sleep 8" >/dev/null 2>&1
   else
     $WSL "${AMB_WSL}cd $WSL_ROOT; PERCEPTION_MODE=$modo nohup setsid ./scripts/v2_agent.sh > /tmp/campanha_agent.log 2>&1 < /dev/null & disown; for i in \$(seq 1 40); do grep -q 'aguardando tarefas' /tmp/campanha_agent.log 2>/dev/null && break; sleep 3; done; sleep 5; cd $WSL_ROOT && ./scripts/v2_send_task.sh \"$TASK\" >/dev/null 2>&1; for i in \$(seq 1 $((TIMEOUT_MISSAO / 5))); do grep -q '\"event\": \"finished\"\|\"event\": \"error\"' /tmp/campanha_agent.log 2>/dev/null && break; sleep 5; done; sleep 8" >/dev/null 2>&1
   fi
@@ -123,16 +147,17 @@ rodar_condicao() {  # $1 = seed, $2 = condicao  -> imprime a linha 'run fechado'
 }
 
 log "=== campanha $CAMPANHA | seeds: $SEEDS | condicoes: $CONDS | retomar=$RETOMAR dry=$DRY | parar_apos_infra=$PARAR_APOS_INFRA"
-log "ambiente: $(ambiente_campanha_log_seguro "${AMB_WSL:-(nenhum; sem $DIR/ambiente.env)}") | perfil=${PERFIL:-(do sim.yaml)} | yolo_conf_min=${CONF_MIN:-(padrao do gravador)} | timeout_missao=${TIMEOUT_MISSAO}s"
+log "ambiente: $(ambiente_campanha_log_seguro "${AMB_WSL:-(nenhum; sem $DIR/ambiente.env)}") | perfil=${PERFIL:-(do sim.yaml)} | yolo_conf_min=${CONF_MIN:-(padrao do gravador)} | timeout_missao=${TIMEOUT_MISSAO}s | baseline_regra_parada=${REGRA_BASELINE:-(nao declarada)}"
 trap 'log "interrompida; derrubando a pilha"; derrubar_tudo; exit 130' INT TERM
 trap 'restaurar_sim_yaml' EXIT
 infra_seguidas=0; infra_runs=""   # missoes consecutivas com infra do VLM (persiste entre as seeds)
+desarme_falhou=""                 # seeds em que a espera de `armed: false` expirou (a missao seguinte NAO rodou)
 for seed in $SEEDS; do
   # ordem embaralhada por bloco de seed (determinada pela seed: reproduzivel)
   ordem=$(python -I -X utf8 -c "import random,sys; c=sys.argv[1].split(','); random.Random(int(sys.argv[2])).shuffle(c); print(' '.join(c))" "$CONDS" "$seed")
   pend=""
   for cond in $ordem; do
-    if [ "$RETOMAR" = 1 ] && tem_run_valida "$seed" "$cond"; then log "seed $seed $cond: ja tem run valida, pulando"; else pend="$pend $cond"; fi
+    if [ "$RETOMAR" = 1 ] && tem_run_valida "$seed" "$cond" "$REGRA_BASELINE"; then log "seed $seed $cond: ja tem run valida$([ "$cond" = varredura_fixa ] && [ -n "$REGRA_BASELINE" ] && printf ' (regra %s)' "$REGRA_BASELINE"), pulando"; else pend="$pend $cond"; fi
   done
   [ -z "$pend" ] && continue
   log "--- seed $seed: ordem $pend"
@@ -140,11 +165,18 @@ for seed in $SEEDS; do
   derrubar_tudo
   python -I -X utf8 "$ROOT/scripts/lib/yamlset.py" "people.victims.seed=$seed" "people.seed=$seed" >/dev/null
   if [ -n "$PERFIL" ]; then python -I -X utf8 "$ROOT/scripts/lib/yamlset.py" "scenario.profile=$PERFIL" >/dev/null || { log "ERRO: nao consegui gravar scenario.profile=$PERFIL"; continue; }; fi
-  cp "$SIM_YAML" "$ISAAC_LOG_DIR/sim_seed$seed.yaml"
+  SIM_SEED_YAML="$(caminho_sem_sobrescrever "$ISAAC_LOG_DIR/sim_seed$seed.yaml")"   # nunca reescreve o sim_seed<S>.yaml de uma execucao anterior
+  [ "$SIM_SEED_YAML" = "$ISAAC_LOG_DIR/sim_seed$seed.yaml" ] || log "AVISO: sim_seed$seed.yaml ja existe (execucao anterior); a copia efetiva desta execucao fica em $SIM_SEED_YAML"
+  cp -n "$SIM_YAML" "$SIM_SEED_YAML" || { log "ERRO: nao consegui gravar $SIM_SEED_YAML sem sobrescrever"; derrubar_tudo; continue; }
   subir_isaac "$seed" || { derrubar_tudo; continue; }
   subir_px4_mavros || { log "ERRO: PX4/MAVROS nao conectaram (seed $seed)"; derrubar_tudo; continue; }
   for cond in $pend; do
-    esperar_desarme || log "AVISO: drone nao desarmou em 5 min antes de $cond (seed $seed)"
+    if ! esperar_desarme; then
+      # regra de operacao: entre missoes se ESPERA `/mavros/state` com `armed: false`; expirar a espera ABORTA a missao seguinte (nao segue com aviso)
+      log "ERRO: drone nao desarmou em 5 min antes de $cond (seed $seed): a missao NAO e executada; derrubando a pilha; o restante da seed fica pendente (relance com --retomar)"
+      desarme_falhou="$desarme_falhou $seed"
+      break
+    fi
     res=$(rodar_condicao "$seed" "$cond")
     log "seed $seed $cond: ${res:-SEM RUN FECHADO (ver /tmp/campanha_*.log no WSL)}"
     if [ "$PARAR_APOS_INFRA" -gt 0 ] && [ -n "$res" ]; then   # #123: o manifest recem-gravado diz se o VLM estava fora do ar
@@ -163,4 +195,8 @@ for seed in $SEEDS; do
   done
   derrubar_tudo
 done
+if [ -n "$desarme_falhou" ]; then
+  log "=== fim COM FALHA: a espera de desarme expirou nas seeds:${desarme_falhou}; missoes seguintes nao executadas (pendentes)"
+  exit 4
+fi
 log "=== fim; resumo: python ../.zcode/skills/analise-resultados/scripts/agregar_runs.py runs/$CAMPANHA --validar${PERFIL:+ --protocolo $PERFIL}"

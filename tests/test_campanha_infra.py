@@ -100,7 +100,14 @@ pytestmark_driver = pytest.mark.skipif(BASH is None or sys.platform == "win32", 
 FAKE_WSL = r"""#!/usr/bin/env bash
 # `wsl -d <distro> -e bash -lc "<comando>"` falso: so a consulta da linha 'run fechado' faz algo (grava o manifest do cenario).
 cmd="${@: -1}"
+printf '%s\n' "$cmd" >> "$FAKE_DIR/cmds.log"          # todo comando que o driver manda ao WSL (os testes conferem o que NAO rodou)
 case "$cmd" in
+  *"armed: false"*)                                     # `esperar_desarme`: FAKE_DESARME_FALHA_APOS=N -> da 1..N chamadas ok e falha as demais
+    if [ -n "${FAKE_DESARME_FALHA_APOS:-}" ]; then
+      d=$(cat "$FAKE_DIR/desarme_n" 2>/dev/null || echo 0); d=$((d + 1)); echo "$d" > "$FAKE_DIR/desarme_n"
+      [ "$d" -gt "$FAKE_DESARME_FALHA_APOS" ] && exit 1
+    fi
+    ;;
   *"run fechado"*)
     n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/n"
     linha=$(sed -n "${n}p" "$FAKE_DIR/cenario")           # run|seed|condicao|infra(1/0)
@@ -223,3 +230,143 @@ def test_retomar_repete_os_invalidos_por_infra_e_o_par_ausente_e_pula_os_validos
     assert sorted(pend8) == ["hibrido", "vlm_only", "yolo_only"]                    # os 2 invalidos por infra + o ausente
     pend9 = re.search(r"--- seed 9: ordem (.*)", log).group(1).split()
     assert sorted(pend9) == ["varredura_fixa", "vlm_only", "yolo_only"]             # o resto da seed 9 (nunca rodou)
+
+
+# ------------------------------------------------------------------ Emenda 2 (#130, rodada 2): retomada pela regra efetiva, desarme, boot logs
+AMBIENTE_E2 = "CAMPANHA_BASELINE_REGRA_PARADA=grade_completa\n"
+
+
+def _manifest_baseline(camp: Path, run: str, *, seed: int, regra: str | None, valida: bool = True, cond: str = "varredura_fixa") -> None:
+    (camp / run).mkdir(parents=True, exist_ok=True)
+    j = {"seed": seed, "condicao": cond, "valida": valida, "motivo_invalida": "" if valida else INFRA, "config": {"perfil_cenario": "c02"}}
+    if regra is not None:
+        j["config"]["amostragem"] = {"baseline_regra_parada": regra}
+    (camp / run / "manifest.json").write_text(json.dumps(j), encoding="utf-8")
+
+
+def _pendentes(camp: Path, seed: int) -> list[str]:
+    log = (camp / "campanha.log").read_text(encoding="utf-8")
+    m = re.search(rf"--- seed {seed}: ordem (.*)", log)
+    return sorted(m.group(1).split()) if m else []
+
+
+@pytestmark_driver
+def test_retomar_considera_seed_condicao_e_regra_efetiva_da_baseline(tmp_path):
+    """Rodada 2 da #130: com a regra declarada, as 12 pre-emenda (sem o campo) NAO satisfazem o par; a pos-emenda valida e pulada (nao duplica);
+    a invalida, a de outra regra e a de outra seed nao contam. As demais condicoes seguem pelo (seed, condicao) valido de sempre."""
+    raiz, env = _arvore_driver(tmp_path, [])
+    camp = raiz / "runs" / "cX_teste"
+    (camp / "ambiente.env").write_text(AMBIENTE_E2, encoding="utf-8")
+    _manifest_baseline(camp, "run_001_1", seed=1, regra=None)                                           # pre-emenda: sem o campo
+    _manifest_baseline(camp, "run_101_1", seed=1, regra="grade_completa", valida=False)                 # pos-emenda invalida por infra
+    _manifest_baseline(camp, "run_002_2", seed=2, regra=None)                                           # pre-emenda
+    _manifest_baseline(camp, "run_102_2", seed=2, regra="grade_completa")                               # pos-emenda VALIDA: o par esta feito
+    _manifest_baseline(camp, "run_003_3", seed=3, regra="primeira_deteccao")                            # outra regra
+    _manifest_baseline(camp, "run_004_4", seed=4, regra="grade_completa")                               # pos-emenda valida
+    _manifest_baseline(camp, "run_005_4", seed=4, regra=None, cond="hibrido")                           # outra condicao: so ser valida
+    r = _driver(raiz, env, "--seeds", "1 2 3 4", "--condicoes", "hibrido,varredura_fixa", "--retomar", "--dry")
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = (camp / "campanha.log").read_text(encoding="utf-8")
+    assert "baseline_regra_parada=grade_completa" in log
+    assert _pendentes(camp, 1) == ["hibrido", "varredura_fixa"]          # a pre-emenda nao conta; a pos invalida tambem nao
+    assert _pendentes(camp, 2) == ["hibrido"] and "seed 2 varredura_fixa: ja tem run valida (regra grade_completa), pulando" in log
+    assert _pendentes(camp, 3) == ["hibrido", "varredura_fixa"]          # a regra pre-emenda nao satisfaz a nova
+    assert _pendentes(camp, 4) == [] and "seed 4 varredura_fixa: ja tem run valida (regra grade_completa), pulando" in log
+    assert "seed 4 hibrido: ja tem run valida, pulando" in log           # hibrido sem regra: (seed, condicao) valido basta
+
+
+@pytestmark_driver
+def test_retomar_depois_de_interrupcao_nao_duplica_as_pos_emenda_ja_validas(tmp_path):
+    """Lote de 12 interrompido na seed 7: as seeds 1-6 ja tem a pos-emenda valida (e as 12 pre-emenda continuam la); o relance pendente e so 7-12."""
+    raiz, env = _arvore_driver(tmp_path, [])
+    camp = raiz / "runs" / "cX_teste"
+    (camp / "ambiente.env").write_text(AMBIENTE_E2, encoding="utf-8")
+    for s_ in range(1, 13):
+        _manifest_baseline(camp, f"run_{s_:03d}_{s_}", seed=s_, regra=None)                                # as 12 pre-emenda
+    for s_ in range(1, 7):
+        _manifest_baseline(camp, f"run_{100 + s_:03d}_{s_}", seed=s_, regra="grade_completa")              # 6 pos-emenda ja feitas
+    r = _driver(raiz, env, "--seeds", " ".join(map(str, range(1, 13))), "--condicoes", "varredura_fixa", "--retomar", "--dry")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert [s_ for s_ in range(1, 13) if _pendentes(camp, s_)] == [7, 8, 9, 10, 11, 12]
+
+
+@pytestmark_driver
+def test_sem_a_regra_declarada_o_retomar_e_o_de_sempre_e_regra_invalida_e_recusada(tmp_path):
+    raiz, env = _arvore_driver(tmp_path, [])
+    camp = raiz / "runs" / "cX_teste"
+    _manifest_baseline(camp, "run_001_1", seed=1, regra=None)
+    r = _driver(raiz, env, "--seeds", "1", "--condicoes", "varredura_fixa", "--retomar", "--dry")        # campanha sem a chave (c01)
+    assert r.returncode == 0 and _pendentes(camp, 1) == [] and "baseline_regra_parada=(nao declarada)" in (camp / "campanha.log").read_text(encoding="utf-8")
+    (camp / "ambiente.env").write_text("CAMPANHA_BASELINE_REGRA_PARADA=qualquer\n", encoding="utf-8")
+    r = _driver(raiz, env, "--seeds", "1", "--dry")
+    assert r.returncode == 2 and "CAMPANHA_BASELINE_REGRA_PARADA invalida" in r.stderr
+
+
+@pytestmark_driver
+def test_a_regra_declarada_chega_ao_baseline(tmp_path):
+    """O driver passa a regra efetiva ao baseline: `grade_completa` e o padrao do script (sem flag); `primeira_deteccao` vira `--stop-on-found`."""
+    for regra, flag in (("grade_completa", False), ("primeira_deteccao", True)):
+        raiz, env = _arvore_driver(tmp_path / regra, [])
+        (raiz / "runs" / "cX_teste" / "ambiente.env").write_text(f"CAMPANHA_BASELINE_REGRA_PARADA={regra}\n", encoding="utf-8")
+        r = _driver(raiz, env, "--seeds", "1", "--condicoes", "varredura_fixa")
+        assert r.returncode == 0, r.stdout + r.stderr
+        cmds = (Path(env["FAKE_DIR"]) / "cmds.log").read_text(encoding="utf-8")
+        linha = next(l for l in cmds.splitlines() if "v2_baseline.sh" in l)
+        assert ("--stop-on-found" in linha) is flag, linha
+
+
+@pytestmark_driver
+def test_espera_de_desarme_expirada_aborta_a_missao_seguinte_e_sai_com_codigo_4(tmp_path):
+    """Regra de operacao: entre missoes se ESPERA `armed: false`. Antes: `AVISO` e a missao rodava assim mesmo. Agora: nenhuma missao apos a falha."""
+    raiz, env = _arvore_driver(tmp_path, [f"run_00{i}_1|1|{c}|0" for i, c in enumerate(CONDS_4, 1)])
+    env = {**env, "FAKE_DESARME_FALHA_APOS": "1"}                       # a 1a espera passa; a 2a expira
+    r = _driver(raiz, env, "--seeds", "1", "--condicoes", ",".join(CONDS_4))
+    assert r.returncode == 4, r.stdout + r.stderr
+    log = (raiz / "runs" / "cX_teste" / "campanha.log").read_text(encoding="utf-8")
+    assert len(re.findall(r"^\S+ seed 1 \w+: run_", log, re.M)) == 1             # so a 1a missao foi executada
+    assert "ERRO: drone nao desarmou em 5 min" in log and "a missao NAO e executada" in log and "AVISO: drone nao desarmou" not in log
+    assert "=== fim COM FALHA" in log and "seeds: 1" in log.replace("seeds:", "seeds: ", 1) and "=== fim; resumo" not in log
+    cmds = (Path(env["FAKE_DIR"]) / "cmds.log").read_text(encoding="utf-8")
+    assert cmds.count("v2_recorder.sh") == 1                                           # o gravador da 2a, 3a e 4a missoes nunca subiu
+    assert (raiz / "config" / "sim.yaml").read_bytes() == (RAIZ / "config" / "sim.yaml").read_bytes()    # trap EXIT restaurou o sim.yaml
+
+
+@pytestmark_driver
+def test_com_o_desarme_confirmado_as_quatro_missoes_rodam_e_o_driver_sai_com_zero(tmp_path):
+    raiz, env = _arvore_driver(tmp_path, [f"run_00{i}_1|1|{c}|0" for i, c in enumerate(CONDS_4, 1)])
+    r = _driver(raiz, env, "--seeds", "1", "--condicoes", ",".join(CONDS_4))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(re.findall(r"^\S+ seed 1 \w+: run_", (raiz / "runs" / "cX_teste" / "campanha.log").read_text(encoding="utf-8"), re.M)) == 4
+
+
+@pytestmark_driver
+def test_reexecutar_a_seed_nao_trunca_nem_reescreve_os_boot_logs_e_o_sim_yaml_existentes(tmp_path):
+    """Rodada 2 da #130 (Codex): os 12 `isaac_seed<S>.log` e `sim_seed<S>.yaml` da execucao anterior ja existem na maquina da campanha; o braco novo nao pode apaga-los."""
+    raiz, env = _arvore_driver(tmp_path, [])
+    camp = raiz / "runs" / "cX_teste"
+    (camp / "logs").mkdir()
+    original_log = b"[boot] PRONTO\n[sim] boot da execucao pre-emenda (evidencia)\n"
+    original_yaml = b"people:\n  seed: 1  # sim.yaml efetivo da execucao pre-emenda\n"
+    (camp / "logs" / "isaac_seed1.log").write_bytes(original_log)
+    (camp / "logs" / "sim_seed1.yaml").write_bytes(original_yaml)
+    for rodada in range(2):                                              # duas re-execucoes: nenhuma toca nos originais
+        r = _driver(raiz, env, "--seeds", "1", "--condicoes", "varredura_fixa")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert (camp / "logs" / "isaac_seed1.log").read_bytes() == original_log
+        assert (camp / "logs" / "sim_seed1.yaml").read_bytes() == original_yaml
+    novos_log = sorted(p.name for p in (camp / "logs").glob("isaac_seed1.*.log"))
+    novos_yaml = sorted(p.name for p in (camp / "logs").glob("sim_seed1.*.yaml"))
+    assert len(novos_log) == 2 and len(novos_yaml) == 2, (novos_log, novos_yaml)                  # um par NOVO por execucao
+    assert all(re.fullmatch(r"isaac_seed1\.\d{8}T\d{6}(\.\d+)?\.log", n) for n in novos_log), novos_log
+    assert "[boot] PRONTO" in (camp / "logs" / novos_log[0]).read_text(encoding="utf-8")             # o boot novo gravou no arquivo novo
+    log = (camp / "campanha.log").read_text(encoding="utf-8")
+    assert "AVISO:" in log and "ja existe" in log
+
+
+@pytestmark_driver
+def test_primeira_execucao_continua_usando_os_nomes_de_sempre(tmp_path):
+    raiz, env = _arvore_driver(tmp_path, [])
+    r = _driver(raiz, env, "--seeds", "1", "--condicoes", "varredura_fixa")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in (raiz / "runs" / "cX_teste" / "logs").iterdir()) == ["isaac_seed1.log", "sim_seed1.yaml"]
+
