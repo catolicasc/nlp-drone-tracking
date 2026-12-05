@@ -153,10 +153,16 @@ class BaselineVarredura(Node):
         detector rodado e confirmacoes aceitas ate o corte (vao no `finished`; Emenda 2: o corte por tempo e o desfecho esperado se a grade nao couber)."""
         extra_grade = {**({"grade_pontos": len(self._grade), "grade_pontos_percorridos": pontos} if pontos is not None else {}),
                        **({"grade_confirmacoes": confirmacoes} if confirmacoes is not None else {})}
+        # #130, rodada 5: aborto ANTES DO PRIMEIRO PONTO da grade (`pontos == 0`) e a missao que nao rodou, seja qual for a categoria (decolagem, bateria,
+        # `abort`, prazo): e INFRA. Sem a marca o gravador a deixava `valida=true` com `pontos_percorridos=0`, o `campanha.sh --retomar` pulava a seed e o
+        # agregador bloqueava a exportacao (uma varredura valida percorre ao menos um ponto). Com `infra` a run sai `valida=false` e a seed e re-executada.
+        sem_ponto = f"nenhum ponto da grade percorrido antes do corte: {motivo}"[:300] if pontos == 0 else ""
         if categoria == "tempo":
             land = self._tool("land", {"force": True})
             payload = {"event": "finished", "success": False, "timeout": "tempo", "land_ok": bool(land.get("ok")),
                        "summary": f"varredura encerrada por orcamento de tempo: {motivo}"[:300], **extra_grade}
+            if sem_ponto:
+                payload["infra"] = sem_ponto
             if not land.get("ok"):
                 # LAND recusado no timeout: nao e so `land_ok=false` numa run valida. Tenta o aborto de seguranca
                 # (RTL/LAND) e marca a run INVALIDA com o motivo (C8).
@@ -175,6 +181,8 @@ class BaselineVarredura(Node):
         }
         if categoria == "infra":
             payload["infra"] = motivo  # perda de infraestrutura: run invalida com motivo explicito
+        elif sem_ponto:
+            payload["infra"] = sem_ponto  # bateria/`abort` antes do ponto 1: nao ha varredura a pontuar
         self._finish(payload)
         return 2
 
@@ -218,9 +226,8 @@ class BaselineVarredura(Node):
         self._publish({"event": "vlm_step", "step": 1, "max_steps": len(self._grade)})
         tk = self._tool("takeoff", {"z": self._grade[0].altura_m})
         if not tk.get("ok"):
-            self._finish({"event": "finished", "success": False, "summary": f"decolagem falhou: {tk.get('error', tk)}"[:300],
-                          "grade_pontos": len(self._grade), "grade_pontos_percorridos": 0, "grade_confirmacoes": 0})
-            return 1
+            # mesmo caminho dos demais abortos de infraestrutura (goto_position, set_yaw, percepcao, land): `safe_abort` + `infra` => `valida=false` (#130, r5)
+            return self._abortar(f"decolagem falhou: {tk.get('error', tk)}"[:200], "infra", pontos=0, confirmacoes=0)
         if a.hover_apos_decolar > 0:
             self._tool("hover", {"duration_sec": a.hover_apos_decolar})
 

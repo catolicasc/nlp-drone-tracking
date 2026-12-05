@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "v2_vlm_drone"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from test_baseline import DET_POS, FakeTools, _baseline, _final, _manifest  # noqa: E402
+from test_baseline import DET_POS, FakeTools, _baseline, _final, _gravar_pelo_recorder, _manifest  # noqa: E402
 
 from v2_vlm_drone import baseline as bl  # noqa: E402
 from v2_vlm_drone import confirmacao_instancia as ci  # noqa: E402
@@ -248,13 +248,19 @@ def test_manifest_da_regra_pre_emenda_registra_um_ponto_de_24():
     assert _grade_do_manifest(node) == {**GRADE_24, "pontos_percorridos": 1}
 
 
-def test_manifest_da_falha_de_decolagem_registra_zero_pontos_nao_ausencia():
-    """A decolagem que falha tambem fecha a missao com o `finished` da grade (0 de 24): `ausente` nao e `zero` para o validador."""
+def test_manifest_da_falha_de_decolagem_registra_zero_pontos_e_e_invalida_por_infra(tmp_path):
+    """A decolagem que falha fecha a missao com o `finished` da grade (0 de 24) E com `infra`: `ausente` nao e `zero` para o validador, e `zero` so e aceito em run
+    INVALIDA. Pelo GRAVADOR REAL (`RunRecorderCore` -> disco): a rodada 4 afirmava `valida=false` aqui com um manifest montado a mao e o gravador escrevia
+    `valida=true` (a seed era pulada no `--retomar` e a exportacao, bloqueada). O cruzamento com o validador e o `--retomar` esta em `test_campanha_caminho_real_130`."""
     tools = FakeTools(respostas={"takeoff": {"ok": False, "error": "sem OFFBOARD"}})
     node, _ = _baseline(tools, stop_on_found=False, **GRADE_PROTOCOLO)
-    assert node.run() == 1
+    assert node.run() == 2                                                    # o mesmo caminho dos outros abortos de infraestrutura (`_abortar(..., "infra")`)
     assert _final(node)["grade_pontos"] == 24 and _final(node)["grade_pontos_percorridos"] == 0
-    assert _grade_do_manifest(node) == {**GRADE_24, "pontos_percorridos": 0}
+    assert _final(node)["infra"].startswith("decolagem falhou: sem OFFBOARD") and tools.nomes() == ["takeoff", "safe_abort"]
+    _, m = _gravar_pelo_recorder(tmp_path / "campanha", node)
+    assert m["config"]["amostragem"]["baseline_grade"] == {**GRADE_24, "pontos_percorridos": 0}
+    assert m["valida"] is False and m["motivo_invalida"].startswith("infra: decolagem falhou: sem OFFBOARD")
+    assert m["resultado"]["sucesso"] is False
 
 
 def test_gravador_nao_inventa_pontos_percorridos_sem_finished_e_preserva_a_reconstrucao():

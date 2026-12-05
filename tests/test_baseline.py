@@ -147,6 +147,39 @@ def _manifest(node, gt=None, t1_sim=None):
     )
 
 
+GT_RECORDER = {"schema": 2, "session_id": "s1", "completo": True, "seed": 7, "terrain": "", "spawn": {"incompleto": False},
+               "victims": [{"x": 5.0, "y": 4.0, "z": 0.3}], "people_static": [], "people_animated_count": 0}
+
+
+def _gravar_pelo_recorder(camp, node, *, seed=7, config=None, gt=None, gt_path=None, inicio=1_000_000.0, finished=True):
+    """O manifest que o GRAVADOR REAL escreve para os eventos que o baseline publicou: `RunRecorderCore` -> disco -> `manifest.json` lido de volta.
+
+    `_manifest` acima chama `build_manifest` direto, com tudo montado a mao; serve para ver o que o construtor faz com um evento, nao para afirmar o que uma
+    run vale (valida? termino? o validador aceita?): isso passa por aqui (#130, rodada 5: a rodada 4 afirmou `valida=false` na falha de decolagem sem passar
+    pelo gravador, e ele gravava `valida=true`). `finished=False` e a queda (kill, `timeout 1800`, crash): os eventos de fechamento nao chegam e o gravador e
+    encerrado por `shutdown()`. Devolve (diretorio da run, manifest)."""
+    import json as _j
+
+    from v2_vlm_drone.run_recorder_core import RunRecorderCore
+
+    gt = gt or GT_RECORDER
+    gt_path = gt_path or (camp / "gt.json")
+    core = RunRecorderCore(campanha_dir=camp, campanha=camp.name, seed=seed, condicao="varredura_fixa", config=config or {"terrain": ""}, commit="teste",
+                           carregar_gt=lambda: (gt, gt_path, ""))
+    antes = {p.name for p in camp.glob("run_*")} if camp.is_dir() else set()
+    eventos = [e for e in node.eventos if e["event"] != "ready"]
+    if not finished:
+        eventos = [e for e in eventos if e["event"] not in ("finished", "error", "mission_stats")]
+    for i, ev in enumerate(eventos):
+        core.on_clock(sim_s=0.5 * i, t_mono=1000.0 + 0.5 * i)
+        core.on_status(ev, t_wall=inicio + 0.5 * i, t_mono=1000.0 + 0.5 * i)
+    if not finished:
+        core.shutdown()
+    novo = sorted({p.name for p in camp.glob("run_*")} - antes)
+    assert len(novo) == 1, novo
+    return camp / novo[0], _j.loads((camp / novo[0] / "manifest.json").read_text(encoding="utf-8"))
+
+
 DET_POS = {"ok": True, "found": True, "vlm_confirmed": False, "perception_mode": "yolo_only", "backend": "yolo",
            "pose": {"x": 4.0, "y": 3.0, "z": 3.0}, "pose_medida": True, "yolo": {"found": True, "best": {"confidence": 0.8}}}
 
@@ -222,7 +255,8 @@ def test_baseline_sem_deteccao_pousa_com_force_e_encerra_sem_sucesso():
 
 
 def test_baseline_orcamento_esgotado_pousa_e_vira_timeout_tempo_sem_ser_infra():
-    tools = FakeTools(voo=[(True, "", ""), (False, "timeout_tempo: orcamento de tempo excedido (601s simulacao > 600s)", "tempo")])
+    # o corte vem DEPOIS do 1o ponto (3 checagens de voo por ponto): com ZERO pontos o corte e infra (rodada 5 da #130; `test_campanha_caminho_real_130`)
+    tools = FakeTools(voo=[(True, "", "")] * 3 + [(False, "timeout_tempo: orcamento de tempo excedido (601s simulacao > 600s)", "tempo")])
     node, _ = _baseline(tools)
     assert node.run() == 4
     assert "safe_abort" not in tools.nomes() and [a for n, a in tools.chamadas if n == "land"] == [{"force": True}]
@@ -287,7 +321,8 @@ def test_baseline_set_yaw_recusado_aborta_com_motivo_de_infra():
 def test_baseline_land_recusado_no_timeout_invalida_a_run_com_motivo():
     """Caso do revisor: o LAND forcado do timeout era recusado e ficava so `land_ok=false` numa run valida."""
     timeout = (False, "timeout_tempo: orcamento de tempo excedido (601s simulacao > 600s)", "tempo")
-    tools = FakeTools(voo=[(True, "", ""), timeout], respostas={"land": {"ok": False, "error": "AUTO.LAND recusado"}})
+    apos_o_ponto_1 = [(True, "", "")] * 3          # o corte vem depois do 1o ponto: com ZERO pontos o corte e infra (rodada 5 da #130)
+    tools = FakeTools(voo=[*apos_o_ponto_1, timeout], respostas={"land": {"ok": False, "error": "AUTO.LAND recusado"}})
     node, _ = _baseline(tools)
     assert node.run() == 4
     assert [n for n in tools.nomes() if n in ("land", "safe_abort")] == ["land", "safe_abort"]   # tenta o aborto de seguranca
@@ -298,7 +333,7 @@ def test_baseline_land_recusado_no_timeout_invalida_a_run_com_motivo():
     assert m["valida"] is False and "infra: pouso recusado no timeout" in m["motivo_invalida"]
     assert m["resultado"]["termino"] == "land_seguranca" and m["resultado"]["sucesso"] is False
     # LAND aceito no timeout continua sendo timeout_tempo valido (nao e infraestrutura)
-    tools = FakeTools(voo=[(True, "", ""), timeout])
+    tools = FakeTools(voo=[*apos_o_ponto_1, timeout])
     node, _ = _baseline(tools)
     assert node.run() == 4 and _manifest(node)["valida"] is True
 
