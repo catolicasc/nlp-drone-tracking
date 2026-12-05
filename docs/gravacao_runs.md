@@ -800,10 +800,15 @@ O agregador (`analise-resultados`) valida os campos (`validar_aditivos`).
 
 `scripts/baseline_varredura.py` (launcher `scripts/v2_baseline.sh`) é a
 condição não-agente do protocolo c01: decola, percorre uma grade fixa
-(padrão 8 yaws × 45° em 3 alturas = 24 pontos), roda o YOLO em cada ponto,
-para na primeira detecção, **pousa normalmente** (`land {}`; o alvo já está marcado) e
-termina com `complete_task`. Sem detecção, esgotada a grade, pousa com `force=true`.
-Não há VLM nem decisão em laço.
+(padrão 8 yaws × 45° em 3 alturas = 24 pontos), roda o YOLO em cada ponto e **registra cada
+confirmação**; **desde a Emenda 2 do protocolo c02 (#130) não encerra na primeira confirmação**:
+percorre a grade inteira (ou até o teto de 600 s de simulação, que não é estendido), **pousa
+normalmente** (`land {}`; o alvo já está marcado) se houve ao menos uma confirmação e termina com
+`complete_task` (`success` = houve confirmação; quem pontua é o gravador, pelo IoU). Sem confirmação,
+esgotada a grade, pousa com `force=true`. Não há VLM nem decisão em laço. A regra efetiva fica em
+`config.amostragem.baseline_regra_parada` (`grade_completa`; `primeira_deteccao` só com `--stop-on-found`,
+a regra das 12 runs pré-emenda) e o `finished` leva `grade_pontos_percorridos`. O `resumo_agente` sai de
+`baseline.resumo_varredura` a partir de `politica_postura_sem_vlm()` (#127).
 
 Desde a #92 `found` exige **pessoa deitada** (a mesma função pura de postura por caixa do agente, via `detect_person_in_frame`); pessoa em pé não para a varredura.
 
